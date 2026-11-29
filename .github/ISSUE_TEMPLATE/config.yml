@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/gl0wa/agent-pebble/security/advisories/new
+    about: Send vulnerability details privately to the maintainers.

@@ -1,0 +1,2 @@
+# Append to sdkconfig.defaults.m5_core2 for Core2 v1.1 (AXP2101).
+CONFIG_BSP_PMU_AXP2101=y

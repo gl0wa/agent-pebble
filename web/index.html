@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Install AgentPebble firmware on your board and pair it with the bridge over USB.">
+  <title>Install AgentPebble</title>
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./flash.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="https://github.com/gl0wa/agent-pebble">
+        <img src="./icon.svg" alt="" width="34" height="34">
+        AgentPebble
+      </a>
+      <a class="header-link" id="release-link" href="https://github.com/gl0wa/agent-pebble/releases">GitHub releases</a>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="intro" aria-labelledby="page-title">
+      <h1 id="page-title">Install AgentPebble</h1>
+      <p>Flash your companion device over USB, then pair it with the bridge on your computer.</p>
+    </section>
+
+    <section class="install" aria-labelledby="flash-title">
+      <h2 id="flash-title">Flash with USB</h2>
+      <div class="install-grid">
+        <div class="board">
+          <label for="board">Hardware</label>
+          <select id="board" disabled aria-describedby="board-help">
+            <option value="ws_amoled_175c">Waveshare 1.75C AMOLED</option>
+            <option value="m5_cores3">M5Stack CoreS3 SE</option>
+            <option value="m5_core2">M5Stack Core2 v1.0 · AXP192</option>
+            <option value="m5_core2_v11">M5Stack Core2 v1.1 · AXP2101</option>
+          </select>
+          <p id="board-help">For a Core2, check the revision on the back of the device.</p>
+        </div>
+        <div class="install-action">
+          <p id="install-status" role="status">Loading firmware release…</p>
+          <esp-web-install-button id="installer" hidden>
+            <button type="button" slot="activate">Connect and install</button>
+          </esp-web-install-button>
+          <noscript><p>Enable JavaScript and open this page in a browser with Web Serial to install.</p></noscript>
+        </div>
+      </div>
+      <div class="install-note">
+        <strong>Back up the device before flashing.</strong>
+        <p>A factory install replaces the boot image and clears saved pairing and Wi-Fi settings. Use the bridge’s OTA command for regular updates.</p>
+      </div>
+    </section>
+
+    <section class="provision" aria-labelledby="pair-title">
+      <h2 id="pair-title">Pair with the bridge</h2>
+      <p>Close the flasher dialog and leave the device connected over USB. On macOS or Linux with Node.js 22 or newer, run these commands from your AgentPebble checkout.</p>
+      <pre><code>cd bridge
+npm ci
+bin/pebble provision \
+  --port &lt;tty&gt; --ssid &lt;ssid&gt; \
+  --wifi-pass-file &lt;path&gt; \
+  --bridge auto</code></pre>
+      <p>The bridge saves a device token locally. <a href="https://github.com/gl0wa/agent-pebble/tree/main/bridge#setup">Set up and start the bridge</a> to show live activity.</p>
+    </section>
+  </main>
+</body>
+</html>

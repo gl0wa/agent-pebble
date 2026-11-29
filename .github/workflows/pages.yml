@@ -1,0 +1,64 @@
+name: Deploy web flasher
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+concurrency:
+  group: github-pages
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/configure-pages@v5
+      - name: Download the latest release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p site
+          cp -R web/. site/
+          cp assets/icon.svg site/icon.svg
+          # Keep the manifest and its firmware on the same origin for Web Serial.
+          gh release download --repo "$GITHUB_REPOSITORY" --dir site \
+            --pattern 'manifest*.json' --pattern '*-factory.bin' --pattern SHA256SUMS
+          cd site
+          sha256sum --check --ignore-missing SHA256SUMS
+          test -s manifest.json
+          # Require every factory image and board manifest named in the index.
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          index = json.loads(Path('manifest.json').read_text())
+          for board in index['boards'].values():
+              for key in ('manifest', 'factory'):
+                  path = Path(board[key])
+                  if not path.is_file():
+                      raise SystemExit(f'Missing release asset: {path}')
+          PY
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment

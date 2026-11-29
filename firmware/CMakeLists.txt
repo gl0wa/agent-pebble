@@ -9,6 +9,11 @@ if(NOT EXISTS "${CMAKE_CURRENT_LIST_DIR}/components/board_${PEBBLE_BOARD}")
     message(FATAL_ERROR "Unknown PEBBLE_BOARD '${PEBBLE_BOARD}'")
 endif()
 
+# Core2 uses the original ESP32. The common defaults select ESP32-S3.
+if(PEBBLE_BOARD STREQUAL "m5_core2" AND NOT DEFINED IDF_TARGET)
+    set(IDF_TARGET "esp32")
+endif()
+
 if(NOT DEFINED SDKCONFIG_DEFAULTS)
     set(SDKCONFIG_DEFAULTS "sdkconfig.defaults;sdkconfig.defaults.${PEBBLE_BOARD}")
 endif()
@@ -33,5 +38,9 @@ include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 idf_build_set_property(COMPILE_OPTIONS "-I${CMAKE_CURRENT_LIST_DIR}/config" APPEND)
 idf_build_set_property(COMPILE_DEFINITIONS "LV_KCONFIG_IGNORE" APPEND)
 idf_build_set_property(PEBBLE_BOARD "${PEBBLE_BOARD}")
+
+if(PEBBLE_BOARD MATCHES "^m5_")
+    idf_build_set_property(DEPENDENCIES_LOCK "components/board_${PEBBLE_BOARD}/dependencies.lock")
+endif()
 
 project(agentpebble)

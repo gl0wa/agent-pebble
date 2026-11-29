@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  bridge:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: bridge
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: bridge/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  sim:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libsdl2-dev ninja-build
+      - run: cmake -S sim -B sim/build -G Ninja -DCMAKE_C_COMPILER=clang
+      - run: cmake --build sim/build
+      - run: ctest --test-dir sim/build --output-on-failure
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: simulator-screenshots
+          path: sim/build/shots/**/*.png
+          if-no-files-found: ignore
+
+  firmware:
+    uses: ./.github/workflows/firmware.yml
+
+  privacy:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check for tracked local files and build outputs
+        shell: bash
+        run: |
+          git ls-files -z | git check-ignore --no-index -z --stdin > "$RUNNER_TEMP/tracked-ignored" || test "$?" -eq 1
+          if [[ -s "$RUNNER_TEMP/tracked-ignored" ]]; then
+            echo "::error::Remove tracked files covered by .gitignore (generated files or local configuration)."
+            exit 1
+          fi
+      - name: Scan files for credentials
+        run: |
+          docker run --rm --volume "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.24.3 \
+            dir --config /repo/.github/gitleaks.toml --redact --no-banner /repo

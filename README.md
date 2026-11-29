@@ -2,6 +2,10 @@
 
 # AgentPebble
 
+[![CI](https://github.com/gl0wa/agent-pebble/actions/workflows/ci.yml/badge.svg)](https://github.com/gl0wa/agent-pebble/actions/workflows/ci.yml)
+[![GitHub release](https://img.shields.io/github/v/release/gl0wa/agent-pebble)](https://github.com/gl0wa/agent-pebble/releases)
+[![MIT license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 An open-source ambient companion device for AI coding agents. A small round touchscreen on your desk
 shows what your agents are doing at a glance:
 - running tasks, subagents and their progress;
@@ -27,8 +31,10 @@ Read more in [Architecture](docs/architecture.md) and [Protocol](docs/protocol.m
 | Board | Status |
 |---|---|
 | Waveshare ESP32-S3-Touch-AMOLED-1.75C (466×466 round AMOLED) | First target |
-| M5Stack CoreS3 SE, M5Stack Core2 | Planned |
-| Desktop simulator (macOS/Linux, SDL2) | Planned with the prototype |
+| M5Stack CoreS3 SE, M5Stack Core2 v1.0 and v1.1 | Compile-tested |
+| Desktop simulator (macOS/Linux, SDL2) | Available |
+
+See the [release and web flasher guide](docs/release.md) for installation.
 
 ## Contributing
 
