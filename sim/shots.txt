@@ -1,0 +1,29 @@
+# Golden screenshots: name  board  fixture(protocol/fixtures/<x>.jsonl)  t_ms  [page=N] [detail=first|ID] [dismiss] [button]
+# Render all:      sim/build/pebble_shot --shots sim/shots.txt --sheet sim/build/shots/sheet.png
+# Check (ctest):   sim/build/pebble_shot --shots sim/shots.txt --check
+# Re-baseline:     sim/build/pebble_shot --shots sim/shots.txt --update   (explain why in the PR)
+home_idle            round466     idle             3000
+home_busy            round466     busy             4000
+home_attention       round466     attention        4000   dismiss
+notify_approval      round466     attention        2500
+home_completed       round466     completed_burst  1500   dismiss
+notify_completed     round466     completed_burst  3200
+notify_failed        round466     failure          2000
+home_failure         round466     failure          2600   dismiss
+home_quota_low       round466     quota_low        700
+tasks_busy           round466     busy             4000   page=1
+tasks_attention      round466     attention        4000   page=1 dismiss
+tasks_edge           round466     edge_cases       2500   page=1 dismiss
+detail_busy          round466     busy             4000   detail=t_b01
+detail_approval      round466     attention        4000   detail=t_c01 dismiss
+quotas               round466     busy             4000   page=2
+quotas_low           round466     quota_low        2500   page=2 dismiss
+conn_no_wifi         round466     disconnected     1000
+conn_searching       round466     disconnected     3200
+conn_auth_failed     round466     disconnected     7000
+ota_progress         round466     disconnected     13500
+home_edge            round466     edge_cases       2500   dismiss
+rect_home_busy       rect320x240  busy             4000
+rect_tasks_busy      rect320x240  busy             4000   page=1
+rect_quotas_low      rect320x240  quota_low        2500   page=2 dismiss
+rect_notify_approval rect320x240  attention        2500

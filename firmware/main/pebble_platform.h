@@ -1,0 +1,78 @@
+/*
+ * Internal interfaces between the firmware platform modules in main/.
+ * SPDX-License-Identifier: MIT
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "cJSON.h"
+#include "esp_err.h"
+#include "pebble_app.h"
+
+/* ---- config (NVS) ---- */
+#define PEBBLE_SSID_MAX   32
+#define PEBBLE_PASS_MAX   64
+#define PEBBLE_TOKEN_LEN  64
+#define PEBBLE_BRIDGE_MAX 63
+
+typedef struct {
+    char ssid[PEBBLE_SSID_MAX + 1];
+    char pass[PEBBLE_PASS_MAX + 1];
+    char token[PEBBLE_TOKEN_LEN + 1];
+    char bridge[PEBBLE_BRIDGE_MAX + 1]; /* "auto" or "host:port" */
+} pebble_cfg_t;
+
+esp_err_t pebble_config_init(void);
+void pebble_config_get(pebble_cfg_t *out);  /* copy; wipe it after use if it held secrets */
+bool pebble_config_provisioned(void);       /* Wi-Fi SSID and token set */
+/* Apply a provision JSON object. On error, *err is a short message and nothing is stored. */
+esp_err_t pebble_config_provision(const cJSON *obj, const char **err);
+esp_err_t pebble_config_forget(void);
+bool pebble_config_check_bearer(const char *auth_header); /* constant time */
+bool pebble_kv_set(const char *key, const char *value);
+bool pebble_kv_get(const char *key, char *out, size_t out_len);
+
+/* ---- LVGL thread ---- */
+void pebble_lvgl_start(void);
+void pebble_lvgl_lock(void);
+void pebble_lvgl_unlock(void);
+/* Thread-safe wrappers around the app core (they take the LVGL lock). */
+void pebble_ui_connection(pebble_conn_state_t state, const char *detail);
+void pebble_ui_ota_begin(void);
+void pebble_ui_ota_progress(uint8_t percent);
+void pebble_ui_ota_end(void);
+void pebble_lvgl_stats(uint32_t *frames, uint32_t *render_ms); /* totals since boot */ /* restore the previous connection state (on failure) */
+
+/* ---- Wi-Fi, SNTP, mDNS ---- */
+void pebble_net_start(void);
+void pebble_net_reconfigure(void);        /* after provision / forget */
+const char *pebble_device_id(void);       /* "pebble-xxxx" */
+bool pebble_net_wait_ip(uint32_t timeout_ms);
+bool pebble_net_has_ip(void);
+void pebble_net_ip_str(char *out, size_t len);
+const char *pebble_net_wifi_state(void);  /* unconfigured|connecting|connected */
+int8_t pebble_net_rssi(void);
+void pebble_net_set_ps(bool power_save);
+
+/* ---- bridge WebSocket client ---- */
+void pebble_bridge_start(void);
+void pebble_bridge_restart(void);         /* drop the connection and re-resolve (config changed) */
+bool pebble_bridge_send(const char *json, size_t len);
+bool pebble_bridge_connected(void);
+
+/* ---- device HTTP API ---- */
+void pebble_http_start(void);
+
+/* ---- misc ---- */
+const pebble_hal_t *pebble_hal(void);
+char *pebble_info_json(bool extended);    /* malloc'd, caller frees */
+void pebble_mark_app_valid(const char *reason);
+void pebble_set_time_from_bridge(int64_t now);
+void pebble_reboot_later(uint32_t ms);
+void pebble_power_on_display(uint8_t default_percent); /* no-op if the app set brightness */
+void pebble_console_start(void);
+/* Debug console helpers (pebble.bench / pebble.selftest). Return malloc'd JSON. */
+char *pebble_debug_bench(void);
+char *pebble_debug_flash_selftest(void);

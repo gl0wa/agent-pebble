@@ -1,0 +1,98 @@
+export const PROTOCOL_VERSION = 1;
+export const BRIDGE_VERSION = "0.1.0";
+export const DEVICE_PATH = "/device";
+export const DEVICE_PORT = 8787;
+export const FRAME_BYTES = 16 * 1024;
+export const STATE_BYTES = 8 * 1024;
+
+export const PHASES = [
+  "queued", "starting", "running", "waiting_approval", "waiting_input", "limited",
+  "completed", "failed", "interrupted", "idle",
+] as const;
+export type Phase = (typeof PHASES)[number];
+
+export interface Task {
+  id: string;
+  env: string;
+  project: string;
+  title: string;
+  parent?: string;
+  phase: Phase;
+  provider: string;
+  model: string;
+  started?: number;
+  ended?: number;
+  progress?: { done?: number; total?: number; label?: string };
+  request?: { id: string; kind: "approval" | "question" | "auth"; summary: string; blocking: boolean };
+  children?: number;
+  limit_reset?: number;
+}
+
+export interface Quota {
+  provider: string;
+  label: string;
+  status: "ok" | "stale" | "unavailable";
+  checked: number;
+  windows: { kind: "session" | "weekly" | "monthly" | "other"; label: string; used: number; resets?: number }[];
+}
+
+export interface Env {
+  id: string;
+  name: string;
+  kind: string;
+  online: boolean;
+}
+
+export interface StateFrame {
+  t: "state";
+  seq: number;
+  tasks: Task[];
+  quotas: Quota[];
+  envs: Env[];
+}
+
+export interface Notice {
+  t: "notify";
+  id: string;
+  task: string;
+  level: "info" | "attention" | "error";
+  kind: "completed" | "failed" | "needs_approval" | "needs_input" | "limited" | "info";
+  title: string;
+  text: string;
+  at: number;
+}
+
+export type BridgeFrame =
+  | { t: "hello"; v: 1; bridge: string; now: number; envs: Env[] }
+  | StateFrame
+  | { t: "task"; seq: number; task: Task }
+  | { t: "task.del"; seq: number; id: string }
+  | { t: "quota"; quota: Quota }
+  | Notice
+  | { t: "ping"; now: number };
+
+export function nowSeconds(): number {
+  return Math.floor(Date.now() / 1000);
+}
+
+export function jsonBytes(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value));
+}
+
+export function record(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
+export function string(value: unknown, fallback = ""): string {
+  return typeof value === "string" ? value : fallback;
+}
+
+export function array(value: unknown): unknown[] {
+  return Array.isArray(value) ? value as unknown[] : [];
+}
+
+export function integer(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}

@@ -1,0 +1,5 @@
+{"after_ms":0,"frame":{"t":"hello","v":1,"bridge":"0.1.0","now":1764399900,"envs":[{"id":"demo","name":"Demo","kind":"t3","online":true}]}}
+{"after_ms":0,"frame":{"t":"state","seq":1,"envs":[{"id":"demo","name":"Demo","kind":"t3","online":true}],"tasks":[{"id":"t_demo","env":"demo","project":"Lighthouse","title":"Calibrate the weather display","phase":"starting","provider":"codex","model":"GPT 5"}],"quotas":[]}}
+{"after_ms":20,"frame":{"t":"task","seq":2,"task":{"id":"t_demo","env":"demo","project":"Lighthouse","title":"Calibrate the weather display","phase":"running","provider":"codex","model":"GPT 5","started":1764399900}}}
+{"after_ms":20,"frame":{"t":"quota","quota":{"provider":"codex","label":"Codex","status":"ok","checked":1764399900,"windows":[{"kind":"session","label":"5h","used":34,"resets":1764417900}]}}}
+{"after_ms":20,"frame":{"t":"notify","id":"n_demo","task":"t_demo","level":"info","kind":"info","title":"Lighthouse","text":"Weather display ready for review","at":1764399900}}

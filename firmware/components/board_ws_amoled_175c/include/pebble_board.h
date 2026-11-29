@@ -1,0 +1,31 @@
+/*
+ * Board interface implemented by every components/board_<id> (exactly one is built).
+ * main/ talks to the hardware only through this header and pebble_hal_t.
+ *
+ * SPDX-License-Identifier: MIT
+ */
+#pragma once
+
+#include "esp_err.h"
+#include "lvgl.h"
+#include "pebble_hal.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Power rails, buses, panel and touch. Call once, before LVGL starts. */
+esp_err_t pebble_board_init(void);
+
+/* Create the LVGL display and input device. Call after lv_init(), holding the LVGL lock. */
+lv_display_t *pebble_board_lvgl_init(void);
+
+/* Fill the board-specific parts of the HAL: info, set_brightness, get_power. */
+void pebble_board_fill_hal(pebble_hal_t *hal);
+
+/* Called from the LVGL task (lock held) on a short press of the board's button. */
+void pebble_board_set_button_cb(void (*cb)(void));
+
+#ifdef __cplusplus
+}
+#endif

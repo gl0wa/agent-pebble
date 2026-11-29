@@ -1,0 +1,202 @@
+# AgentPebble firmware
+
+ESP-IDF project for the AgentPebble device. The first board is the **Waveshare ESP32-S3-Touch-AMOLED-1.75C**
+(ESP32-S3R8 with 8 MB octal PSRAM, 32 MB quad flash, a CO5300 466x466 QSPI AMOLED, a CST9217 touch controller
+and an AXP2101 PMU).
+
+```
+firmware/
+  CMakeLists.txt                  project "agentpebble" -> build/agentpebble.bin; board selection
+  sdkconfig.defaults              common settings (PSRAM, 240 MHz, -O2, rollback, console, memory budget)
+  sdkconfig.defaults.<board>      per-board settings (flash, PSRAM mode, partition table)
+  partitions/<board>.csv
+  config/lv_conf.h                the one LVGL config shared with the simulator
+  main/                           platform: LVGL task, NVS config, USB console, Wi-Fi/SNTP/mDNS,
+                                  bridge WebSocket client, device HTTP API (info/OTA/reboot)
+  components/pebble_app/          platform-independent app core + UI (also built by sim/)
+  components/board_ws_amoled_175c board support: panel, touch, PMU, LVGL display/indev glue
+  tools/ws_test_server.mjs        stand-in for the bridge's device WebSocket (bring-up and tests)
+```
+
+## Prerequisites
+
+- ESP-IDF **v5.5.x** installed and exported: `. $IDF_PATH/export.sh` (for example `~/esp/esp-idf`).
+- The board, connected over USB-C (native USB-Serial/JTAG; on macOS the port is `/dev/cu.usbmodem*`).
+- Component dependencies (Waveshare BSP 3.0.0, LVGL 9.5.0, mdns, esp_websocket_client) are fetched by the
+  IDF component manager on the first build and pinned in `dependencies.lock`.
+
+## Build and flash
+
+```sh
+cd firmware
+idf.py build                                   # -> build/agentpebble.bin
+idf.py -p /dev/cu.usbmodem101 flash monitor    # Ctrl-] quits the monitor
+```
+
+`idf.py flash` writes the bootloader, the partition table, `otadata` (reset to boot `factory`) and the app into the
+`factory` slot. The generated `sdkconfig` lives in the build directory, so to change an option, edit
+`sdkconfig.defaults*` and rebuild from scratch (`idf.py fullclean build`), or use `idf.py menuconfig` for a
+throwaway experiment.
+
+The version comes from `version.txt`. Override it for a one-off build in a separate build directory:
+`idf.py -B build-test -DPROJECT_VER=0.1.1-test build`.
+
+**The first flash erases the factory firmware.** Back the flash up first (see below).
+
+## Monitor
+
+`idf.py -p <port> monitor` works. Opening the port does not reset the board, unless the tool toggles RTS
+(esptool and `idf.py monitor` do). Only one program can hold the port at a time, so close the monitor before
+running `pebble provision`.
+
+Boot logs show the partition, the image state, `free heap` (internal and PSRAM), `touch down/up` events and
+`PWR key short press`. The console uses the driver-less USB-Serial/JTAG path: output written while no host is
+reading is dropped, not queued. After the first flash, prefer the network: warnings and errors arrive at the
+bridge as `log` frames, and `GET /info` reports health.
+
+If the board stops answering on USB (esptool says "No serial data received"), hold BOOT while you replug USB.
+That forces ROM download mode, and you can then flash with `--before no_reset`.
+
+## USB console commands
+
+These follow the line protocol in `docs/provisioning.md`. Each reply is one line, `PEBBLE_OK <json>` or
+`PEBBLE_ERR <message>`, and replies are interleaved with the log output.
+
+| Command | Effect |
+|---|---|
+| `pebble.info` | Device id, board, firmware, Wi-Fi state, IP, bridge setting, provisioned |
+| `pebble.provision {"wifi_ssid":"…","wifi_pass":"…","token":"<64 hex>","bridge":"auto"}` | Stores the settings in NVS and restarts Wi-Fi and the bridge connection. Fields you leave out keep their value. `bridge` is `auto` (mDNS) or `host:port` |
+| `pebble.forget` | Erases the Wi-Fi settings and the token |
+| `pebble.reboot` | Restarts the device |
+| `pebble.bench` | Development: full-screen and 120x120 redraw rate |
+| `pebble.selftest` | Development: write/read test of the flash above 16 MB (the `assets` partition) |
+
+The Wi-Fi password and the token are never echoed or logged. The normal way to provision is the bridge CLI:
+
+```sh
+cd bridge && npx tsx bin/pebble provision --port /dev/cu.usbmodem101
+```
+
+## Device HTTP API and OTA
+
+Once the device has Wi-Fi, it serves port 80 as `pebble-xxxx.local` (it also advertises `_agentpebble-dev._tcp`).
+Every request needs `Authorization: Bearer <device token>`.
+
+Run these from the repo root. Keep the token in a file outside the repo (mode 0600), and never paste it on a
+command line that ends up in shell history:
+
+```sh
+DEV=http://pebble-xxxx.local                 # or the device IP (faster than .local lookups on macOS)
+AUTH="Authorization: Bearer $(cat /path/outside/repo/device-token)"
+
+curl -H "$AUTH" $DEV/info                     # health: partition, image_state, heap, psram, rssi, power, frames, render_ms
+curl -H "$AUTH" --data-binary @firmware/build/agentpebble.bin $DEV/ota
+curl -H "$AUTH" -X POST $DEV/reboot
+curl -H "$AUTH" $DEV/bench                    # development: redraw benchmark (takes ~9 s)
+```
+
+The full OTA loop is `idf.py build`, then the `curl ... /ota` above. The device replies when the image is
+written, reboots, and answers `GET /info` again about 7 s later. Check `"fw"`, `"partition"` and
+`"image_state"` (first `pending_verify`, then `valid`).
+
+You can also run `bridge/bin/pebble ota <host>`. `POST /ota` checks that the image is an `agentpebble` app,
+erases the image size in the next OTA slot (`ota_0` or `ota_1`), streams the image into it, and lets
+`esp_ota_end` verify the image and its SHA-256. It then switches the boot slot, replies
+`{"ok":true,"partition":…,"bytes":…,"ms":…}` and reboots. During the upload the screen shows progress.
+
+**Rollback:** a new image boots as `pending_verify` (shown as `image_state` in `GET /info`). It marks itself
+valid after the bridge `hello`, or after 60 s of uptime. If it crashes or resets before then, the bootloader
+returns to the previous image. To test this, build an image that aborts 5 s after boot and OTA it. The
+device should come back on the previous version:
+
+```sh
+idf.py -B build-rb -DPEBBLE_ROLLBACK_TEST=1 -DPROJECT_VER=0.0.0-rollbacktest build
+curl -H "$AUTH" --data-binary @build-rb/agentpebble.bin $DEV/ota   # then GET /info: old fw, image_state valid
+``` Anti-rollback, secure boot and flash encryption are **off** and must stay off on
+development boards, because they burn eFuses irreversibly.
+
+## Bridge connection
+
+The device connects to `ws://<bridge>:8787/device` (the path comes from the mDNS TXT `path`) with its bearer
+token. It finds the bridge through the mDNS service `_agentpebble._tcp`, or uses the configured `host:port`.
+It sends `hello` on connect, answers `ping` with `pong`, sends `status` every 60 s, and forwards warning and
+error log lines as `log` frames (at most 5 in a burst, then 1 every 2 s). If no frame arrives for 45 s, it
+reconnects with backoff (1, 2, 4 … 30 s). A 401 shows "re-pair" on the screen, and the device retries every
+60 s. Frames up to 32 KiB are reassembled before the app core sees them, under the LVGL lock. The app core
+produces `hello`, `pong`, `status`, `ack` and `focus` itself. The platform adds only the rate-limited `log`
+frames, the clock from `hello`/`ping`, and the rollback handshake.
+
+### Test server (no bridge needed)
+
+`tools/ws_test_server.mjs` accepts the device with a bearer token, sends `hello` and a `state` with invented
+tasks, pings every 15 s, and prints every frame the device sends. Run it from the repo root (it reuses
+`bridge/node_modules`, so run `cd bridge && npm install` once):
+
+```sh
+node firmware/tools/ws_test_server.mjs --token-file /path/outside/repo/device-token --tasks 3 [--attention]
+dns-sd -R pebbletest _agentpebble._tcp local 8787 v=1 path=/device    # macOS: advertise it for bridge "auto"
+```
+
+A wrong token shows `REJECTED (401)`. The device then shows "re-pair" and retries every 60 s.
+
+## Restore the factory firmware
+
+Make a full backup before you flash the board for the first time:
+
+```sh
+python -m esptool --chip esp32s3 -p <port> read-flash 0 ALL factory-backup.bin   # 32 MB, a few minutes
+```
+
+To restore it:
+
+```sh
+python -m esptool --chip esp32s3 -p <port> write-flash 0 factory-backup.bin
+```
+
+(With esptool < 4.8 the commands are spelled `read_flash` and `write_flash`.) Keep the backup outside the repo.
+
+## Partitions (32 MB)
+
+| Name | Offset | Size | Notes |
+|---|---|---|---|
+| nvs | 0x9000 | 24 KB | config (namespace `pebble`) and app settings (`pebble_kv`) |
+| otadata | 0xF000 | 8 KB | |
+| phy_init | 0x11000 | 4 KB | |
+| factory | 0x20000 | 3 MB | what `idf.py flash` writes |
+| ota_0, ota_1 | 0x320000, 0x920000 | 6 MB each | OTA targets |
+| coredump | 0xF20000 | 256 KB | ELF core dumps (`idf.py coredump-info`) |
+| assets | 0xF60000 | ~16.6 MB | LittleFS subtype; crosses 16 MB |
+
+All app slots are below 16 MB, because cache-mapping quad flash above 16 MB needs an experimental IDF option.
+`assets` is only accessed through `esp_partition_*` and `esp_flash`, which use 4-byte addressing on this GD
+chip. `pebble.selftest` checks reads and writes above 16 MB.
+
+## Adding a board
+
+1. Create `components/board_<id>/` and implement `include/pebble_board.h`: `pebble_board_init()`,
+   `pebble_board_lvgl_init()`, `pebble_board_fill_hal()` and `pebble_board_set_button_cb()`. Depend on the
+   board's BSP or drivers in its `idf_component.yml`. The ws_amoled_175c component shows the pattern:
+   even-aligned flushes if the panel needs them, DMA draw buffers, flush-ready from the DMA callback, and
+   PMU polling.
+2. Add `sdkconfig.defaults.<id>` (flash size and mode, PSRAM mode, `CONFIG_PARTITION_TABLE_CUSTOM_FILENAME`)
+   and `partitions/<id>.csv`.
+3. Build it in its own build directory: `idf.py -B build-<id> -DPEBBLE_BOARD=<id> build`. Only the selected
+   `board_*` component, and so only its BSP, is part of the build.
+4. Set `info.shape` and the resolution in `pebble_board_fill_hal()`. The app core picks the round or rect layout
+   from them.
+
+## Performance and memory (ws_amoled_175c)
+
+- Two 466x32 RGB565 draw buffers in internal DMA RAM. Partial render mode with an even-alignment rounder. The
+  flush waits on a semaphore released by the SPI DMA-done interrupt (LVGL's default wait busy-spins). Two
+  LVGL software draw units (both cores). QSPI at 40 MHz.
+- LVGL's heap is in PSRAM (`LV_STDLIB_CUSTOM`, see `main/pebble_lv_mem.c` and the `ESP_PLATFORM` block in
+  `config/lv_conf.h`), because small LVGL allocations would otherwise use up internal RAM. Code and rodata run from
+  PSRAM (`CONFIG_SPIRAM_XIP_FROM_PSRAM`). Wi-Fi code is kept out of IRAM, and its static buffers are trimmed.
+- `GET /bench` (or `pebble.bench`) measures full-screen and 120x120 redraw rates through the normal LVGL
+  task. Rates are capped at about 66 fps by `LV_DEF_REFR_PERIOD`. `GET /info` reports `frames` and `render_ms`
+  (totals since boot). Sample them twice to get the live frame rate and the render cost per frame:
+
+```sh
+for i in 1 2; do curl -s -H "$AUTH" $DEV/info | grep -o '"frames":[0-9]*,"render_ms":[0-9]*'; sleep 5; done
+```

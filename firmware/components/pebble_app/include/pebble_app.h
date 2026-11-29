@@ -1,0 +1,48 @@
+/*
+ * AgentPebble app core: protocol decoding, state model and LVGL UI.
+ *
+ * Platform independent: must not include any esp_* or SDL headers. Built both into the
+ * ESP-IDF firmware and into the desktop simulator (sim/).
+ *
+ * Threading: every function here must be called from the LVGL thread (on ESP-IDF, while
+ * holding the LVGL lock). Transports should copy incoming frames and hand them over.
+ *
+ * SPDX-License-Identifier: MIT
+ */
+#pragma once
+
+#include <stddef.h>
+#include "lvgl.h"
+#include "pebble_hal.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum {
+    PEBBLE_CONN_NO_WIFI = 0,      /* Wi-Fi not configured or not connected */
+    PEBBLE_CONN_SEARCHING,        /* Wi-Fi up, looking for the bridge (mDNS) */
+    PEBBLE_CONN_CONNECTING,       /* bridge found, WebSocket connecting */
+    PEBBLE_CONN_CONNECTED,        /* WebSocket open and authenticated */
+    PEBBLE_CONN_AUTH_FAILED,      /* bridge rejected our token: re-provision */
+    PEBBLE_CONN_UPDATING,         /* OTA in progress */
+} pebble_conn_state_t;
+
+/* Build the UI on `disp`. `hal` must outlive the app. */
+void pebble_app_init(lv_display_t *disp, const pebble_hal_t *hal);
+
+/* One complete text frame received from the bridge. `json` need not be NUL-terminated. */
+void pebble_app_on_message(const char *json, size_t len);
+
+/* Transport / connectivity changes. `detail` is a short human string (SSID, host, error) or NULL. */
+void pebble_app_on_connection(pebble_conn_state_t state, const char *detail);
+
+/* OTA progress 0..100 while state == PEBBLE_CONN_UPDATING. */
+void pebble_app_on_ota_progress(uint8_t percent);
+
+/* Physical button (e.g. PWR key short press). */
+void pebble_app_on_button(void);
+
+#ifdef __cplusplus
+}
+#endif

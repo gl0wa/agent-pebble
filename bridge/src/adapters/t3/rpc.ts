@@ -1,0 +1,212 @@
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import WebSocket from "ws";
+import { array, integer, record, string } from "../../core/protocol.js";
+
+const SHELL = "1";
+const CONFIG = "2";
+
+export class T3ConnectionError extends Error {}
+
+export async function resolveT3Url(override?: string): Promise<URL> {
+  let base = override;
+  if (!base) {
+    const runtime = record(JSON.parse(await readFile(join(homedir(), ".t3/userdata/server-runtime.json"), "utf8")));
+    const port = integer(runtime.port);
+    if (!port || port > 65535) throw new T3ConnectionError("T3 runtime file has no valid port");
+    const host = string(runtime.host, "127.0.0.1");
+    const local = host === "0.0.0.0" ? "127.0.0.1" : host === "::" || host === "[::]" ? "::1" : host;
+    base = `http://${local.includes(":") && !local.startsWith("[") ? `[${local}]` : local}:${port}`;
+  }
+  let url: URL;
+  try {
+    url = new URL(base);
+  } catch {
+    throw new T3ConnectionError("Invalid T3 URL");
+  }
+  if (url.protocol === "ws:") url.protocol = "http:";
+  if (url.protocol === "wss:") url.protocol = "https:";
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    throw new T3ConnectionError("T3 URL must be an HTTP or WebSocket URL without credentials, query or fragment");
+  }
+  return url;
+}
+
+async function getObject(base: URL, path: string, signal: AbortSignal, token?: string) {
+  let response: Response;
+  try {
+    response = await fetch(new URL(path, base), {
+      method: token === undefined ? "GET" : "POST",
+      headers: token === undefined ? undefined : {
+        authorization: `Bearer ${token}`,
+        "x-t3-orchestration-protocol": "2",
+      },
+      redirect: "error",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+    });
+  } catch {
+    throw new T3ConnectionError(token === undefined ? "T3 descriptor is unreachable" : "T3 ticket endpoint is unreachable");
+  }
+  const operation = token === undefined ? "descriptor" : "ticket request";
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new T3ConnectionError(`T3 ${operation} returned HTTP ${response.status}`);
+  }
+  try {
+    return record(await response.json());
+  } catch {
+    throw new T3ConnectionError(`T3 ${operation} returned invalid JSON`);
+  }
+}
+
+export async function describeT3(base: URL, signal: AbortSignal): Promise<string> {
+  const descriptor = await getObject(base, "/.well-known/t3/environment", signal);
+  if (descriptor.orchestrationProtocolVersion !== 2 || !string(descriptor.environmentId)) {
+    throw new T3ConnectionError("T3 did not advertise orchestration protocol 2");
+  }
+  return string(descriptor.environmentId);
+}
+
+export async function ticketUrl(base: URL, token: string, signal: AbortSignal): Promise<URL> {
+  const { ticket } = await getObject(base, "/api/auth/websocket-ticket", signal, token);
+  if (typeof ticket !== "string" || !ticket) throw new T3ConnectionError("T3 returned no WebSocket ticket");
+  const url = new URL("/ws", base);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  url.searchParams.set("orchestrationProtocol", "2");
+  url.searchParams.set("wsTicket", ticket);
+  return url;
+}
+
+// T3's client and server both use RpcSerialization.layerJson. See
+// packages/client-runtime/src/rpc/session.ts and apps/server/src/ws.ts at ca81b7b9.
+export function subscribeT3(input: {
+  url: URL;
+  cursor?: number;
+  signal: AbortSignal;
+  chunk: (channel: "shell" | "config", values: unknown[]) => void;
+  threadIds: () => ReadonlySet<string>;
+  threadChunk: (threadId: string, values: unknown[] | null) => void;
+}): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (input.signal.aborted) {
+      resolve();
+      return;
+    }
+
+    const socket = new WebSocket(input.url, { handshakeTimeout: 5000, maxPayload: 32 * 1024 * 1024 });
+    let lastFrame = Date.now();
+    let failure = "T3 WebSocket closed";
+    const send = (message: object) => {
+      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+    };
+    const request = (id: string, tag: string, payload: object) => {
+      send({ _tag: "Request", id, tag, headers: [], payload });
+    };
+    const details = new Map<string, string>();
+    const ended = new Set<string>();
+    let nextId = 3;
+    let shellReady = false;
+    const syncDetails = () => {
+      if (!shellReady) return;
+      const wanted = input.threadIds();
+      const watching = new Set<string>();
+      for (const [requestId, threadId] of details) {
+        if (wanted.has(threadId)) {
+          watching.add(threadId);
+        } else {
+          details.delete(requestId);
+          send({ _tag: "Interrupt", requestId, interruptors: [] });
+        }
+      }
+      for (const threadId of wanted) {
+        if (watching.has(threadId) || ended.has(threadId)) continue;
+        const id = String(nextId++);
+        details.set(id, threadId);
+        request(id, "orchestration.subscribeThread", { threadId, acceptBoundedSnapshot: true, acceptDeferredWork: true });
+      }
+    };
+    const stop = () => socket.terminate();
+    const timer = setInterval(() => {
+      if (Date.now() - lastFrame >= 55_000) {
+        failure = "T3 WebSocket heartbeat timed out";
+        socket.terminate();
+      } else {
+        send({ _tag: "Ping" });
+        ended.clear();
+        syncDetails();
+      }
+    }, 15_000);
+    input.signal.addEventListener("abort", stop, { once: true });
+
+    socket.on("open", () => {
+      lastFrame = Date.now();
+      request(SHELL, "orchestration.subscribeShell", {
+        afterSequence: input.cursor,
+        requestCompletionMarker: true,
+        omitIdleSubagents: true,
+        omitOlderSettled: true,
+      });
+      request(CONFIG, "subscribeServerConfig", {
+        workspaceSnapshotsOnDemand: true,
+        providerCatalogsOnDemand: true,
+      });
+    });
+    socket.on("message", (data, binary) => {
+      try {
+        if (binary) throw new Error();
+        const message = record(JSON.parse(data.toString()));
+        lastFrame = Date.now();
+        switch (message._tag) {
+          case "Chunk": {
+            const id = string(message.requestId);
+            const values = array(message.values);
+            if (id === SHELL || id === CONFIG) {
+              input.chunk(id === SHELL ? "shell" : "config", values);
+            } else {
+              const threadId = details.get(id);
+              if (!threadId) return;
+              input.threadChunk(threadId, values);
+            }
+            send({ _tag: "Ack", requestId: id });
+            if (id === SHELL) {
+              shellReady ||= values.some((item) => record(item).kind === "synchronized");
+              syncDetails();
+            }
+            break;
+          }
+          case "Exit": {
+            const id = string(message.requestId);
+            if (id === SHELL || id === CONFIG) {
+              failure = "T3 ended an RPC subscription";
+              socket.terminate();
+            } else {
+              const threadId = details.get(id);
+              if (threadId) {
+                details.delete(id);
+                ended.add(threadId);
+                input.threadChunk(threadId, null);
+              }
+            }
+            break;
+          }
+          case "Defect":
+          case "ClientProtocolError":
+            failure = "T3 ended an RPC subscription";
+            socket.terminate();
+            break;
+        }
+      } catch {
+        failure = "T3 WebSocket returned an invalid RPC frame";
+        socket.terminate();
+      }
+    });
+    socket.on("error", () => { failure = "T3 WebSocket connection failed"; });
+    socket.on("close", (code) => {
+      clearInterval(timer);
+      input.signal.removeEventListener("abort", stop);
+      if (input.signal.aborted) resolve();
+      else reject(new T3ConnectionError(`${failure} (code ${code})`));
+    });
+  });
+}

@@ -1,0 +1,40 @@
+# Architecture
+
+```
+ T3 Code server (Mac)   ─┐  WebSocket RPC (orchestrationProtocol=2), read-only bearer token
+ T3 Code server (devbox) ┼──►  bridge/  (TypeScript, Node ≥ 22, runs on the host)
+ other orchestrators     ┘       • adapters/  t3 (first), mock/replay, later claude-cli, codex-cli …
+                                 • normaliser: phase, attention, notifications, quotas
+                                 • device server: WS :8787 /device, mDNS _agentpebble._tcp
+                                 • tools: USB provisioning, OTA push, log viewer
+                                        │  docs/protocol.md (small JSON frames)
+                                        ▼
+            firmware/ (ESP-IDF 5.5 + LVGL 9.5, C)              sim/ (desktop, SDL2 or headless PNG)
+              main/              Wi-Fi, WS client, OTA, console      same pebble_app + LVGL + lv_conf.h,
+              components/pebble_app   platform-independent core ◄──── hal_sim.c, fixture replay
+              components/board_*      pebble_hal_t per board
+```
+
+## Decisions (and why)
+
+| Decision | Rationale | Research |
+|---|---|---|
+| A host **bridge** sits between the orchestrators and the device. | By default T3 binds only to 127.0.0.1. The smallest T3 scope (`orchestration:read`) can still read every transcript, so it must not live on a device that can be stolen. A T3 snapshot is hundreds of KB, and its schema changes weekly. The bridge also lets several environments and orchestrators feed one device. | [t3code-integration](research/t3code-integration.md) |
+| Reuse T3's own streams (`subscribeShell`, `subscribeServerConfig`) and its phase/attention logic. | T3 already computes thread phase, pending approvals and questions, the subagent lineage, and quota windows, including Claude and Codex probes. We don't re-derive any of it. | same |
+| **ESP-IDF 5.5 + LVGL 9.5, in C**. | It is the vendor stack for the Waveshare board, CoreS3 and Core2. It gives the best rendering performance, plus native OTA, rollback and signing, and the same UI code compiles into the simulator. | [hardware](research/hardware.md) |
+| **pebble_app** is platform-independent behind a tiny `pebble_hal_t`. | One UI codebase serves both the device and the simulator, and later boards only add a `board_*` component and a layout profile (round vs rect). | hardware §6 |
+| **Desktop simulator** with headless PNG rendering. | Agents and CI can iterate on the UI in seconds and run golden-screenshot tests without hardware. | hardware §4 |
+| The device is a WebSocket **client**; the bridge is the server, found by mDNS. | The device holds no orchestrator credentials. A single bridge can serve several devices. | protocol |
+| **USB provisioning** writes the Wi-Fi credentials and device token. | Plugging the device in counts as physical consent. The flow is scriptable and needs no phone app. BLE provisioning comes later. | hardware §7 |
+| **OTA** uses an HTTP push for development and an HTTPS pull for releases, with rollback on. | Wireless build-to-run takes about 20 s. A bad image rolls back automatically. | hardware §5 |
+| **No eFuse burning** (secure boot or flash encryption) on prototypes. | Burning is irreversible and can brick development boards. Signed-app verification is optional. | hardware §5 |
+
+## Privacy and security principles
+
+- Orchestrator credentials stay on the host, in the OS keychain or a 0600 file. They never go to the device.
+- The device receives only what it displays: titles, project names, phase and quota percentages. It never
+  receives transcripts, diffs, paths, tool arguments or account identifiers.
+- Each device has its own revocable token, issued over USB.
+- Nothing personal is committed: no Wi-Fi credentials, tokens, MAC addresses or user paths. Fixtures use invented data.
+- Later device → agent actions (answering approvals) need a separately granted operate credential on the bridge
+  and confirmation on the device.
