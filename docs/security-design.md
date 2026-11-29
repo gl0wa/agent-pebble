@@ -1,7 +1,8 @@
 # Security design: device transport v2
 
-Addresses H1–H3 and M1/M5/M7 from [the 2026-11 review](reviews/2026-11-security-architecture.md). **Status: design,
-to be implemented in protocol v2** (one breaking change, with a migration path).
+Addresses H1–H3 and M1/M5/M7 from [the 2026-11 review](reviews/2026-11-security-architecture.md). **Status: design, amended by the [design review](reviews/2026-11-security-design-review.md).** Where the
+review and this text disagree, the **Decisions** section at the end wins, and the review's numbered
+recommendations are normative for the wire details.
 
 ## Goals and non-goals
 - A device talks only to the bridge it was paired with, and the bridge only to devices it paired. LAN peers,
@@ -91,3 +92,18 @@ needs about 40 KB per session.
 - A v1 device updated to v2 firmware uses its old 64-hex token as a one-time `k_link` seed. After the first v2
   handshake the bridge immediately sends `rekey`, because the old token was exposed in clear text, and drops the old
   token from the registry.
+
+## Decisions after the design review (binding)
+
+| # | Decision |
+|---|---|
+| R1 | **No in-band migration.** Every v1 device is re-paired over USB with fresh, independent `k_link`/`k_admin` and random 16-byte `bridge_id`/`device_id`. The v1 bearer is retired on both WS and HTTP. Rollback into a v1 image is a legacy state: use USB recovery. |
+| R2 | **Transport = WSS with TLS-PSK if the spike fits.** The target is TLS 1.2 `ECDHE-PSK-CHACHA20-POLY1305`, or TLS 1.3 PSK with (EC)DHE when both mbedTLS and Node support it. There is no resumption, renegotiation or early data. PSK identity = `device_id` hex, PSK = `k_link`, and the bridge checks `bridge_id` inside the protected hello. **Spike first:** measure the internal heap minimum and largest block during the handshake, display, voice and OTA. If it doesn't fit, implement the custom record layer exactly as in review #3/#4. |
+| R3 | **Enrollment over USB only** (review #5). A versioned staged device record is committed atomically, and the host registry promotes a matching generation. BLE provisioning sets **Wi-Fi only**: `pebble-token` is disabled until Security 2 with a QR-delivered secret exists. |
+| R4 | **HTTP management:** device-issued challenges and signed requests and responses, exactly as in review #6/#7. No timestamps. |
+| R5 | **OTA:** verify the complete upload and its length/digest before choosing the boot slot (review #8). |
+| R6 | **Signed apps:** RSA-PSS-3072 update-only (review #9). Developers get a local key via `pebble keys init`; releases are signed in a restricted CI job. Moving a device between keys goes over USB. |
+| R7 | **Board/version binding** through a custom signed app descriptor, a version floor, and validity only after sustained local health (review #10). `CONFIG_PEBBLE_DEBUG_ENDPOINTS` is **off by default**, including `/bench`, `/debug/*`, `/debug/ptt` and `/debug/bridge`. Developer builds opt in. |
+| R8 | **Grants** (review #11): `display` by default, with `respond` and `voice` granted explicitly per device. The user has chosen to approve on the device, so a device that holds the `respond` grant may approve **single-shot** offers with no extra host confirmation. Session-wide and always-allow decisions stay host-only. Voice mutations require the `voice` grant. Admin authority belongs to the host CLI, through `k_admin`. |
+| R9 | **Offers** (review #12) are single-use and bound to the device session, environment, request instance and a frozen option and context snapshot. Requests whose context is absent or truncated in a way that hides scope are shown read-only. A redacted structured summary is shown on the device. |
+| R10 | **No NVS encryption** in the no-eFuse profile (review #13). The physical-loss residual risk is documented. |
