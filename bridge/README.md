@@ -53,6 +53,21 @@ The daemon applies valid edits live and sends device settings after the initial 
 If a running daemon encounters invalid config, it retains the last valid display and environment
 settings and disables responding until the file is valid again.
 
+### Codex plan quotas
+
+The bridge starts a local `codex app-server` when it finds Codex on its `PATH`. On macOS it also checks
+standard Homebrew locations and the CLI bundled with ChatGPT. The App Server uses the existing **Codex
+CLI** login on the bridge host. Run `codex login` if that CLI needs a ChatGPT sign-in. This works independently
+of the standalone Codex activity adapter and uses the local CLI account even when T3 uses a separate login.
+
+The bridge reads the main Codex plan bucket at startup, listens for updates, and polls every five minutes.
+When T3 also supplies Codex quota windows, the bridge uses the source with the newer sample. An older
+sample stays visible as stale if its source temporarily fails and no newer windows are available. Available
+windows depend on the plan and what Codex reports. [Codex App Server documentation](https://learn.chatgpt.com/docs/app-server#6-rate-limits-chatgpt)
+
+Set `bin/pebble config set quotas.codexAppServer false` to disable this source. The daemon applies the
+setting live. Omit the key to enable discovery automatically. Mock replay uses its fixture quotas.
+
 ## Multiple T3 environments
 
 Configure up to eight environments across T3 and standalone sources. IDs must be unique, use 1–16 ASCII letters, digits, underscores

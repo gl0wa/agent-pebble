@@ -26,6 +26,7 @@ export interface AdaptersConfig {
 interface BridgeConfig {
   environments: EnvironmentConfig[];
   adapters: AdaptersConfig;
+  quotas: { codexAppServer?: boolean };
   device: Omit<DeviceSettings, "quiet_start" | "quiet_end"> & { quiet_start: string; quiet_end: string };
   notifications: Notice["kind"][];
   respond: { enabled: boolean };
@@ -55,7 +56,7 @@ const ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,15}$/u;
 const CLOCK = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/u;
 
 export function validateConfig(value: unknown): BridgeConfig {
-  const raw = object(value, ["environments", "adapters", "device", "notifications", "respond"], "config");
+  const raw = object(value, ["environments", "adapters", "quotas", "device", "notifications", "respond"], "config");
   const listed = raw.environments === undefined ? [DEFAULT_ENVIRONMENT] : raw.environments;
   if (!Array.isArray(listed) || listed.length > 8) invalid("environments");
   const ids = new Set<string>();
@@ -101,6 +102,9 @@ export function validateConfig(value: unknown): BridgeConfig {
   if (environments.length + standalone.length > 8) invalid("adapters (at most eight environments total)");
   if (standalone.some((provider) => ids.has(SOURCES[provider].id))) invalid("environments.id (used by a standalone adapter)");
 
+  const { codexAppServer } = object(raw.quotas, ["codexAppServer"], "quotas");
+  if (codexAppServer !== undefined && typeof codexAppServer !== "boolean") invalid("quotas.codexAppServer");
+
   const device = { ...DEFAULT_DEVICE };
   const settings = object(raw.device, Object.keys(device), "device");
   for (const key of ["sound", "ambient", "pickup_wake"] as const) {
@@ -127,7 +131,7 @@ export function validateConfig(value: unknown): BridgeConfig {
   if (!Array.isArray(notifications) || notifications.some((kind) => !NOTICE_KINDS.includes(kind))) invalid("notifications");
   const { enabled = false } = object(raw.respond, ["enabled"], "respond");
   if (typeof enabled !== "boolean") invalid("respond.enabled");
-  return { environments, adapters, device, notifications: [...new Set(notifications)], respond: { enabled } };
+  return { environments, adapters, quotas: { codexAppServer }, device, notifications: [...new Set(notifications)], respond: { enabled } };
 }
 
 export function settingsForDevice(device: BridgeConfig["device"]): DeviceSettings {

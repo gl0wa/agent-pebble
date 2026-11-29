@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { codexCommands } from "../adapters/codex-quota.js";
 import { PROVIDERS, SOURCES } from "../adapters/standalone/events.js";
 import { CliError } from "../config.js";
 import { configPath, readConfig, saveConfig } from "../core/config.js";
@@ -17,6 +18,7 @@ export async function configCommand(dir: string, [command, ...args]: string[], p
     throw new CliError("Use pebble config get [key], config set <key> <value>, or config path");
   }
   const config = readConfig(dir);
+  if (command === "get") config.quotas.codexAppServer ??= codexCommands().length > 0;
   if (key === undefined) {
     print(config);
     return;

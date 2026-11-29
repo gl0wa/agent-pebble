@@ -1,6 +1,7 @@
 import { watch } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { CODEX_QUOTA_SOURCE, codexCommands, CodexQuotaSource } from "../adapters/codex-quota.js";
 import { ReplayAdapter } from "../adapters/replay.js";
 import { StandaloneHooks } from "../adapters/standalone/index.js";
 import { T3Adapter } from "../adapters/t3/index.js";
@@ -90,6 +91,31 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
     void job.then(() => jobs.delete(job), () => jobs.delete(job));
   };
 
+  let codexStop: AbortController | undefined;
+  const refreshCodexQuota = () => {
+    if (values.mock || controller.signal.aborted) return;
+    if (config.quotas.codexAppServer === false) {
+      codexStop?.abort();
+      server.publish(state.remove(CODEX_QUOTA_SOURCE));
+      return;
+    }
+    if (codexStop) return;
+    const commands = codexCommands();
+    if (!commands.length) {
+      if (config.quotas.codexAppServer) warn("No Codex executable found for quotas");
+      return;
+    }
+    const stop = new AbortController();
+    codexStop = stop;
+    const source = new CodexQuotaSource({ commands });
+    addJob(source.run((quota) => publish(CODEX_QUOTA_SOURCE, { kind: "patch", quotas: [quota] }), stop.signal).catch(() => {
+      if (!stop.signal.aborted) warn("Codex quota source stopped unexpectedly");
+    }).finally(() => {
+      codexStop = undefined;
+      if (stop.signal.aborted && config.quotas.codexAppServer !== false) refreshCodexQuota();
+    }));
+  };
+
   const reconcile = () => {
     if (values.mock) return;
     const legacyUrl = values["t3-url"];
@@ -150,6 +176,7 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
     server.configure(settingsForDevice(config.device), config.notifications);
     reconcile();
     refreshStandalone();
+    refreshCodexQuota();
     refreshCredentials();
   };
   let watcher: ReturnType<typeof watch> | undefined;
@@ -175,6 +202,7 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
     await standaloneUpdate;
     process.stdout.write(`AgentPebble bridge listening on port ${bound}\n`);
     reconcile();
+    refreshCodexQuota();
     if (values.mock) {
       const replay = new ReplayAdapter(values.mock, values.loop);
       await Promise.race([stopped, replay.run((event) => publish(replay.id, event), controller.signal).then(() => stopped)]);
@@ -186,6 +214,7 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
     clearTimeout(timer);
     clearTimeout(reloadTimer);
     controller.abort();
+    codexStop?.abort();
     active.forEach(({ stop }) => stop.abort());
     await Promise.allSettled([standaloneUpdate.then(() => standalone.close()), control.close(), server.close(), ...jobs]);
     removeSignalHandlers();
