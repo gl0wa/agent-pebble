@@ -73,6 +73,7 @@ void pa_ambient_create(void)
     glyph(A.row, &A.att_dot, &A.att_lbl, d + 2, PA_C_ATT);
     glyph(A.row, &A.run_dot, &A.run_lbl, d, 0x2A6FAA);
     glyph(A.row, &A.q_dot, &A.q_lbl, d, C_DIM);
+    pa_batt_create(&A.batt, A.row, PA_BATT_TINY); /* low battery only */
     lv_obj_set_style_bg_opa(A.q_dot, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(A.q_dot, 2, 0);
     lv_obj_set_style_border_color(A.q_dot, lv_color_hex(C_DIM), 0);
@@ -175,4 +176,24 @@ void pa_ambient_enter(void)
 void pa_ambient_leave(void)
 {
     lv_obj_add_flag(A.root, LV_OBJ_FLAG_HIDDEN);
+}
+
+/* Ambient shows the battery only when it is low and not charging, as a tiny dim-red cell. */
+void pa_ambient_battery(const pebble_power_t *p, bool known)
+{
+    bool low = known && p->percent >= 0 && p->percent < PEBBLE_CFG_AMBIENT_LOW_BATT && !p->charging &&
+               !p->usb_powered;
+    pa_show(A.batt.root, low);
+    if (low) {
+        lv_color_t c = lv_color_mix(lv_color_hex(PA_C_ERR), lv_color_black(), 170);
+        pa_bg_color(A.batt.fill, c, 0);
+        pa_bg_color(A.batt.nub, c, 0);
+        if (!lv_color_eq(lv_obj_get_style_border_color(A.batt.body, 0), c)) {
+            lv_obj_set_style_border_color(A.batt.body, c, 0);
+        }
+        int32_t w = LV_MAX(2, A.batt.inner_w * p->percent / 100);
+        if (lv_obj_get_style_width(A.batt.fill, 0) != w) {
+            lv_obj_set_width(A.batt.fill, w);
+        }
+    }
 }

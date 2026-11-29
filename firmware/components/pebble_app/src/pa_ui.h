@@ -54,9 +54,17 @@ typedef struct {
 
 typedef enum { PA_PWR_ACTIVE = 0, PA_PWR_DIM, PA_PWR_AMBIENT, PA_PWR_OFF } pa_pwr_t;
 
+/* Battery indicator (pa_ui_batt.c). */
+typedef enum { PA_BATT_NORMAL = 0, PA_BATT_SMALL, PA_BATT_TINY } pa_batt_size_t;
+typedef struct {
+    lv_obj_t *root, *body, *fill, *nub, *bolt, *pct;
+    int32_t inner_w;
+} pa_batt_t;
+
 /* Ambient (always-on) face on lv_layer_top. */
 typedef struct {
     lv_obj_t *root, *face, *clock, *row, *run_dot, *run_lbl, *att_dot, *att_lbl, *q_dot, *q_lbl, *moon;
+    pa_batt_t batt;
     uint8_t shift_i;
     int32_t breathe_last;
 } pa_ambient_t;
@@ -118,8 +126,9 @@ typedef struct {
     lv_obj_t *badge, *badge_lbl;
     lv_obj_t *head_row, *head_num, *head_word;
     lv_obj_t *sub, *third;
-    lv_obj_t *clock;
+    lv_obj_t *clock, *clock_row;
     pa_moon_t moon;
+    pa_batt_t batt;
     /* rect profile: list-based home */
     lv_obj_t *rows[PA_HOME_ROWS], *row_dot[PA_HOME_ROWS], *row_title[PA_HOME_ROWS], *row_meta[PA_HOME_ROWS];
     lv_obj_t *bar_name[PA_HOME_BARS], *bar[PA_HOME_BARS], *bar_pct[PA_HOME_BARS];
@@ -193,6 +202,10 @@ typedef struct {
     /* rect profile: header bar with clock, page title and status glyphs */
     lv_obj_t *hdr, *hdr_clock, *hdr_title, *hdr_status, *hdr_dot;
     pa_moon_t hdr_moon;
+    pa_batt_t hdr_batt;
+    pebble_power_t power; /* last get_power() reading */
+    bool power_known, power_polled;
+    uint32_t power_ms;
     pa_model_t model;
     pa_config_t cfg;
     pa_layout_t L;
@@ -281,6 +294,13 @@ void pa_ambient_enter(void);
 void pa_ambient_leave(void);
 void pa_ambient_tick(void);         /* 1 Hz: clock, glyphs, pixel shift */
 void pa_ambient_anim(uint32_t ms);  /* attention breathing only */
+
+/* Battery (pa_ui_batt.c) */
+void pa_batt_create(pa_batt_t *b, lv_obj_t *parent, pa_batt_size_t size);
+bool pa_batt_bind(pa_batt_t *b, const pebble_power_t *p, bool known);
+void pa_power_poll(bool force);     /* get_power every PEBBLE_CFG_POWER_POLL_S; redraws only on change */
+void pa_home_battery(const pebble_power_t *p, bool known);
+void pa_ambient_battery(const pebble_power_t *p, bool known);
 
 /* Wi-Fi setup (pa_ui_prov.c) */
 void pa_prov_create(void);

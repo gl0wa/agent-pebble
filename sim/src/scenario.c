@@ -8,6 +8,7 @@
 #include "cJSON.h"
 #include "hal_sim.h"
 #include "pebble_app.h"
+#include "pebble_app_debug.h"
 
 static const char *const k_conn_names[] = {"no_wifi",     "searching", "connecting",  "connected",
                                            "auth_failed", "updating",  "provisioning"};
@@ -63,6 +64,7 @@ static void parse_line(scenario_t *s, const char *line, uint32_t *t)
         const cJSON *b = cJSON_GetObjectItemCaseSensitive(sim, "button");
         const cJSON *wk = cJSON_GetObjectItemCaseSensitive(sim, "wake");
         const cJSON *cr = cJSON_GetObjectItemCaseSensitive(sim, "crash");
+        const cJSON *pw = cJSON_GetObjectItemCaseSensitive(sim, "power");
         if (cJSON_IsString(c)) {
             scen_event_t *e = push(s);
             e->at_ms = *t;
@@ -105,6 +107,17 @@ static void parse_line(scenario_t *s, const char *line, uint32_t *t)
             e->kind = SCEN_CRASH;
             e->json = cJSON_PrintUnformatted(cr);
             e->len = e->json ? strlen(e->json) : 0;
+        } else if (cJSON_IsObject(pw)) {
+            scen_event_t *e = push(s);
+            e->at_ms = *t;
+            e->kind = SCEN_POWER;
+            const cJSON *pc = cJSON_GetObjectItemCaseSensitive(pw, "percent");
+            e->batt = cJSON_IsNumber(pc) ? (int)pc->valuedouble : -1;
+            if (cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(pw, "battery"))) {
+                e->batt = -2;
+            }
+            e->charging = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(pw, "charging"));
+            e->usb = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(pw, "usb"));
         } else {
             fprintf(stderr, "%s: unknown sim line\n", s->path);
             s->bad_lines++;
@@ -185,6 +198,11 @@ size_t scenario_step(scenario_t *s, uint32_t rel_ms)
             break;
         case SCEN_CRASH:
             hal_sim_set_crash(e->json);
+            break;
+        case SCEN_POWER:
+            hal_sim_set_has_battery(e->batt != -2);
+            hal_sim_set_power(e->batt < 0 ? -1 : e->batt, e->charging, e->usb);
+            pebble_app_debug_poll_power();
             break;
         }
         n++;

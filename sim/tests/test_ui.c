@@ -681,6 +681,89 @@ static void test_voice(const char *board)
     shutdown();
 }
 
+static lv_color_t batt_color(void)
+{
+    const pa_batt_t *b = g_pa.L.round ? &g_pa.home.batt : &g_pa.hdr_batt;
+    return lv_obj_get_style_text_color(b->pct, 0);
+}
+
+static void test_battery(const char *board)
+{
+    hal_sim_power_reset();
+    hal_sim_set_power(85, false, false);
+    boot(board, true, true);
+    rx("{\"t\":\"hello\",\"v\":1,\"now\":" NOW ",\"utc_offset\":60}");
+    CHECK(pebble_app_debug_battery_text() && strcmp(pebble_app_debug_battery_text(), "85%") == 0);
+    CHECK(!pebble_app_debug_battery_charging());
+
+    /* Polled every 30 s, not faster. */
+    hal_sim_set_power(15, false, false);
+    run(20000);
+    CHECK(strcmp(pebble_app_debug_battery_text(), "85%") == 0);
+    run(11000);
+    CHECK(strcmp(pebble_app_debug_battery_text(), "15%") == 0);
+    CHECK(lv_color_eq(batt_color(), lv_color_hex(PA_C_ATT))); /* amber below 20 % */
+
+    hal_sim_set_power(7, false, false);
+    pebble_app_debug_poll_power();
+    CHECK(strcmp(pebble_app_debug_battery_text(), "7%") == 0);
+    CHECK(lv_color_eq(batt_color(), lv_color_hex(PA_C_ERR))); /* red below 10 % */
+
+    hal_sim_set_power(42, true, true);
+    pebble_app_debug_poll_power();
+    CHECK(pebble_app_debug_battery_charging());
+    CHECK(strcmp(pebble_app_debug_battery_text(), "42%") == 0);
+
+    hal_sim_set_power(100, false, true);
+    pebble_app_debug_poll_power();
+    CHECK(strcmp(pebble_app_debug_battery_text(), "Full") == 0);
+    CHECK(!pebble_app_debug_battery_charging());
+
+    hal_sim_set_power(-1, false, false); /* unknown */
+    pebble_app_debug_poll_power();
+    CHECK(pebble_app_debug_battery_text() == NULL);
+    hal_sim_set_power(60, false, false);
+    hal_sim_set_has_battery(false); /* board without a battery */
+    pebble_app_debug_poll_power();
+    CHECK(pebble_app_debug_battery_text() == NULL);
+    hal_sim_set_has_battery(true);
+    pebble_app_debug_poll_power();
+    CHECK(strcmp(pebble_app_debug_battery_text(), "60%") == 0);
+
+    /* Ambient: only a tiny cell, and only when low and not charging. */
+    rx("{\"t\":\"settings\",\"values\":{\"ambient\":true,\"dim_s\":5,\"off_s\":0}}");
+    run(6000);
+    CHECK(pebble_app_debug_power() == PA_PWR_AMBIENT);
+    CHECK(!pebble_app_debug_ambient_battery());
+    hal_sim_set_power(12, false, false);
+    pebble_app_debug_poll_power();
+    CHECK(pebble_app_debug_ambient_battery());
+    hal_sim_set_power(12, true, true);
+    pebble_app_debug_poll_power();
+    CHECK(!pebble_app_debug_ambient_battery());
+    shutdown();
+
+    /* The round status-area long-press still opens Wi-Fi setup with the battery in that row. */
+    if (strcmp(board, "round466") == 0) {
+        hal_sim_set_power(85, false, false);
+        boot(board, true, true);
+        rx("{\"t\":\"hello\",\"v\":1,\"now\":" NOW ",\"utc_offset\":60}");
+        int32_t x = 0, y = 0;
+        lv_area_t a;
+        lv_obj_get_coords(g_pa.home.batt.root, &a);
+        x = (a.x1 + a.x2) / 2;
+        y = (a.y1 + a.y2) / 2;
+        s_touch.x = x;
+        s_touch.y = y;
+        s_touch.from = s_t + 10;
+        s_touch.to = s_t + 3310;
+        run(3500);
+        CHECK(pebble_app_debug_prov_sheet() == 1);
+        shutdown();
+    }
+    hal_sim_power_reset();
+}
+
 int main(void)
 {
     test_settings_persist();
@@ -690,6 +773,8 @@ int main(void)
     test_respond("rect320x240");
     test_crash();
     test_subagents();
+    test_battery("round466");
+    test_battery("rect320x240");
     test_provisioning("round466");
     test_provisioning("rect320x240");
     test_voice("round466");

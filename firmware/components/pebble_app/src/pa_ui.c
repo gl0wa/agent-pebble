@@ -373,7 +373,35 @@ static void hdr_create(void)
     lv_obj_set_style_max_width(g_pa.hdr_status, 96, 0);
     lv_obj_align(g_pa.hdr_status, LV_ALIGN_RIGHT_MID, -10, 0);
     g_pa.hdr_dot = pa_circle(g_pa.hdr, 8, lv_color_hex(PA_C_OK));
+    pa_batt_create(&g_pa.hdr_batt, g_pa.hdr, PA_BATT_SMALL);
     pa_prov_attach_header(g_pa.hdr); /* long-press the status for Wi-Fi setup (Home only) */
+}
+
+/* Rect header on Home: battery after the clock (and moon); drops its % or itself if a title needs the room. */
+static void hdr_battery(void)
+{
+    pa_batt_t *b = &g_pa.hdr_batt;
+    /* Part of Home's status, like the round face: not on the other pages or in detail. */
+    bool home = g_pa.page == PA_PAGE_HOME && !g_pa.detail.open;
+    if (!pa_batt_bind(b, &g_pa.power, g_pa.power_known && home)) {
+        return;
+    }
+    lv_obj_t *after = lv_obj_has_flag(g_pa.hdr_moon.root, LV_OBJ_FLAG_HIDDEN) ? g_pa.hdr_clock : g_pa.hdr_moon.root;
+    lv_obj_update_layout(g_pa.hdr);
+    int32_t x = lv_obj_get_x(after) + lv_obj_get_width(after) + 10;
+    int32_t y = (g_pa.L.hdr_h - lv_obj_get_height(b->root)) / 2;
+    if (lv_obj_get_style_x(b->root, 0) != x || lv_obj_get_style_y(b->root, 0) != y) {
+        lv_obj_set_pos(b->root, x, y);
+    }
+    /* Widths with and without the %, measured without toggling anything (no extra redraws). */
+    int32_t pct_w = lv_obj_get_width(b->pct) + 4;
+    int32_t w = lv_obj_get_width(b->root);
+    int32_t w_full = lv_obj_has_flag(b->pct, LV_OBJ_FLAG_HIDDEN) ? w + pct_w : w;
+    const char *t = lv_label_get_text(g_pa.hdr_title);
+    int32_t limit = (t[0] ? lv_obj_get_x(g_pa.hdr_title) : g_pa.L.w) - 8;
+    bool with_pct = x + w_full <= limit;
+    pa_show(b->pct, with_pct);
+    pa_show(b->root, with_pct || x + w_full - pct_w <= limit);
 }
 
 static void hdr_refresh(void)
@@ -401,6 +429,7 @@ static void hdr_refresh(void)
         title = "QUOTA";
     }
     pa_label_set(g_pa.hdr_title, title);
+    hdr_battery();
 
     static const char *const names[PA_CONN_COUNT] = {"No Wi-Fi", "Searching", "Connecting", "",
                                                      "Re-pair",  "Updating",  "Wi-Fi setup"};
@@ -453,8 +482,11 @@ static void send_status(uint32_t now)
         return;
     }
     g_pa.last_status_ms = now;
-    pebble_power_t pw = {.percent = -1};
-    if (g_pa.hal->get_power) {
+    pa_power_poll(false);
+    pebble_power_t pw = g_pa.power;
+    if (!g_pa.hal->get_power) {
+        pw.percent = -1;
+    } else if (!g_pa.power_known) { /* no battery on this board: still report USB/charging as before */
         g_pa.hal->get_power(&pw);
     }
     int rssi = g_pa.hal->wifi_rssi ? g_pa.hal->wifi_rssi() : 0;
@@ -469,6 +501,7 @@ static void sec_timer_cb(lv_timer_t *t)
     quiet_refresh();
     power_policy();
     burn_in_shift(now);
+    pa_power_poll(false);
     send_status(now);
     pa_respond_tick();
     pa_prov_tick();
@@ -634,5 +667,6 @@ void pa_ui_create(void)
     g_pa.anim_timer = lv_timer_create(anim_timer_cb, PEBBLE_CFG_ANIM_PERIOD_MS, NULL);
     g_pa.sec_timer = lv_timer_create(sec_timer_cb, 1000, NULL);
     pa_ui_apply_settings();
+    pa_power_poll(true);
     pa_ui_sync();
 }

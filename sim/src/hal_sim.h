@@ -54,3 +54,9 @@ uint32_t hal_sim_audio_starts(void);
 bool hal_sim_audio_on(void);
 uint32_t hal_sim_audio_drops(void);     /* audio_stream(false, 1): stopped early by the user */
 void hal_sim_set_voice_hooks(bool on);  /* remove mic_capture etc. (boards without a mic) */
+/* Battery reading returned by get_power (-1 = unknown) and info.has_battery. Kept across
+ * hal_sim_init; hal_sim_power_reset() restores the default (87 %, on battery). */
+void hal_sim_set_power(int percent, bool charging, bool usb);
+void hal_sim_set_has_battery(bool on);
+void hal_sim_power_reset(void);
+pebble_power_t hal_sim_get_power(void);

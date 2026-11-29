@@ -273,6 +273,31 @@ bool pebble_app_debug_child_center(int i, int32_t *x, int32_t *y)
     return true;
 }
 
+void pebble_app_debug_poll_power(void)
+{
+    pa_power_poll(true);
+}
+
+const char *pebble_app_debug_battery_text(void)
+{
+    const pa_batt_t *b = g_pa.L.round ? &g_pa.home.batt : &g_pa.hdr_batt;
+    if (lv_obj_has_flag(b->root, LV_OBJ_FLAG_HIDDEN)) {
+        return NULL;
+    }
+    return lv_label_get_text(b->pct);
+}
+
+bool pebble_app_debug_battery_charging(void)
+{
+    const pa_batt_t *b = g_pa.L.round ? &g_pa.home.batt : &g_pa.hdr_batt;
+    return !lv_obj_has_flag(b->root, LV_OBJ_FLAG_HIDDEN) && !lv_obj_has_flag(b->bolt, LV_OBJ_FLAG_HIDDEN);
+}
+
+bool pebble_app_debug_ambient_battery(void)
+{
+    return !lv_obj_has_flag(g_pa.amb.batt.root, LV_OBJ_FLAG_HIDDEN);
+}
+
 int pebble_app_debug_prov_sheet(void)
 {
     return g_pa.prov.sheet_state;

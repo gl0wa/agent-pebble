@@ -4,6 +4,8 @@
  *   {"after_ms":N,"sim":{"conn":"searching","detail":"..."}}   simulator-only control
  *   {"after_ms":N,"sim":{"ota":42}} / {"sim":{"button":true}} / {"sim":{"wake":"pickup"}}
  *   {"after_ms":N,"sim":{"crash":{...crash frame...}}}   the HAL reports this crash at the next connect
+ *   {"after_ms":N,"sim":{"power":{"percent":15,"charging":false,"usb":false}}}  battery (percent -1 =
+ *        unknown; {"battery":false} = a board without one); the app re-reads it immediately
  *   {"after_ms":N,"raw":"{not json"}         verbatim bytes (robustness tests; simulator only)
  *   {...}                                    a bare frame (after_ms = 0)
  * Bridges replaying fixtures read only `frame` and ignore `sim` lines.
@@ -15,7 +17,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-typedef enum { SCEN_FRAME, SCEN_CONN, SCEN_OTA, SCEN_BUTTON, SCEN_WAKE, SCEN_CRASH } scen_kind_t;
+typedef enum { SCEN_FRAME, SCEN_CONN, SCEN_OTA, SCEN_BUTTON, SCEN_WAKE, SCEN_CRASH, SCEN_POWER } scen_kind_t;
 
 typedef struct {
     uint32_t at_ms; /* absolute, from scenario start */
@@ -25,6 +27,8 @@ typedef struct {
     int conn;
     char detail[48];
     int ota;
+    int batt;           /* SCEN_POWER: percent (-1 unknown), -2 = no battery */
+    bool charging, usb;
 } scen_event_t;
 
 typedef struct {

@@ -31,7 +31,8 @@ then `y`/`n` answers it with `respond.result` ok / "Request expired". `m` is an 
 `e` turns ambient on (dim after 5 s), `z` starts a one-hour quiet window now, `0` resets those
 settings. `v` shows the BLE Wi-Fi setup screen; holding 3 s on Home's status area (or anywhere on
 "No Wi-Fi", `w`) opens the setup sheet. The sim HAL keeps `kv_set` values in memory (printed as
-`[hal] kv …`).
+`[hal] kv …`). `g` cycles the battery (85 %, 15 %, 7 %, full on USB, no battery) and `j` toggles
+charging; the app re-reads it at once.
 
 ## Headless: `pebble_shot`
 
@@ -53,7 +54,8 @@ sim/build/pebble_shot --shots sim/shots.txt --only home_busy --bench 3000 --part
 visible Wi-Fi setup sheet, card or detail for MS through a scripted touch pointer, at act time or at
 AT; the voice card's buttons first), `press=X,Y:MS` (a raw touch), `mic=0|1:MS` (hold the Home / detail mic
 button), `kid=N` (tap subagent row N), `wake` (IMU pick-up). Every shot
-boots with an empty kv store. The sim HAL implements `start_provisioning`: about 0.4 s later
+boots with an empty kv store and the default battery (87 %, on battery); `batt=85|15|40c|100u|none|unknown`
+sets it before boot (`c` charging, `u` on USB). The sim HAL implements `start_provisioning`: about 0.4 s later
 (`pebble_shot`) or 1.5 s later (`pebble_sim`) it reports `provisioning` with
 `PROV_pebble-sim 246810`, as if the device had rebooted into setup. Voice: `mic_capture` fakes a 220 Hz sine and
 `mic_level` a 3 Hz syllable-like swell; `audio_stream` calls are counted (`hal_sim_audio_*`).
@@ -83,6 +85,9 @@ pebble_app README):
 | `rect_home_busy` | 29 | 7.9 k (10.2 %) |
 | `rect_detail_subagents` | 29.7 | 0.5 k (0.6 %) |
 | `home_busy` (unchanged path) | 29 | 25 k (11.6 %) |
+| `batt_85`, `batt_charging`, `batt_none` (Home) | 29 | 25.2 k (11.6 %), identical to `home_busy` |
+| `rect_batt_85` | 29 | 7.9 k (10.2 %), identical to `rect_home_busy` |
+| `ambient_batt_low` (900 ms) | 4.4 | 100 px |
 | `prov_screen` (QR + countdown) | 0.7 | 6.0 k (2.8 %), the countdown once a second |
 | `rect_prov_screen` | 0.7 | 3.1 k (4.0 %) |
 | `prov_sheet` (idle) | 0 | nothing |

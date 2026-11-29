@@ -10,6 +10,7 @@ Each line is one JSON object:
 | `{"after_ms":N,"sim":{"ota":42}}` / `{"sim":{"button":true}}` | OTA progress / hardware button | simulator only |
 | `{"after_ms":N,"sim":{"wake":"pickup"}}` | IMU pick-up (`pebble_app_on_wake`) | simulator only |
 | `{"after_ms":N,"sim":{"crash":{…crash frame…}}}` | The HAL reports this crash at the next connect | simulator only |
+| `{"after_ms":N,"sim":{"power":{"percent":15,"charging":false,"usb":false}}}` | Battery reading (`percent` -1 = unknown; `{"battery":false}` = no battery); the app re-reads it at once | simulator only |
 | `{"after_ms":N,"raw":"{not json"}` | Verbatim (possibly malformed) bytes, for robustness tests | simulator only |
 
 Bridges should replay `frame` lines and skip the others. If a scenario sets no `sim.conn` at time 0,
@@ -34,6 +35,7 @@ the simulator starts it as connected.
 | `respond_question` | A question with 4 `options` |
 | `crash` | Previous boot panicked: the device sends `crash` right after `hello` |
 | `no_wifi` | Just "No Wi-Fi" (the long-press to start Bluetooth setup is driven from `sim/shots.txt`) |
+| `battery` | Idle, then the battery goes 15 % → 7 % → charging → full on USB → unknown → no battery, one step a second |
 | `provisioning` | No Wi-Fi, then BLE provisioning with `PROV_pebble-a1b2 123456` (`sim.conn` `provisioning`) |
 | `voice_reply` | v1.2 `hello.voice`; a reply transcript for session `v_1` at ~3 s, `voice.result` ok at ~5.6 s |
 | `voice_status` | A status question: transcript (no actions), `voice.reply`, then `audio.start`/`audio.end` (no PCM: fixtures are text) |

@@ -13,6 +13,7 @@ through `include/pebble_app.h` and `include/pebble_hal.h`.
 | `pa_ui_home.c`, `pa_ui_tasks.c`, `pa_ui_detail.c`, `pa_ui_quotas.c`, `pa_ui_overlay.c` | Screens |
 | `pa_ui_ambient.c` | Always-on ambient face |
 | `pa_ui_respond.c` | Hold-to-confirm buttons and the respond status (detail, the notification card, and local actions such as Wi-Fi setup) |
+| `pa_ui_batt.c` | Battery indicator (Home clock row / rect header on Home / ambient low-battery cell) and the `get_power` poll |
 | `pa_ui_prov.c` | BLE Wi-Fi setup: the long-press to start it, its confirm sheet, and the QR/PIN screen |
 | `pa_ui_voice.c` | Push-to-talk voice (v1.2): mic buttons, recording view, transcript card, confirm, reply and TTS |
 | `pa_config.h` | Tunables, overridable with `-D` or at runtime via `hal->kv_get` (see the key table below) |
@@ -49,6 +50,22 @@ through `include/pebble_app.h` and `include/pebble_hal.h`.
   `sound` is off (haptics also follow the local `haptic` key). `hal->set_volume` (optional) receives
   `volume`, or 0 when `sound` is off, at boot and on every settings change. Hold-to-confirm uses a
   short haptic tick, or `PEBBLE_SOUND_TICK` on boards without haptics.
+
+## Battery
+
+- **Data:** `hal->get_power()` (optional), polled every 30 s (`PEBBLE_CFG_POWER_POLL_S`) by the 1 Hz
+  housekeeping timer, and once at init; the widgets are rebound only when the reading changes. The
+  `status` frame reuses the same reading. Hidden entirely without `info.has_battery`, without
+  `get_power`, or while `percent` is -1.
+- **Look:** an outlined cell with a level fill, then the percentage. Neutral grey normally, amber
+  below 20 %, red below 10 %; a green bolt and a green fill while charging; "Full" in green on USB at
+  100 %.
+- **Where:** round Home: in the clock row at 12 o'clock (`[moon] 08:06 [battery]`, centred as a
+  group), inside the Wi-Fi setup long-press zone, which keeps working (the battery is not
+  clickable). Rect: in the header after the clock, on Home only; it drops its percentage, then
+  itself, if a centred title would collide. Ambient: only a tiny dim-red cell, when below 15 %
+  (`PEBBLE_CFG_AMBIENT_LOW_BATT`) and not charging or on USB.
+- **Cost:** no animation; nothing redraws unless the reading changes (bench unchanged).
 
 ## Wi-Fi setup over Bluetooth
 

@@ -97,6 +97,7 @@ static void help(void)
            "      b button  left/right page  enter dismiss  h help  q quit\n"
            "      o approval with options (hold a button 1.2 s)  y / n answer it ok / with an error\n"
            "      m pick-up wake  e ambient on (dim after 5 s)  z quiet hours now  0 settings reset\n"
+           "      g battery level (85/15/7/USB full/none)  j charging on/off\n"
            "      v BLE Wi-Fi setup screen (or hold 3 s on Home's status area / anywhere on No Wi-Fi)\n");
 }
 
@@ -189,6 +190,23 @@ static void handle_key(SDL_Keycode k)
     case SDLK_y: answer(true); break;
     case SDLK_n: answer(false); break;
     case SDLK_m: pebble_app_on_wake(PEBBLE_WAKE_PICKUP); break;
+    case SDLK_g: { /* battery: 85 -> 15 -> 7 -> 100 on USB -> no battery -> 85 */
+        static int step;
+        static const int levels[] = {85, 15, 7, 100, -2};
+        step = (step + 1) % 5;
+        int v = levels[step];
+        hal_sim_set_has_battery(v != -2);
+        hal_sim_set_power(v < 0 ? -1 : v, false, v == 100);
+        pebble_app_debug_poll_power();
+        printf("[sim] battery %s\n", v == -2 ? "none" : v == 100 ? "100% on USB" : "set");
+        break;
+    }
+    case SDLK_j: {
+        pebble_power_t p = hal_sim_get_power();
+        hal_sim_set_power(p.percent, !p.charging, !p.charging);
+        pebble_app_debug_poll_power();
+        break;
+    }
     case SDLK_v: pebble_app_on_connection(PEBBLE_CONN_PROVISIONING, HAL_SIM_PROV_DETAIL); break;
     case SDLK_e: send_frame("{\"t\":\"settings\",\"values\":{\"ambient\":true,\"dim_s\":5,\"off_s\":120}}"); break;
     case SDLK_z: quiet_now(); break;

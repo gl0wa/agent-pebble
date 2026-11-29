@@ -5,6 +5,7 @@
  *   pebble_shot --scenario protocol/fixtures/busy.jsonl --t 4000 --out busy.png [--board rect320x240]
  *               [--page 1] [--detail first|<task id>] [--dismiss]
  *   shots.txt options: page=N detail=ID dismiss button act=MS hold=OPT:MS[@AT] kid=N wake press=X,Y:MS
+ *                      batt=85|15|40c|100u|none|unknown
  *                      mic=0|1:MS (hold the Home / detail mic button)
  *   pebble_shot --shots sim/shots.txt [--check | --update] [--out-dir DIR] [--sheet sheet.png] [--only NAME]
  *   pebble_shot --lint-fixtures protocol/fixtures
@@ -50,6 +51,7 @@ typedef struct {
     bool wake;           /* pebble_app_on_wake(PICKUP) at act time */
     int32_t press_x, press_y; /* press=X,Y:MS a raw touch at act time (press_ms 0 = none) */
     uint32_t press_ms;
+    char batt[12];       /* batt=85 | 15 | 40c (charging) | 100u (USB) | none | unknown */
     int mic;             /* -1 = none: hold mic button 0 (Home) / 1 (detail) for mic_ms */
     uint32_t mic_ms;
 } shot_t;
@@ -198,6 +200,16 @@ static int render(const shot_t *s_in, img_t *out, bool quiet)
     lv_indev_set_display(touch, disp);
 
     hal_sim_kv_reset(); /* every shot boots with empty flash */
+    hal_sim_power_reset();
+    if (s->batt[0]) {
+        if (strcmp(s->batt, "none") == 0) {
+            hal_sim_set_has_battery(false);
+        } else if (strcmp(s->batt, "unknown") == 0) {
+            hal_sim_set_power(-1, false, false);
+        } else {
+            hal_sim_set_power(atoi(s->batt), strchr(s->batt, 'c') != NULL, strchr(s->batt, 'u') != NULL);
+        }
+    }
     pebble_app_init(disp, hal);
     scenario_start(&sc);
 
@@ -403,6 +415,8 @@ static bool parse_shot_line(char *line, shot_t *s)
             s->mic = atoi(tok[i] + 4);
             const char *c = strchr(tok[i], ':');
             s->mic_ms = c ? (uint32_t)strtoul(c + 1, NULL, 10) : 1500;
+        } else if (strncmp(tok[i], "batt=", 5) == 0) {
+            snprintf(s->batt, sizeof(s->batt), "%s", tok[i] + 5);
         } else if (strcmp(tok[i], "wake") == 0) {
             s->wake = true;
         } else {

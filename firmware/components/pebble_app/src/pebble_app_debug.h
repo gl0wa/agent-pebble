@@ -25,6 +25,10 @@ bool pebble_app_debug_option_center(int i, int32_t *x, int32_t *y);
 /* Screen centre of subagent row i in task detail (scrolls it into view). */
 bool pebble_app_debug_child_center(int i, int32_t *x, int32_t *y);
 const char *pebble_app_debug_detail_task(void); /* NULL when detail is closed */
+void pebble_app_debug_poll_power(void);          /* read hal->get_power now (sim battery changes) */
+const char *pebble_app_debug_battery_text(void); /* Home battery label ("85%", "Full"), NULL if hidden */
+bool pebble_app_debug_battery_charging(void);    /* the charging bolt is shown */
+bool pebble_app_debug_ambient_battery(void);     /* the ambient low-battery cell is shown */
 int pebble_app_debug_prov_sheet(void);           /* 0 none, 1 asking, 2 starting */
 bool pebble_app_debug_prov_shown(void);          /* the provisioning (QR/PIN) screen is up */
 const char *pebble_app_debug_prov_payload(void); /* QR payload, "" if none */

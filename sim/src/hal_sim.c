@@ -104,11 +104,14 @@ static void sim_haptic(uint16_t ms)
     }
 }
 
+/* Battery: settable from fixtures (`sim.power`), pebble_shot (`batt=`) and pebble_sim (g / j keys).
+ * It survives hal_sim_init so a shot can set it before the app boots; reset with hal_sim_power_reset. */
+static pebble_power_t s_power = {.percent = 87, .charging = false, .usb_powered = false};
+static bool s_has_battery = true;
+
 static void sim_power(pebble_power_t *out)
 {
-    out->percent = 87;
-    out->charging = false;
-    out->usb_powered = true;
+    *out = s_power;
 }
 
 static int8_t sim_rssi(void) { return -52; }
@@ -257,6 +260,7 @@ const pebble_hal_t *hal_sim_init(const sim_board_t *board, bool fake_clock, bool
     s_hal.info.shape = board->shape;
     s_hal.info.has_speaker = true;
     s_hal.info.has_haptics = true;
+    s_hal.info.has_battery = s_has_battery;
     s_hal.info.has_imu = true;
     s_hal.info.has_mic = true;
     s_hal.send = sim_send;
@@ -323,3 +327,20 @@ void hal_sim_set_voice_hooks(bool on)
     s_hal.audio_stream = on ? sim_audio_stream : NULL;
     s_hal.info.has_mic = on;
 }
+void hal_sim_set_power(int percent, bool charging, bool usb)
+{
+    s_power.percent = (int8_t)(percent < -1 ? -1 : percent > 100 ? 100 : percent);
+    s_power.charging = charging;
+    s_power.usb_powered = usb;
+}
+void hal_sim_set_has_battery(bool on)
+{
+    s_has_battery = on;
+    s_hal.info.has_battery = on;
+}
+void hal_sim_power_reset(void)
+{
+    hal_sim_set_power(87, false, false);
+    hal_sim_set_has_battery(true);
+}
+pebble_power_t hal_sim_get_power(void) { return s_power; }
