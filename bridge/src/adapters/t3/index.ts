@@ -596,14 +596,15 @@ export class T3Adapter implements OrchestratorAdapter {
       if (thread.request) current.add(opaqueId("r", this.namespace, thread.request.id));
     }
     for (const id of this.answered) if (!current.has(id)) this.answered.delete(id);
-    if (this.operate?.credential && (this.options.respondEnabled?.() ?? true)) {
-      for (const { task } of tasks) {
-        const thread = this.targets.get(task.id);
-        const pending = thread?.request;
-        if (!thread || !pending || !task.request || pending.userOnly || this.answered.has(task.request.id)) continue;
-        const options = this.requests.get(thread.id)?.choices(pending.id, pending.kind);
-        if (options?.length) task.request.options = options.map(({ id, label }) => ({ id, label }));
-      }
+    const canRespond = Boolean(this.operate?.credential && (this.options.respondEnabled?.() ?? true));
+    for (const { task } of tasks) {
+      const thread = this.targets.get(task.id);
+      const pending = thread?.request;
+      if (!thread || !pending || !task.request || pending.userOnly || this.answered.has(task.request.id)) continue;
+      const requests = this.requests.get(thread.id);
+      Object.assign(task.request, requests?.presentation(pending.id));
+      const options = canRespond ? requests?.choices(pending.id, pending.kind) : undefined;
+      if (options?.length) task.request.options = options.map(({ id, label }) => ({ id, label }));
     }
     emit({
       kind: "snapshot", baseline, resync: baseline && !includeQuotas, tasks,

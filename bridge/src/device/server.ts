@@ -335,7 +335,7 @@ export class DeviceServer {
 
   private hasGrant(session: DeviceSession, grant: DeviceGrant): boolean {
     const snapshot = this.registrySnapshot();
-    return this.authenticated(session, snapshot) && snapshot?.devices.get(session.id)?.grants.includes(grant) === true;
+    return this.authenticated(session, snapshot) && snapshot?.devices.get(session.id)?.grants.some((value) => value === grant) === true;
   }
 
   registryChanged(): void {
@@ -343,7 +343,7 @@ export class DeviceServer {
     for (const [socket, session] of this.sessions) {
       if (!this.authenticated(session, snapshot)) this.disconnect(socket, session);
       else {
-        const grants = snapshot!.devices.get(session.id)!.grants;
+        const grants: DeviceGrant[] = snapshot!.devices.get(session.id)!.grants;
         if (grants.join() === session.grants.join()) continue;
         session.grants = grants;
         session.offers.clear();

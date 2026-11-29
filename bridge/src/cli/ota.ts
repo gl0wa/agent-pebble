@@ -29,7 +29,7 @@ function chooseDevice(target: string, devices: Map<string, DeviceRecord>, live: 
 
   const url = address(target);
   const host = url.hostname.replace(/^\[|\]$/gu, "");
-  const matches = [...devices].filter(([id, device]) => host === (live.get(id) ?? device.host));
+  const matches = [...devices].filter(([id, device]) => host === (live.get(id) ?? ("legacy" in device ? device.host : undefined)));
   const entry = matches.length === 1 ? matches[0] : devices.size === 1 ? devices.entries().next().value : undefined;
   if (!entry) throw new CliError("Could not select one registered device for OTA. Use its device ID.");
   return { id: entry[0], device: entry[1], host: target };
@@ -49,8 +49,8 @@ async function responseObject(response: IncomingMessage): Promise<Record<string,
 }
 
 async function deviceToken(base: URL, id: string, device: DeviceRecord): Promise<string> {
-  for (const token of [device.pendingToken, device.token]) {
-    if (!token) continue;
+  if ("legacy" in device) {
+    const { token } = device;
     let response: Response;
     try {
       response = await fetch(new URL("/info", base), {
@@ -63,7 +63,7 @@ async function deviceToken(base: URL, id: string, device: DeviceRecord): Promise
     }
     if (response.status === 401) {
       await response.body?.cancel();
-      continue;
+      throw new CliError("Device rejected its registered OTA credentials");
     }
     if (!response.ok) {
       await response.body?.cancel();

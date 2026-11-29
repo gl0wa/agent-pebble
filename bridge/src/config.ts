@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, fchmodSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 
@@ -41,6 +41,7 @@ export function writePrivateFile(path: string, contents: string, replace = true)
   try {
     const fd = openSync(temporary, "wx", 0o600);
     try {
+      fchmodSync(fd, 0o600);
       writeFileSync(fd, contents);
       fsyncSync(fd);
     } finally {

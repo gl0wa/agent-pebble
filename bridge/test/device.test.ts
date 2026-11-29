@@ -1,20 +1,18 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { once } from "node:events";
-import WebSocket from "ws";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { DeviceRegistry } from "../src/device/registry.js";
+import { DeviceRegistry, type EnrolledDevice, hex } from "../src/device/registry.js";
 import { DeviceServer } from "../src/device/server.js";
 import { controlRequest, LocalControl } from "../src/device/control.js";
 import { StateStore } from "../src/core/state.js";
 import { record } from "../src/core/protocol.js";
-import { configCommand } from "../src/cli/config.js";
-import { saveConfig } from "../src/core/config.js";
+import { DEVICE, deviceHello, deviceSocket, enrollFixture } from "./fixtures/device.js";
 
-const device = "pebble-a1b2";
+const device = DEVICE;
 let dir: string;
-let token: string;
+let pairing: EnrolledDevice;
 let url: string;
 let registry: DeviceRegistry;
 let server: DeviceServer;
@@ -24,11 +22,7 @@ beforeEach(async () => {
   // Keep the full Unix socket path short on macOS.
   dir = await mkdtemp(join("/tmp", "pebble-"));
   registry = new DeviceRegistry(dir);
-  token = registry.newToken();
-  await registry.provisioning(async (devices, save) => {
-    devices.set(device, { token, board: "round-demo" });
-    save();
-  });
+  pairing = enrollFixture(registry);
   state = new StateStore();
   state.apply("demo", {
     kind: "snapshot",
@@ -40,7 +34,7 @@ beforeEach(async () => {
     }],
   });
   server = new DeviceServer(registry, state);
-  url = `ws://127.0.0.1:${await server.start({ host: "127.0.0.1", port: 0, advertise: false })}/device`;
+  url = `wss://127.0.0.1:${await server.start({ host: "127.0.0.1", port: 0, advertise: false })}/device`;
 });
 
 afterEach(async () => {
@@ -48,34 +42,33 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-it("rejects unknown bearer tokens with HTTP 401", async () => {
-  const socket = new WebSocket(url, { headers: { authorization: `Bearer ${registry.newToken()}` } });
-  const result = once(socket, "unexpected-response");
-  const [, response] = await result;
-  expect(response.statusCode).toBe(401);
-  response.resume();
-  socket.on("error", () => {});
-  socket.terminate();
+it("migrates v1 registrations to private legacy records with no grants", async () => {
+  const id = "pebble-a1b2";
+  const token = hex(32);
+  const path = join(dir, "devices.json");
+  await writeFile(path, JSON.stringify({ [id]: { token, grants: ["display", "respond", "voice"] } }));
+  expect(registry.ensureV2()).toMatchObject({ bridge_id: expect.stringMatching(/^[a-f0-9]{32}$/u) });
+  expect(registry.read().get(id)).toMatchObject({ legacy: true, grants: [] });
+  expect(() => registry.setGrant(id, "voice", true)).toThrow("Enroll the device over USB");
+  expect((await lstat(path)).mode & 0o777).toBe(0o600);
 });
 
-it.each([false, true])("migrates legacy device grants using the previous respond.enabled value (%s)", async (enabled) => {
-  saveConfig(dir, { respond: { enabled } });
-  await configCommand(dir, ["set", "respond.enabled", String(!enabled)], () => {});
-  const grants = enabled ? ["display", "respond"] : ["display"];
-  expect(registry.read().get(device)?.grants).toEqual(grants);
-  expect(registry.hasGrant(device, `Bearer ${token}`, "voice")).toBe(false);
-  expect(await registry.setGrant(device, "voice", true)).toEqual([...grants, "voice"]);
-  expect(registry.hasGrant(device, `Bearer ${token}`, "voice")).toBe(true);
-  expect(await registry.setGrant(device, "voice", false)).toEqual(grants);
-  expect(registry.authenticate(`Bearer ${token}`)).toBe(device);
+it("rejects a registry with unsafe permissions or a symbolic link", async () => {
+  const path = join(dir, "devices.json");
+  await chmod(path, 0o640);
+  expect(() => registry.snapshot()).toThrow("private 0600");
+  await rm(path);
+  await writeFile(join(dir, "other"), "{}", { mode: 0o600 });
+  await symlink("other", path);
+  expect(() => registry.snapshot()).toThrow("private 0600");
 });
 
 it("sends hello then the current state and tracks authenticated device focus and status", async () => {
   const frames: unknown[] = [];
-  const socket = new WebSocket(url, { headers: { authorization: `Bearer ${token}` } });
+  const socket = deviceSocket(url, pairing);
   socket.on("message", (data) => frames.push(JSON.parse(data.toString())));
   await once(socket, "open");
-  socket.send(JSON.stringify({ t: "hello", v: 1, device, board: "round-demo", fw: "0.1.0" }));
+  socket.send(JSON.stringify({ ...deviceHello(pairing), board: "round-demo", fw: "0.1.0" }));
   socket.send(JSON.stringify({ t: "focus", task: "t_demo" }));
   socket.send(JSON.stringify({ t: "status", batt: 87, charging: true, rssi: -42 }));
   await vi.waitFor(() => {
@@ -94,9 +87,9 @@ it("exposes state and filtered device logs over the private local control socket
   const control = new LocalControl(dir, state, server);
   await control.start();
   try {
-    const socket = new WebSocket(url, { headers: { authorization: `Bearer ${token}` } });
+    const socket = deviceSocket(url, pairing);
     await once(socket, "open");
-    socket.send(JSON.stringify({ t: "hello", v: 1, device }));
+    socket.send(JSON.stringify(deviceHello(pairing)));
     for await (const result of controlRequest(dir, { command: "state" })) {
       expect(record(result).t).toBe("state");
     }
@@ -104,8 +97,8 @@ it("exposes state and filtered device logs over the private local control socket
     const logs = controlRequest(dir, { command: "logs", device }, controller.signal);
     const next = logs.next();
     await vi.waitFor(() => expect(server.logs.listenerCount("log")).toBe(1));
-    socket.send(JSON.stringify({ t: "log", lvl: "I", tag: "wifi", msg: `example ${token}` }));
-    expect(await next).toMatchObject({ value: { lvl: "I", tag: "wifi", msg: "example [redacted]" } });
+    socket.send(JSON.stringify({ t: "log", lvl: "I", tag: "wifi", msg: `example ${pairing.k_link}` }));
+    expect(await next).toMatchObject({ value: { lvl: "I", tag: "wifi", msg: "example [redacted-key]" } });
     controller.abort();
     await logs.return(undefined);
     socket.close();
@@ -129,11 +122,11 @@ it("does not remove an existing regular control socket path", async () => {
 it("replays prior log entries using the same level and tag filters as live logs", async () => {
   const control = new LocalControl(dir, state, server);
   const controller = new AbortController();
-  const socket = new WebSocket(url, { headers: { authorization: `Bearer ${token}` } });
+  const socket = deviceSocket(url, pairing);
   try {
     await control.start();
     await once(socket, "open");
-    socket.send(JSON.stringify({ t: "hello", v: 1, device }));
+    socket.send(JSON.stringify(deviceHello(pairing)));
     const log = (lvl: string, tag: string, msg: string) => socket.send(JSON.stringify({ t: "log", lvl, tag, msg }));
     log("I", "wifi", "Below the selected level");
     log("E", "other", "Different tag");

@@ -28,9 +28,8 @@ const usage = `Usage
   pebble hook claude|codex
   pebble devices [grant|revoke <pebble-xxxx> voice|respond]
   pebble provision --port <tty> [--ssid <ssid>] [--wifi-pass-file <path>]
-                   [--bridge auto|host:port]
   pebble provision --ble --ssid <ssid> [--device <pebble-xxxx>] [--pin-file <path>]
-                   [--wifi-pass-file <path>] [--bridge auto|host:port]
+                   [--wifi-pass-file <path>]
   pebble ota <device-or-host> [--bin <path>]
   pebble logs <device> [--level <level>] [--tag <tag>] [--since <time>] [--color]
   pebble crashes [--decode --elf <path>]
@@ -111,20 +110,20 @@ async function main([command, ...args]: string[]): Promise<void> {
       const { values } = parseArgs({ args, options: {
         port: { type: "string" }, ble: { type: "boolean" }, ssid: { type: "string" },
         device: { type: "string" }, "pin-file": { type: "string" },
-        "wifi-pass-file": { type: "string" }, bridge: { type: "string" },
+        "wifi-pass-file": { type: "string" },
       } });
-      const options = { ssid: values.ssid, wifiPassFile: values["wifi-pass-file"], bridge: values.bridge };
+      const options = { ssid: values.ssid, wifiPassFile: values["wifi-pass-file"] };
       let id: string;
       if (values.ble) {
         if (values.port !== undefined) throw new CliError("Choose either --ble or --port <tty>");
         const { provisionBle } = await import("./provision-ble.js");
-        id = await provisionBle(registry, { ...options, device: values.device, pinFile: values["pin-file"] });
+        id = await provisionBle({ ...options, device: values.device, pinFile: values["pin-file"] });
       } else {
         if (values.device !== undefined || values["pin-file"] !== undefined) {
           throw new CliError("--device and --pin-file require --ble");
         }
         if (!values.port) throw new CliError("Provisioning requires --ble or --port <tty>");
-        id = await provision(registry, { ...options, port: values.port });
+        id = await provision({ ...options, port: values.port });
       }
       process.stdout.write(`Provisioned ${id}.\n`);
       return;

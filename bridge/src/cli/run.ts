@@ -52,7 +52,6 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
 
   prepareConfig(dir);
   let config = readConfig(dir);
-  await registry.migrateGrants();
   let configValid = true;
   const state = new StateStore();
   const active = new Map<string, RunningEnvironment>();

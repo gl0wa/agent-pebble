@@ -1,6 +1,7 @@
 import { truncate } from "../../core/limits.js";
 import { opaqueId } from "../../core/notifications.js";
 import { array, record, string } from "../../core/protocol.js";
+import { redact, redactedSummary } from "../../core/redact.js";
 import type { RequestOption } from "../../core/protocol.js";
 import type { RespondCommand } from "./rpc.js";
 
@@ -11,6 +12,8 @@ const APPROVAL_CHOICES = [
   { id: "decline", label: "Deny", decision: "decline" },
 ] as const;
 
+interface RequestContext { summary: string; detail: string; context?: string }
+
 interface Pending {
   kind: string;
   capability: string;
@@ -18,7 +21,7 @@ interface Pending {
 
 export class ThreadRequests {
   private readonly pending = new Map<string, Pending>();
-  private readonly items = new Map<string, { choices: Choice[]; question?: { id: string; context: string } }>();
+  private readonly items = new Map<string, { choices: Choice[]; presentation?: RequestContext; question?: { id: string; context: string } }>();
 
   update(values: unknown[]): void {
     for (const value of values) {
@@ -44,11 +47,16 @@ export class ThreadRequests {
     const request = this.pending.get(id);
     if (request?.kind !== kind) return [];
     const { capability } = request;
+    if (!this.presentation(id)?.context) return [];
     if (kind === "user_input" && (capability === "live" || capability === "message")) return this.items.get(id)?.choices ?? [];
     if (APPROVAL_KINDS.has(kind) && capability === "live") {
       return this.items.get(id)?.choices ?? [];
     }
     return [];
+  }
+
+  presentation(id: string): RequestContext | undefined {
+    if (this.pending.has(id)) return this.items.get(id)?.presentation;
   }
 
   isPending(id: string): boolean { return this.pending.has(id); }
@@ -82,7 +90,12 @@ export class ThreadRequests {
       const options = Array.isArray(item.options) ? item.options : undefined;
       const choices = APPROVAL_CHOICES.filter(({ decision }) =>
         !options || options.some((option) => record(option).decision === decision));
-      this.items.set(id, { choices });
+      const kind = string(item.requestKind);
+      const verb = kind === "command" ? "Run" : kind === "file-change" ? "Edit" : kind === "file-read" ? "Read" : "";
+      const prompt = string(item.prompt).trim();
+      const detail = [prompt, string(item.reason)].filter(Boolean).join(" — ");
+      const presentation = project(verb, detail, item, Boolean(prompt && verb && !item.fullAccessOverride));
+      this.items.set(id, { choices, presentation });
     } else if (item.type === "user_input_request") {
       const questions = array(item.questions);
       const question = record(questions[0]);
@@ -92,11 +105,21 @@ export class ThreadRequests {
         question.multiSelect !== true && question.allowCustomAnswer !== false && questionId && prompt.trim();
       this.items.set(id, {
         choices: questionChoices(id, questions),
+        presentation: project("Question", prompt, question, questions.length === 1),
         question: freeText ? { id: questionId, context: opaqueId("q", JSON.stringify(question)) } : undefined,
       });
     }
     if (this.items.size > 4096) this.items.delete(this.items.keys().next().value!);
   }
+}
+
+function project(verb: string, raw: string, snapshot: unknown, complete: boolean): RequestContext | undefined {
+  if (!raw || !verb) return;
+  const detail = redact(raw);
+  return {
+    summary: redactedSummary(`${verb}: ${detail}`), detail: truncate(detail, 280),
+    context: complete && Buffer.byteLength(detail) <= 280 ? opaqueId("c", JSON.stringify(snapshot)) : undefined,
+  };
 }
 
 function questionChoices(request: string, input: unknown): Choice[] {

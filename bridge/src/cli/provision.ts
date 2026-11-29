@@ -1,8 +1,6 @@
 import { readFile } from "node:fs/promises";
-import { isIP } from "node:net";
-import { truncate } from "../core/limits.js";
 import { record, string } from "../core/protocol.js";
-import { DEVICE_ID, DeviceRegistry } from "../device/registry.js";
+import { DEVICE_ID } from "../device/registry.js";
 import { CliError } from "../config.js";
 import type { SerialPort } from "serialport";
 
@@ -73,50 +71,24 @@ export async function readWifiPassword(file?: string): Promise<string | undefine
   }
 }
 
-export async function provision(registry: DeviceRegistry, options: {
-  port: string; ssid?: string; wifiPassFile?: string; bridge?: string;
+export async function provision(options: {
+  port: string; ssid?: string; wifiPassFile?: string;
 }): Promise<string> {
-  const bridge = options.bridge === undefined ? undefined : checkBridgeAddress(options.bridge);
   const wifiPass = await readWifiPassword(options.wifiPassFile || undefined);
   const { SerialPort } = await import("serialport");
-  return registry.provisioning(async (devices, save) => {
-    const serial = new SerialPort({ path: options.port, baudRate: 115200, autoOpen: false });
-    // The port can report errors asynchronously between commands.
-    serial.on("error", () => {});
-    await new Promise<void>((resolve, reject) => {
-      serial.open((error) => error ? reject(new CliError("Could not open the USB console")) : resolve());
-    });
-    try {
-      const info = await sendCommand(serial, "pebble.info\n");
-      const id = string(info.device);
-      if (!DEVICE_ID.test(id)) throw new CliError("USB console reported an invalid device ID");
-      const old = devices.get(id);
-      const token = old?.pendingToken ?? registry.newToken();
-      const payload = { wifi_ssid: options.ssid, wifi_pass: wifiPass, token, bridge };
-      const command = `pebble.provision ${JSON.stringify(payload)}\n`;
-      if (Buffer.byteLength(command) > 512) throw new CliError("Provisioning command exceeds the 512-byte USB limit");
-
-      const host = string(info.ip);
-      const metadata = { board: truncate(string(info.board), 32), host: isIP(host) ? host : old?.host };
-      const grants = old?.grants ?? ["display" as const];
-      devices.set(id, { ...metadata, grants, token: old?.token, pendingToken: token });
-      save();
-      try {
-        await sendCommand(serial, command);
-      } catch (error) {
-        // When a reply is lost, an authenticated reconnect may use either token.
-        if (error instanceof DeviceRejected && !old?.pendingToken) {
-          if (old) devices.set(id, old);
-          else devices.delete(id);
-          save();
-        }
-        throw error;
-      }
-      devices.set(id, { ...metadata, grants, token });
-      save();
-      return id;
-    } finally {
-      if (serial.isOpen) await new Promise<void>((resolve) => serial.close(() => resolve()));
-    }
+  const serial = new SerialPort({ path: options.port, baudRate: 115200, autoOpen: false });
+  // The port can report errors asynchronously between commands.
+  serial.on("error", () => {});
+  await new Promise<void>((resolve, reject) => {
+    serial.open((error) => error ? reject(new CliError("Could not open the USB console")) : resolve());
   });
+  try {
+    const info = await sendCommand(serial, "pebble.info\n");
+    const id = string(info.device);
+    if (!DEVICE_ID.test(id)) throw new CliError("USB console reported an invalid device ID");
+    await sendCommand(serial, `pebble.provision ${JSON.stringify({ wifi_ssid: options.ssid, wifi_pass: wifiPass })}\n`);
+    return id;
+  } finally {
+    if (serial.isOpen) await new Promise<void>((resolve) => serial.close(() => resolve()));
+  }
 }

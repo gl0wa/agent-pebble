@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
-import WebSocket, { WebSocketServer } from "ws";
+import { WebSocketServer } from "ws";
 import { expect, it, vi } from "vitest";
 import { T3Adapter } from "../src/adapters/t3/index.js";
 import { record } from "../src/core/protocol.js";
@@ -11,7 +11,7 @@ import { DeviceRegistry, type DeviceGrant } from "../src/device/registry.js";
 import { DeviceServer } from "../src/device/server.js";
 import { VoiceSessions } from "../src/voice/session.js";
 
-const DEVICE = "pebble-a1b2";
+import { DEVICE, deviceHello, deviceSocket, enrollFixture } from "./fixtures/device.js";
 const READ = "synthetic-read";
 const OPERATE = "synthetic-operate";
 const THREAD = "thread-example";
@@ -44,7 +44,7 @@ async function fixture(config: { enabled?: boolean; token?: string; reject?: boo
     id, kind, status, responseCapability: { type: "live" },
   });
   const turnItem = ({ id, kind }: NonNullable<typeof pending>) => kind !== "user_input"
-    ? { type: "approval_request", requestId: id, requestKind: kind, options: id === basicApproval.id ? undefined :
+    ? { type: "approval_request", requestId: id, requestKind: kind, prompt: id === basicApproval.id ? "src/demo.ts" : "npm test", options: id === basicApproval.id ? undefined :
         ["accept", "decline", "acceptForSession", "acceptAlways", "cancel"].map((decision) => ({ decision })) }
     : { type: "user_input_request", requestId: id, questions: [{
       id: "colour", question: "Which colour?", options: id === freeText.id ? [] : [
@@ -108,11 +108,7 @@ async function fixture(config: { enabled?: boolean; token?: string; reject?: boo
     respondEnabled: () => options.respond ?? true,
   });
   const registry = new DeviceRegistry(dir);
-  const token = registry.newToken();
-  await registry.provisioning(async (devices, save) => {
-    devices.set(DEVICE, { token, grants: config.grants ?? ["display", "respond", "voice"] });
-    save();
-  });
+  const pairing = enrollFixture(registry, config.grants ?? ["display", "respond", "voice"]);
   const voice = new VoiceSessions({
     task: (id) => state.task(id),
     prepareTask: (id, signal) => adapter.prepareVoiceTask(id, signal),
@@ -126,10 +122,10 @@ async function fixture(config: { enabled?: boolean; token?: string; reject?: boo
   if (config.voice) voice.configure({ available: () => true, transcribe });
   const devices = new DeviceServer(registry, state, (line) => audit.push(JSON.parse(line)), {
     respond: (input, canSend) => options.enabled ? adapter.respond(input, canSend) : Promise.resolve("disabled"),
-    voice,
+    voice, notifyAction: () => {},
   });
   const port = await devices.start({ host: "127.0.0.1", port: 0, advertise: false });
-  const socket = new WebSocket(`ws://127.0.0.1:${port}/device`, { headers: { authorization: `Bearer ${token}` } });
+  const socket = deviceSocket(`wss://127.0.0.1:${port}/device`, pairing);
   let current: Task | undefined;
   let hello: Extract<BridgeFrame, { t: "hello" }> | undefined;
   const voiceFrames: VoiceFrame[] = [];
@@ -144,7 +140,7 @@ async function fixture(config: { enabled?: boolean; token?: string; reject?: boo
     else if (frame.t === "voice.transcript" || frame.t === "voice.reply" || frame.t === "voice.result") voiceFrames.push(frame);
   });
   await once(socket, "open");
-  socket.send(JSON.stringify({ t: "hello", v: 1, device: DEVICE }));
+  socket.send(JSON.stringify(deviceHello(pairing)));
   const running = adapter.run((event) => devices.publish(state.apply(adapter.id, event)), control.signal);
 
   return {
@@ -170,13 +166,10 @@ async function fixture(config: { enabled?: boolean; token?: string; reject?: boo
       type: "user_input_request", requestId: freeText.id, questions: [{ id: "colour", question: prompt, options: [] }],
     } } }),
     respond: (task: Task, option: string) => socket.send(JSON.stringify({
-      t: "respond", task: task.id, request: task.request?.id, option,
+      t: "respond", task: task.id, request: task.request?.id, option, offer: task.request?.offer,
     })),
     async revokeDevice() {
-      await registry.provisioning(async (devices, save) => {
-        devices.delete(DEVICE);
-        save();
-      });
+      registry.update(({ devices }) => devices.delete(DEVICE));
       return { closed: once(socket, "close") };
     },
     expire() {
@@ -216,7 +209,7 @@ it("dispatches only offered choices via a separate operate connection and audits
     demo.respond(task, "accept");
     demo.respond(task, "accept");
     await vi.waitFor(() => expect(demo.results.filter(({ ok }) => ok)).toHaveLength(1));
-    expect(demo.results.some((result) => !result.ok && result.error === "already answered")).toBe(true);
+    expect(demo.results.some((result) => !result.ok && result.error === "expired")).toBe(true);
     const dispatched = demo.calls.filter(({ tag }) => tag === "orchestration.dispatchCommand");
     expect(dispatched).toEqual([{ credential: OPERATE, tag: "orchestration.dispatchCommand", payload: {
       type: "runtime-request.respond", commandId: expect.stringMatching(/^[a-f0-9-]{36}$/u),
@@ -422,7 +415,7 @@ it("rechecks device pairing before acting on an option from an existing connecti
     await vi.waitFor(() => expect(demo.current()?.request?.options).toBeDefined());
     const { closed } = await demo.revokeDevice();
     demo.respond(demo.current()!, "accept");
-    await expect(closed).resolves.toMatchObject([1008, expect.any(Buffer)]);
+    await expect(closed).resolves.toMatchObject([1006, expect.any(Buffer)]);
     expect(demo.calls.every(({ credential }) => credential === READ)).toBe(true);
   } finally {
     await demo.close();
@@ -444,7 +437,7 @@ it.each([
     });
     expect(demo.current()?.request?.options).toBeUndefined();
     demo.respond(demo.current()!, "accept");
-    await vi.waitFor(() => expect(demo.results[0]).toMatchObject({ ok: false, error: "disabled" }));
+    await vi.waitFor(() => expect(demo.results[0]).toMatchObject({ ok: false, error: "expired" }));
     expect(demo.calls.every(({ credential }) => credential === READ)).toBe(true);
   } finally {
     await demo.close();

@@ -11,6 +11,7 @@ export const V2_ID = /^[a-f0-9]{32}$/u;
 export const LEGACY_ID = /^pebble-[a-f0-9]{4}$/u;
 export const DEVICE_ID = /^(?:[a-f0-9]{32}|pebble-[a-f0-9]{4})$/u;
 export const KEY = /^[a-f0-9]{64}$/u;
+const REGISTRY_BYTES = 1024 * 1024;
 
 export interface DeviceKeys {
   generation: number;
@@ -83,21 +84,24 @@ function decode(data: string): { snapshot: RegistrySnapshot; migrated: boolean }
   const raw = record(value);
   const devices = new Map<string, DeviceRecord>();
   const pending = new Map<string, PendingDevice>();
+  const legacyTokens = new Set<string>();
   if (raw.version === undefined) {
     for (const [id, entry] of Object.entries(raw)) {
       const { token, pendingToken, board, host } = record(entry);
       if (typeof entry !== "string" && token === undefined && matches(pendingToken, KEY) && LEGACY_ID.test(id)) continue;
-      devices.set(id, legacy(id, typeof entry === "string" ? entry : token, board, host));
+      const device = legacy(id, typeof entry === "string" ? entry : token, board, host);
+      if (legacyTokens.has(device.token)) throw new Error();
+      legacyTokens.add(device.token);
+      devices.set(id, device);
     }
     return { snapshot: { bridge_id: "", devices, pending }, migrated: true };
   }
   if (raw.version !== 2 || !matches(raw.bridge_id, V2_ID) || !Array.isArray(raw.devices) ||
       !Array.isArray(raw.pending)) throw new Error();
-  const legacyTokens = new Set<string>();
   for (const value of raw.devices) {
     const entry = record(value);
     const device = entry.legacy === true
-      ? legacy(String(entry.device_id), entry.token, entry.board, entry.host) : enrolled(value);
+      ? legacy(typeof entry.device_id === "string" ? entry.device_id : "", entry.token, entry.board, entry.host) : enrolled(value);
     if (devices.has(device.device_id)) throw new Error();
     if ("legacy" in device) {
       if (!Array.isArray(entry.grants) || entry.grants.length || legacyTokens.has(device.token)) throw new Error();
@@ -128,7 +132,7 @@ export class DeviceRegistry {
   private load(): ReturnType<typeof decode> {
     let data: string;
     try {
-      data = readPrivateFile(join(this.dir, "devices.json"), 1024 * 1024);
+      data = readPrivateFile(join(this.dir, "devices.json"), REGISTRY_BYTES);
     } catch (error) {
       if (record(error).code === "ENOENT") return decode("{}");
       throw new CliError("The device registry must be a private 0600 file owned by the current user");
@@ -164,6 +168,7 @@ export class DeviceRegistry {
       const result = change(snapshot);
       const data = JSON.stringify({ version: 2, bridge_id: snapshot.bridge_id,
         devices: [...snapshot.devices.values()], pending: [...snapshot.pending.values()] }, null, 2) + "\n";
+      if (Buffer.byteLength(data) > REGISTRY_BYTES) throw new CliError("The device registry is too large");
       decode(data);
       writePrivateFile(join(this.dir, "devices.json"), data);
       return result;
