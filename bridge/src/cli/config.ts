@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { PROVIDERS, SOURCES } from "../adapters/standalone/events.js";
 import { CliError } from "../config.js";
 import { configPath, readConfig, saveConfig } from "../core/config.js";
 import { record } from "../core/protocol.js";
@@ -55,7 +56,11 @@ export async function envCommand(dir: string, [command, ...args]: string[], prin
     } catch (error) {
       if (!(error instanceof BridgeUnavailable)) throw error;
     }
-    print(config.environments.map((env) => ({ ...env, online: online.get(env.id) ?? false })));
+    const standalone = PROVIDERS.filter((provider) => config.adapters[provider]).map((provider) => {
+      const env = SOURCES[provider];
+      return { ...env, kind: env.id };
+    });
+    print([...config.environments, ...standalone].map((env) => ({ ...env, online: online.get(env.id) ?? false })));
   } else if (command === "add" && id && !extra.length && values.url) {
     config.environments.push({
       id, name: id, kind: "t3", url: values.url,

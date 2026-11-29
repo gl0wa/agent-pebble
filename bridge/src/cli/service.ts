@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { CliError, prepareConfig, writePrivateFile } from "../config.js";
+import { CliError, prepareConfig, stableNodePath, writePrivateFile } from "../config.js";
 
 const LABEL = "dev.agentpebble.bridge";
 const UNIT = LABEL + ".service";
@@ -68,21 +68,6 @@ function invoke(executable: string, args: string[], output = false): void {
   } catch {
     throw new CliError(`${executable} could not complete the service command`);
   }
-}
-
-// Prefer a stable PATH entry (e.g. /opt/homebrew/bin/node) that resolves to the running node, so the
-// service survives package-manager upgrades that replace versioned install directories.
-function stableNodePath(): string {
-  const real = realpathSync(process.execPath);
-  for (const directory of (process.env.PATH ?? "").split(":").filter(Boolean)) {
-    const candidate = join(directory, "node");
-    try {
-      if (!candidate.includes("/.") && realpathSync(candidate) === real) return candidate;
-    } catch {
-      // not present in this PATH entry
-    }
-  }
-  return real;
 }
 
 export function serviceCommand(dir: string, [command, ...args]: string[]): void {

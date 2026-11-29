@@ -2,6 +2,7 @@ import { watch } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { ReplayAdapter } from "../adapters/replay.js";
+import { StandaloneHooks } from "../adapters/standalone/index.js";
 import { T3Adapter } from "../adapters/t3/index.js";
 import { CliError, prepareConfig, readT3Token, t3TokenPath } from "../config.js";
 import { readConfig, settingsForDevice } from "../core/config.js";
@@ -74,6 +75,15 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
   });
   const control = new LocalControl(dir, state, server);
   const publish = (source: string, event: Parameters<StateStore["apply"]>[1]) => server.publish(state.apply(source, event));
+  const standalone = new StandaloneHooks(dir, publish, (source) => server.publish(state.remove(source)));
+  let standaloneUpdate = Promise.resolve();
+  const refreshStandalone = () => {
+    if (values.mock) return;
+    const settings = config.adapters;
+    standaloneUpdate = standaloneUpdate.then(() => {
+      if (!controller.signal.aborted) return standalone.configure(settings);
+    }).catch(() => warn("Could not configure the standalone hook listener"));
+  };
   const refreshLineage = () => active.forEach(({ adapter }) => adapter.refresh());
   const addJob = (job: Promise<void>) => {
     jobs.add(job);
@@ -139,6 +149,7 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
     if (!enabled()) active.forEach(({ adapter }) => adapter.invalidateOperate());
     server.configure(settingsForDevice(config.device), config.notifications);
     reconcile();
+    refreshStandalone();
     refreshCredentials();
   };
   let watcher: ReturnType<typeof watch> | undefined;
@@ -160,6 +171,8 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
     });
     watcher.on("error", () => warn("Config directory watcher failed"));
     timer = setInterval(refreshCredentials, 15_000);
+    refreshStandalone();
+    await standaloneUpdate;
     process.stdout.write(`AgentPebble bridge listening on port ${bound}\n`);
     reconcile();
     if (values.mock) {
@@ -174,7 +187,7 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
     clearTimeout(reloadTimer);
     controller.abort();
     active.forEach(({ stop }) => stop.abort());
-    await Promise.allSettled([control.close(), server.close(), ...jobs]);
+    await Promise.allSettled([standaloneUpdate.then(() => standalone.close()), control.close(), server.close(), ...jobs]);
     removeSignalHandlers();
   }
 }

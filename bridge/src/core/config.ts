@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { CliError, prepareConfig, writePrivateFile } from "../config.js";
+import { PROVIDERS, SOURCES } from "../adapters/standalone/events.js";
 import { parseT3Url } from "../adapters/t3/rpc.js";
-import { integer, NOTICE_KINDS, record } from "./protocol.js";
+import { DEVICE_PORT, integer, NOTICE_KINDS, record } from "./protocol.js";
 import type { DeviceSettings, Notice } from "./protocol.js";
 
 export interface EnvironmentConfig {
@@ -13,14 +14,27 @@ export interface EnvironmentConfig {
   tokenFile?: string;
 }
 
+export interface AdaptersConfig {
+  claude: boolean;
+  codex: boolean;
+  port: number;
+  idleSeconds: number;
+  expireSeconds: number;
+  dedupT3: boolean;
+}
+
 interface BridgeConfig {
   environments: EnvironmentConfig[];
+  adapters: AdaptersConfig;
   device: Omit<DeviceSettings, "quiet_start" | "quiet_end"> & { quiet_start: string; quiet_end: string };
   notifications: Notice["kind"][];
   respond: { enabled: boolean };
 }
 
 export const DEFAULT_ENVIRONMENT: EnvironmentConfig = { id: "t3", name: "T3 Code", kind: "t3" };
+const DEFAULT_ADAPTERS: AdaptersConfig = {
+  claude: false, codex: false, port: 8789, idleSeconds: 120, expireSeconds: 3600, dedupT3: true,
+};
 const DEFAULT_DEVICE: BridgeConfig["device"] = {
   sound: true, volume: 60, quiet_start: "00:00", quiet_end: "00:00",
   brightness: 80, dim_s: 300, off_s: 1800, ambient: false, pickup_wake: true,
@@ -41,7 +55,7 @@ const ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,15}$/u;
 const CLOCK = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/u;
 
 export function validateConfig(value: unknown): BridgeConfig {
-  const raw = object(value, ["environments", "device", "notifications", "respond"], "config");
+  const raw = object(value, ["environments", "adapters", "device", "notifications", "respond"], "config");
   const listed = raw.environments === undefined ? [DEFAULT_ENVIRONMENT] : raw.environments;
   if (!Array.isArray(listed) || listed.length > 8) invalid("environments");
   const ids = new Set<string>();
@@ -64,6 +78,28 @@ export function validateConfig(value: unknown): BridgeConfig {
       /[\u0000-\u001f\u007f]/u.test(tokenFile))) invalid("environments.tokenFile");
     return { id, name, kind, url, tokenFile };
   });
+
+  const adapters = { ...DEFAULT_ADAPTERS };
+  const adapterSettings = object(raw.adapters, Object.keys(adapters), "adapters");
+  for (const key of [...PROVIDERS, "dedupT3"] as const) {
+    const value = adapterSettings[key];
+    if (value === undefined) continue;
+    if (typeof value !== "boolean") invalid(`adapters.${key}`);
+    adapters[key] = value;
+  }
+  for (const key of ["port", "idleSeconds", "expireSeconds"] as const) {
+    if (adapterSettings[key] === undefined) continue;
+    const value = integer(adapterSettings[key]);
+    if (value === undefined || value < (key === "port" ? 0 : 1) || value > (key === "port" ? 65535 : 86400)) {
+      invalid(`adapters.${key}`);
+    }
+    adapters[key] = value;
+  }
+  if (adapters.port === DEVICE_PORT) invalid("adapters.port (must be separate from the device port)");
+  if (adapters.expireSeconds <= adapters.idleSeconds) invalid("adapters.expireSeconds (must exceed idleSeconds)");
+  const standalone = PROVIDERS.filter((provider) => adapters[provider]);
+  if (environments.length + standalone.length > 8) invalid("adapters (at most eight environments total)");
+  if (standalone.some((provider) => ids.has(SOURCES[provider].id))) invalid("environments.id (used by a standalone adapter)");
 
   const device = { ...DEFAULT_DEVICE };
   const settings = object(raw.device, Object.keys(device), "device");
@@ -91,7 +127,7 @@ export function validateConfig(value: unknown): BridgeConfig {
   if (!Array.isArray(notifications) || notifications.some((kind) => !NOTICE_KINDS.includes(kind))) invalid("notifications");
   const { enabled = false } = object(raw.respond, ["enabled"], "respond");
   if (typeof enabled !== "boolean") invalid("respond.enabled");
-  return { environments, device, notifications: [...new Set(notifications)], respond: { enabled } };
+  return { environments, adapters, device, notifications: [...new Set(notifications)], respond: { enabled } };
 }
 
 export function settingsForDevice(device: BridgeConfig["device"]): DeviceSettings {

@@ -1,6 +1,6 @@
 # AgentPebble bridge
 
-The bridge reads T3 Code activity and provider quotas, then serves the AgentPebble v1.1 device protocol on `/device`. It runs on macOS or Linux with Node.js 22 or newer.
+The bridge reads T3 Code activity and provider quotas and can also observe standalone Claude Code and Codex CLI sessions. It serves the AgentPebble v1.1 device protocol on `/device` and runs on macOS or Linux with Node.js 22 or newer.
 
 ## Setup
 
@@ -36,6 +36,7 @@ omitted settings use these defaults.
 ```json
 {
   "environments": [{ "id": "t3", "name": "T3 Code", "kind": "t3" }],
+  "adapters": { "claude": false, "codex": false, "port": 8789, "idleSeconds": 120, "expireSeconds": 3600, "dedupT3": true },
   "device": {
     "sound": true, "volume": 60, "quiet_start": "00:00", "quiet_end": "00:00",
     "brightness": 80, "dim_s": 300, "off_s": 1800, "ambient": false, "pickup_wake": true
@@ -54,7 +55,7 @@ settings and disables responding until the file is valid again.
 
 ## Multiple T3 environments
 
-Configure up to eight environments. IDs must be unique, use 1–16 ASCII letters, digits, underscores
+Configure up to eight environments across T3 and standalone sources. IDs must be unique, use 1–16 ASCII letters, digits, underscores
 or hyphens, and start with a letter or digit. Names use up to 32 UTF-8 bytes. At most one environment
 can omit `url` to use local runtime discovery. For an explicit URL, the credential defaults to
 `<configDir>/<id>-token`. An optional `tokenFile` in JSON must be an absolute path. Each environment
@@ -99,6 +100,14 @@ and [T3 remote-access documentation](https://github.com/pingdotgg/t3code/blob/v0
 `run --t3-url <url>` remains a one-environment override and uses the default read token path unless
 `PEBBLE_T3_TOKEN_FILE` is set.
 
+## Standalone Claude Code and Codex CLI
+
+Enable either source with `bin/pebble adapters install claude|codex` and
+`bin/pebble config set adapters.claude|adapters.codex true`, choosing the corresponding provider in
+each command. Use `--dry-run` to preview provider settings edits and `adapters uninstall` to remove
+AgentPebble's hooks. In Codex, approve the new user hooks in `/hooks`. See the adapter guide for the
+full install sequence, T3 deduplication, and the loopback hook receiver. [Adapter guide](../docs/adapters.md)
+
 ## Commands
 
 Run these commands from `bridge/`.
@@ -108,6 +117,7 @@ Run these commands from `bridge/`.
 | `bin/pebble run` | Start the daemon on port 8787 and advertise `_agentpebble._tcp` over mDNS. |
 | `bin/pebble run --listen 127.0.0.1 --port 8787 --no-mdns` | Bind the device interface to loopback for local testing. |
 | `bin/pebble run --mock test/fixtures/demo.jsonl --loop` | Replay a JSONL scenario and restart it when it ends. Without `--loop`, the daemon serves the last state after playback. |
+| `bin/pebble adapters install\|uninstall claude\|codex [--dry-run]` | Add or remove AgentPebble's standalone CLI hooks. |
 | `bin/pebble devices` | List paired devices and show connection, focus and telemetry when available. |
 | `bin/pebble provision --port <tty> --ssid <ssid> --wifi-pass-file <path> --bridge auto` | Provision over USB and save the random per-device token in `devices.json`. |
 | `bin/pebble ota <device-or-host>` | Stream the ESP-IDF app image and report upload progress. The default image is `firmware/build/agentpebble.bin` in the repository. |
@@ -127,6 +137,7 @@ npm run dev -- --mock test/fixtures/demo.jsonl
 npm run typecheck
 npm test
 node test/smoke.mjs
+node test/standalone-smoke.mjs
 npm run build
 ```
 

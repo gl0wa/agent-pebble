@@ -4,6 +4,7 @@ import { BridgeUnavailable, controlRequest } from "../device/control.js";
 import { DeviceRegistry } from "../device/registry.js";
 import { CliError, configDir } from "../config.js";
 import { readCrashes } from "../device/crashes.js";
+import { adaptersCommand } from "./adapters.js";
 import { configCommand, envCommand } from "./config.js";
 import { deviceLogs } from "./logs.js";
 import { run } from "./run.js";
@@ -19,6 +20,8 @@ const usage = `Usage
   pebble config get [key] | set <key> <value> | path
   pebble env add <id> --url <url> [--token-file <path>] | remove <id> | list
   pebble service install|uninstall|status|logs [--dry-run]
+  pebble adapters install|uninstall claude|codex [--dry-run]
+  pebble hook claude|codex
   pebble devices
   pebble provision --port <tty> [--ssid <ssid>] [--wifi-pass-file <path>]
                    [--bridge auto|host:port]
@@ -60,6 +63,12 @@ async function main([command, ...args]: string[]): Promise<void> {
       return;
     case "service":
       serviceCommand(dir, args);
+      return;
+    case "adapters":
+      adaptersCommand(dir, args);
+      return;
+    case "hook":
+      await (await import("./hook.js")).hookCommand(args);
       return;
     case "crashes": {
       const { values } = parseArgs({ args, options: { decode: { type: "boolean" }, elf: { type: "string" } } });
