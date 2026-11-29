@@ -1,0 +1,12 @@
+# AgentPebble, 32 MB quad flash (Waveshare ESP32-S3-Touch-AMOLED-1.75C).
+# All app slots sit below 16 MB: cache-mapping (XIP/mmap) of quad flash above 16 MB needs an
+# experimental IDF option. `assets` crosses 16 MB and is only accessed through esp_partition_*.
+# Name,    Type, SubType,  Offset,    Size
+nvs,       data, nvs,      0x9000,    0x6000
+otadata,   data, ota,      0xF000,    0x2000
+phy_init,  data, phy,      0x11000,   0x1000
+factory,   app,  factory,  0x20000,   0x300000
+ota_0,     app,  ota_0,    0x320000,  0x600000
+ota_1,     app,  ota_1,    0x920000,  0x600000
+coredump,  data, coredump, 0xF20000,  0x40000
+assets,    data, littlefs, 0xF60000,  0x10A0000

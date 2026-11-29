@@ -40,7 +40,13 @@
  * - LV_STDLIB_RTTHREAD:    RT-Thread implementation
  * - LV_STDLIB_CUSTOM:      Implement the functions externally
  */
-#define LV_USE_STDLIB_MALLOC    LV_STDLIB_CLIB  /* device: malloc is PSRAM-backed (CONFIG_SPIRAM_USE_MALLOC) */
+#ifdef ESP_PLATFORM
+/* device: LVGL's heap lives in PSRAM (firmware/main/pebble_lv_mem.c); small mallocs would otherwise
+ * take scarce internal RAM, which Wi-Fi and the DMA draw buffers need. */
+#define LV_USE_STDLIB_MALLOC    LV_STDLIB_CUSTOM
+#else
+#define LV_USE_STDLIB_MALLOC    LV_STDLIB_CLIB
+#endif
 
 /** Possible values
  * - LV_STDLIB_BUILTIN:     LVGL's built in implementation
