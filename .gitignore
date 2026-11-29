@@ -1,0 +1,38 @@
+# OS / editors
+.DS_Store
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# Secrets and local config — never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+**/sdkconfig.local
+**/wifi_credentials*
+.claude/settings.local.json
+
+# Firmware build outputs
+build/
+build-*/
+managed_components/
+dependencies.lock.local
+**/sdkconfig
+**/sdkconfig.old
+*.bin
+*.elf
+*.map
+
+# Node / bridge
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Simulator / test artefacts
+sim/out/
+**/screenshots/actual/
+**/screenshots/diff/
