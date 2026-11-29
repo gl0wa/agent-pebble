@@ -458,6 +458,67 @@ static void check_fixture_frame(const char *frame, size_t len, void *ud)
     CHECK(r == PA_RX_OK || r == PA_RX_IGNORED);
 }
 
+static void test_v12_voice(void)
+{
+    pa_model_init(&M);
+    /* Capability comes from hello; a hello without it turns voice off again. */
+    CHECK(rx("{\"t\":\"hello\",\"v\":1,\"voice\":{\"stt\":true,\"tts\":true,\"actions\":[\"reply\",\"status\",\"bogus\",7]}}") == PA_RX_OK);
+    CHECK(M.voice.enabled && M.voice.tts);
+    CHECK(M.voice.actions == (PA_VI_BIT(PA_VI_REPLY) | PA_VI_BIT(PA_VI_STATUS)));
+    CHECK(rx("{\"t\":\"hello\",\"v\":1,\"voice\":{\"stt\":false}}") == PA_RX_OK);
+    CHECK(!M.voice.enabled); /* no speech-to-text: nothing to talk to */
+    CHECK(rx("{\"t\":\"hello\",\"v\":1,\"voice\":\"yes\"}") == PA_RX_OK);
+    CHECK(!M.voice.enabled);
+    CHECK(rx("{\"t\":\"hello\",\"v\":1,\"voice\":{\"actions\":{\"x\":1}}}") == PA_RX_OK);
+    CHECK(M.voice.enabled && M.voice.actions == 0);
+
+    uint32_t c = M.voice.count;
+    CHECK(rx("{\"t\":\"voice.transcript\",\"id\":\"v_1\",\"text\":\"hello there\",\"intent\":\"new\","
+             "\"actions\":[{\"id\":\"create\",\"label\":\"Start\"},{\"label\":\"no id\"},{\"id\":\"an_action_id_longer_than_24_bytes\"},"
+             "{\"id\":\"b\"},{\"id\":\"c\"},{\"id\":\"d\"},{\"id\":\"e\"}],"
+             "\"projects\":[{\"id\":\"p_1\",\"name\":\"one\"},{\"id\":\"p_2\"},3,{\"id\":\"p_3\"},{\"id\":\"p_4\"},{\"id\":\"p_5\"},"
+             "{\"id\":\"p_6\"},{\"id\":\"p_7\"}]}") == PA_RX_OK);
+    CHECK(M.voice.count == c + 1 && M.voice.last == PA_VF_TRANSCRIPT && M.voice.intent == PA_VI_NEW);
+    CHECK_STR(M.voice.text, "hello there");
+    CHECK(M.voice.n_actions == 4);
+    CHECK_STR(M.voice.actions_v[0].label, "Start");
+    CHECK_STR(M.voice.actions_v[1].id, "b");
+    CHECK_STR(M.voice.actions_v[1].label, "b");
+    CHECK(M.voice.n_projects == 6);
+    CHECK_STR(M.voice.projects[1].name, "p_2");
+    CHECK(M.changed & PA_CH_VOICE);
+    /* 280-byte text cap, never a split UTF-8 sequence. */
+    char big[700] = "{\"t\":\"voice.reply\",\"id\":\"v_1\",\"text\":\"";
+    for (int i = 0; i < 200; i++) {
+        strcat(big, "\xC3\xA9");
+    }
+    strcat(big, "\"}");
+    CHECK(rx(big) == PA_RX_OK);
+    CHECK(M.voice.last == PA_VF_REPLY && strlen(M.voice.text) <= 280 && strlen(M.voice.text) % 2 == 0);
+    CHECK(rx("{\"t\":\"voice.result\",\"id\":\"v_1\",\"ok\":false,\"error\":\"expired\"}") == PA_RX_OK);
+    CHECK(M.voice.last == PA_VF_RESULT && !M.voice.ok);
+    CHECK_STR(M.voice.error, "expired");
+    CHECK(rx("{\"t\":\"voice.result\",\"ok\":true}") == PA_RX_BAD_FRAME); /* no id */
+    CHECK(rx("{\"t\":\"audio.start\",\"id\":\"a_1\",\"rate\":99999999}") == PA_RX_OK);
+    CHECK(M.voice.audio_on && M.voice.audio_rate == 48000);
+    CHECK(rx("{\"t\":\"audio.start\",\"id\":\"a_2\"}") == PA_RX_OK);
+    CHECK(M.voice.audio_rate == 16000);
+    CHECK(rx("{\"t\":\"audio.end\",\"id\":\"a_2\"}") == PA_RX_OK);
+    CHECK(!M.voice.audio_on && M.voice.audio_count == 3);
+
+    char b[PA_TX_BUF];
+    CHECK(pa_proto_fmt_voice_start(b, sizeof(b), "v_1", PA_VI_NONE, NULL));
+    CHECK_STR(b, "{\"t\":\"voice.start\",\"id\":\"v_1\",\"mode\":\"auto\"}");
+    CHECK(pa_proto_fmt_voice_start(b, sizeof(b), "v_2", PA_VI_REPLY, "t_\"9"));
+    CHECK_STR(b, "{\"t\":\"voice.start\",\"id\":\"v_2\",\"mode\":\"reply\",\"task\":\"t_\\\"9\"}");
+    CHECK(pa_proto_fmt_voice_end(b, sizeof(b), "v_1", true));
+    CHECK_STR(b, "{\"t\":\"voice.cancel\",\"id\":\"v_1\"}");
+    CHECK(pa_proto_fmt_voice_confirm(b, sizeof(b), "v_1", "create", "p_2"));
+    CHECK_STR(b, "{\"t\":\"voice.confirm\",\"id\":\"v_1\",\"action\":\"create\",\"project\":\"p_2\"}");
+    CHECK(!pa_proto_fmt_voice_confirm(b, sizeof(b), "v_1", "", NULL));
+    CHECK(!pa_proto_fmt_voice_end(b, sizeof(b), "", false));
+}
+
 static void test_fixtures(void)
 {
     pa_model_init(&M);
@@ -589,6 +650,7 @@ int main(void)
     test_v11_clock();
     test_v11_settings();
     test_v11_respond();
+    test_v12_voice();
     test_fixtures();
     test_fuzz();
     printf("%d checks, %d failed\n", s_checks, s_fail);

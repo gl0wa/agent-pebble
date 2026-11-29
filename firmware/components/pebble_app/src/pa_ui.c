@@ -320,8 +320,8 @@ static void power_policy(void)
     bool needs_user = g_pa.home.attention > 0 || (g_pa.ov.shown && g_pa.ov.sticky);
     bool off = s->off_s && idle_s >= s->off_s && !needs_user;
     bool low = !off && s->dim_s && idle_s >= s->dim_s;
-    if (pa_prov_keeps_awake()) {
-        off = low = false; /* the PIN and QR must stay readable */
+    if (pa_prov_keeps_awake() || pa_voice_keeps_awake()) {
+        off = low = false; /* the PIN and QR, or a voice session, must stay readable */
     }
     set_power(off ? PA_PWR_OFF : low ? (s->ambient ? PA_PWR_AMBIENT : PA_PWR_DIM) : PA_PWR_ACTIVE);
 }
@@ -472,11 +472,12 @@ static void sec_timer_cb(lv_timer_t *t)
     send_status(now);
     pa_respond_tick();
     pa_prov_tick();
+    pa_voice_tick();
     if (g_pa.pwr == PA_PWR_AMBIENT) {
         pa_ambient_tick();
     } else if (g_pa.pwr != PA_PWR_OFF) {
         hdr_refresh();
-        if (!g_pa.detail.open && !g_pa.ov.shown && !pa_prov_covers()) {
+        if (!g_pa.detail.open && !g_pa.ov.shown && !pa_prov_covers() && !pa_voice_covers()) {
             pa_home_tick(); /* covered: refreshed on the next sync instead */
         }
         if (g_pa.page == PA_PAGE_TASKS) {
@@ -500,6 +501,10 @@ static void anim_timer_cb(lv_timer_t *t)
         return;
     }
     /* Home is fully hidden under the detail view and notification cards: don't animate it there. */
+    if (pa_voice_covers()) {
+        pa_voice_anim(ms); /* everything else is hidden under the voice layer */
+        return;
+    }
     if (g_pa.page == PA_PAGE_HOME && !g_pa.detail.open && !g_pa.ov.shown && !pa_prov_covers()) {
         pa_home_anim(ms);
     }
@@ -562,6 +567,7 @@ void pa_ui_sync(void)
     status_refresh();
     hdr_refresh();
     pa_prov_refresh();
+    pa_voice_refresh();
 }
 
 void pa_ui_refresh_chrome(void)
@@ -569,6 +575,7 @@ void pa_ui_refresh_chrome(void)
     status_refresh();
     hdr_refresh();
     pa_prov_refresh();
+    pa_voice_refresh();
 }
 
 static void scr_gesture(lv_event_t *e)
@@ -605,6 +612,7 @@ void pa_ui_create(void)
     lv_obj_add_event_cb(g_pa.tv, tv_changed, LV_EVENT_VALUE_CHANGED, NULL);
 
     pa_home_create(tiles[PA_PAGE_HOME]);
+    pa_voice_attach_home(tiles[PA_PAGE_HOME]);
     pa_tasks_create(tiles[PA_PAGE_TASKS]);
     pa_quotas_create(tiles[PA_PAGE_QUOTAS]);
 
@@ -615,10 +623,12 @@ void pa_ui_create(void)
     }
     status_create(g_pa.root);
     pa_detail_create(g_pa.root);
+    pa_voice_attach_detail(g_pa.detail.root);
     hdr_create();
     pa_overlay_create();
     pa_ambient_create();
     pa_prov_create();
+    pa_voice_create();
     place_dots();
 
     g_pa.anim_timer = lv_timer_create(anim_timer_cb, PEBBLE_CFG_ANIM_PERIOD_MS, NULL);

@@ -39,6 +39,9 @@ extern "C" {
 #define PA_OPT_ID_SZ   25
 #define PA_OPT_LABEL_SZ 17
 #define PA_ERR_SZ      49
+#define PA_VTEXT_SZ    281 /* voice.transcript / voice.reply text (v1.2) */
+#define PA_VOICE_ACTIONS  4
+#define PA_VOICE_PROJECTS 6
 
 typedef enum {
     PA_PHASE_IDLE = 0, /* also the neutral value for unknown phases */
@@ -154,6 +157,7 @@ enum {
     PA_CH_OTA = 1u << 6,
     PA_CH_SETTINGS = 1u << 7,
     PA_CH_RESPOND = 1u << 8,
+    PA_CH_VOICE = 1u << 9, /* voice capability, voice.* or audio.* frame */
 };
 
 /* v1.1 `settings` (docs/protocol.md). Persisted by the app through hal->kv_set. */
@@ -204,6 +208,44 @@ typedef struct {
     uint32_t count; /* bumps on every result */
 } pa_respond_result_t;
 
+/* v1.2 voice (docs/protocol.md "Voice"). */
+typedef enum { PA_VI_NONE = 0, PA_VI_REPLY, PA_VI_ANSWER, PA_VI_STATUS, PA_VI_NEW } pa_vintent_t;
+#define PA_VI_BIT(i) (1u << (i))
+
+typedef enum { PA_VF_NONE = 0, PA_VF_TRANSCRIPT, PA_VF_REPLY, PA_VF_RESULT } pa_vframe_t;
+
+typedef struct {
+    char id[PA_ID_SZ];
+    char name[PA_PROJECT_SZ];
+} pa_vproject_t;
+
+typedef struct {
+    /* hello.voice: present = the bridge accepts voice sessions */
+    bool enabled;
+    bool stt, tts;
+    uint8_t actions; /* PA_VI_BIT(intent) for each advertised action */
+
+    /* Last voice.* frame. `text` is shared: the transcript, then a reply or a result. */
+    pa_vframe_t last;
+    char id[PA_ID_SZ];
+    char text[PA_VTEXT_SZ];
+    pa_vintent_t intent;
+    char target_task[PA_ID_SZ];
+    char target_title[PA_TITLE_SZ];
+    uint8_t n_actions;
+    pa_option_t actions_v[PA_VOICE_ACTIONS];
+    uint8_t n_projects;
+    pa_vproject_t projects[PA_VOICE_PROJECTS];
+    bool ok;
+    char error[PA_ERR_SZ];
+    uint32_t count; /* bumps on every voice.* frame */
+
+    /* audio.start / audio.end */
+    bool audio_on;
+    uint32_t audio_rate;
+    uint32_t audio_count; /* bumps on every audio.start / audio.end */
+} pa_voice_rx_t;
+
 /* One-shot task transitions observed by upserts (not by the initial snapshot). */
 typedef struct {
     uint16_t completed;
@@ -239,6 +281,7 @@ typedef struct {
     pa_settings_t settings;
     uint16_t settings_dirty; /* PA_SET_* bits */
     pa_respond_result_t resp;
+    pa_voice_rx_t voice;
 
     bool have_state; /* a full `state` was received since connecting */
     uint32_t seq;

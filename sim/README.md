@@ -51,10 +51,12 @@ sim/build/pebble_shot --shots sim/shots.txt --only home_busy --bench 3000 --part
 `shots.txt` options after `name board fixture t_ms`: `page=N`, `detail=ID|first`, `dismiss`, `button`,
 `act=MS` (when actions happen; default `t_ms - 700`), `hold=OPT:MS[@AT]` (press button OPT of the
 visible Wi-Fi setup sheet, card or detail for MS through a scripted touch pointer, at act time or at
-AT), `press=X,Y:MS` (a raw touch), `kid=N` (tap subagent row N), `wake` (IMU pick-up). Every shot
+AT; the voice card's buttons first), `press=X,Y:MS` (a raw touch), `mic=0|1:MS` (hold the Home / detail mic
+button), `kid=N` (tap subagent row N), `wake` (IMU pick-up). Every shot
 boots with an empty kv store. The sim HAL implements `start_provisioning`: about 0.4 s later
 (`pebble_shot`) or 1.5 s later (`pebble_sim`) it reports `provisioning` with
-`PROV_pebble-sim 246810`, as if the device had rebooted into setup.
+`PROV_pebble-sim 246810`, as if the device had rebooted into setup. Voice: `mic_capture` fakes a 220 Hz sine and
+`mic_level` a 3 Hz syllable-like swell; `audio_stream` calls are counted (`hal_sim_audio_*`).
 
 `--bench MS` keeps running for MS more simulated milliseconds and reports:
 - redrawn pixels per frame, to catch full-screen redraws;

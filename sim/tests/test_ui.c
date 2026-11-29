@@ -488,6 +488,172 @@ static void test_provisioning(const char *board)
     shutdown();
 }
 
+/* ---- voice (v1.2) ------------------------------------------------------------------------ */
+
+#define HELLO_VOICE                                                                                  \
+    "{\"t\":\"hello\",\"v\":1,\"now\":" NOW ",\"utc_offset\":60,\"voice\":{\"stt\":true,\"tts\":true," \
+    "\"actions\":[\"reply\",\"answer\",\"status\",\"new\"]}}"
+#define TASK_RUN "{\"t\":\"task\",\"task\":{\"id\":\"t_v1\",\"title\":\"Tune the buffer\",\"phase\":\"running\"}}"
+
+static bool mic_xy(int which, int32_t *x, int32_t *y)
+{
+    run(10);
+    return pebble_app_debug_mic_center(which, x, y);
+}
+
+/* Press the mic, optionally slide to (x + dx, y) halfway, release after `ms`. */
+static void talk(int which, uint32_t ms, int32_t dx)
+{
+    int32_t x, y;
+    CHECK(mic_xy(which, &x, &y));
+    s_touch.x = x;
+    s_touch.y = y;
+    s_touch.from = s_t + 10;
+    s_touch.to = s_t + 10 + ms;
+    run(ms / 2);
+    CHECK(hal_sim_mic_on() && pebble_app_debug_voice_state() == PA_V_REC);
+    s_touch.x = x + dx;
+    run(ms / 2 + 120);
+    CHECK(!hal_sim_mic_on());
+}
+
+static void test_voice(const char *board)
+{
+    int32_t x, y;
+    /* No `voice` in hello: no mic anywhere. */
+    boot(board, true, true);
+    rx("{\"t\":\"hello\",\"v\":1,\"now\":" NOW ",\"utc_offset\":60}");
+    rx(TASK_RUN);
+    CHECK(!mic_xy(0, &x, &y));
+    CHECK(!pebble_app_on_ptt(true));
+    rx(HELLO_VOICE);
+    CHECK(mic_xy(0, &x, &y));
+    pebble_app_on_connection(PEBBLE_CONN_SEARCHING, NULL);
+    CHECK(!mic_xy(0, &x, &y)); /* not connected */
+    shutdown();
+
+    /* Detail: reply flow, hold to confirm. */
+    boot(board, true, true);
+    rx(HELLO_VOICE);
+    rx(TASK_RUN);
+    CHECK(pebble_app_debug_open_detail("t_v1"));
+    run(200);
+    hal_sim_tx_log_clear();
+    talk(1, 1500, 0);
+    CHECK(sent("{\"t\":\"voice.start\",\"id\":\"v_1\",\"mode\":\"auto\",\"task\":\"t_v1\"}"));
+    CHECK(sent("{\"t\":\"voice.end\",\"id\":\"v_1\"}"));
+    CHECK(hal_sim_mic_frames() >= 30);
+    CHECK(pebble_app_debug_voice_state() == PA_V_THINK);
+    CHECK(g_pa.detail.open); /* the press did not bubble to "tap to go back" */
+    rx("{\"t\":\"voice.transcript\",\"id\":\"v_9\",\"text\":\"stale\",\"intent\":\"reply\",\"actions\":[{\"id\":\"send\"}]}");
+    CHECK(pebble_app_debug_voice_state() == PA_V_THINK); /* another session's frame */
+    rx("{\"t\":\"voice.transcript\",\"id\":\"v_1\",\"text\":\"Ship it\",\"intent\":\"reply\","
+       "\"target\":{\"task\":\"t_v1\",\"title\":\"Tune the buffer\"},\"actions\":[{\"id\":\"send\",\"label\":\"Send\"}]}");
+    CHECK(pebble_app_debug_voice_state() == PA_V_CARD);
+    CHECK(strcmp(lv_label_get_text(g_pa.voice.target), "Reply to Tune the buffer") == 0);
+    CHECK(hold_option(0, 600)); /* released early: nothing */
+    CHECK(!sent("voice.confirm"));
+    CHECK(hold_option(0, 1400));
+    CHECK(sent("{\"t\":\"voice.confirm\",\"id\":\"v_1\",\"action\":\"send\"}"));
+    CHECK(pebble_app_debug_voice_state() == PA_V_SENDING);
+    rx("{\"t\":\"voice.result\",\"id\":\"v_1\",\"ok\":true,\"text\":\"Sent\"}");
+    CHECK(pebble_app_debug_voice_state() == PA_V_DONE);
+    run(3200);
+    CHECK(pebble_app_debug_voice_state() == PA_V_IDLE);
+    CHECK(!pebble_app_debug_is_dimmed());
+
+    /* Slide away: cancelled, nothing else happens. */
+    hal_sim_tx_log_clear();
+    talk(1, 1500, g_pa.L.round ? -150 : -100);
+    CHECK(sent("{\"t\":\"voice.cancel\",\"id\":\"v_2\"}"));
+    CHECK(!sent("voice.end"));
+    CHECK(pebble_app_debug_voice_state() == PA_V_IDLE);
+    /* A tap is not a recording. */
+    hal_sim_tx_log_clear();
+    CHECK(mic_xy(1, &x, &y));
+    press_at(x, y, 120);
+    CHECK(sent("voice.cancel"));
+    CHECK(pebble_app_debug_voice_state() == PA_V_ERR);
+    run(7000);
+    CHECK(pebble_app_debug_voice_state() == PA_V_IDLE);
+    /* No transcript: an error after the timeout, and the session is cancelled. */
+    hal_sim_tx_log_clear();
+    talk(1, 1000, 0);
+    run(16000);
+    CHECK(pebble_app_debug_voice_state() == PA_V_ERR);
+    CHECK(sent("{\"t\":\"voice.cancel\",\"id\":\"v_4\"}"));
+    /* Answer buttons on the task: no mic there. */
+    rx("{\"t\":\"task\",\"task\":{\"id\":\"t_v1\",\"phase\":\"waiting_approval\",\"request\":{\"id\":\"r_1\","
+       "\"kind\":\"approval\",\"summary\":\"Run x\",\"options\":[{\"id\":\"accept\",\"label\":\"OK\"}]}}}");
+    CHECK(!mic_xy(1, &x, &y));
+    shutdown();
+
+    /* Home, status question: reply text, then TTS; quiet hours stay silent. */
+    boot(board, true, true);
+    rx(HELLO_VOICE);
+    hal_sim_tx_log_clear();
+    talk(0, 1200, 0);
+    CHECK(sent("{\"t\":\"voice.start\",\"id\":\"v_1\",\"mode\":\"auto\"}"));
+    rx("{\"t\":\"voice.transcript\",\"id\":\"v_1\",\"text\":\"Anything?\",\"intent\":\"status\",\"actions\":[]}");
+    CHECK(pebble_app_debug_voice_state() == PA_V_REPLY_WAIT);
+    rx("{\"t\":\"voice.reply\",\"id\":\"v_1\",\"text\":\"All quiet.\"}");
+    CHECK(pebble_app_debug_voice_state() == PA_V_REPLY);
+    rx("{\"t\":\"audio.start\",\"id\":\"a_1\",\"rate\":16000}");
+    CHECK(hal_sim_audio_on() && hal_sim_audio_starts() == 1);
+    rx("{\"t\":\"audio.end\",\"id\":\"a_1\"}");
+    CHECK(!hal_sim_audio_on() && hal_sim_audio_drops() == 0);
+    rx("{\"t\":\"audio.start\",\"id\":\"a_2\",\"rate\":16000}");
+    CHECK(hal_sim_audio_on());
+    s_touch.x = g_pa.L.w / 2; /* a tap on the reply closes it and stops the speech */
+    s_touch.y = 20;
+    s_touch.from = s_t + 10;
+    s_touch.to = s_t + 80;
+    run(300);
+    CHECK(pebble_app_debug_voice_state() == PA_V_IDLE && !hal_sim_audio_on() && hal_sim_audio_drops() == 1);
+    /* 23:00 local inside 22:00-07:00: text only */
+    rx("{\"t\":\"settings\",\"values\":{\"quiet_start\":1320,\"quiet_end\":420}}");
+    rx("{\"t\":\"ping\",\"now\":1764453600,\"utc_offset\":0}");
+    run(1100);
+    rx("{\"t\":\"audio.start\",\"id\":\"a_3\",\"rate\":16000}");
+    CHECK(!hal_sim_audio_on() && hal_sim_audio_starts() == 2);
+    shutdown();
+
+    /* New task: pick a project, confirm carries it. Hardware PTT works too. */
+    boot(board, true, true);
+    rx(HELLO_VOICE);
+    hal_sim_tx_log_clear();
+    CHECK(pebble_app_on_ptt(true));
+    run(1000);
+    CHECK(hal_sim_mic_on());
+    CHECK(pebble_app_on_ptt(false));
+    CHECK(sent("{\"t\":\"voice.end\",\"id\":\"v_1\"}"));
+    rx("{\"t\":\"voice.transcript\",\"id\":\"v_1\",\"text\":\"New task: x\",\"intent\":\"new\","
+       "\"actions\":[{\"id\":\"create\",\"label\":\"Start\"}],\"projects\":[{\"id\":\"p_1\",\"name\":\"one\"},{\"id\":\"p_2\",\"name\":\"two\"}]}");
+    CHECK(strcmp(lv_label_get_text(g_pa.voice.target), "New task in one") == 0);
+    CHECK(pebble_app_debug_voice_project_center(1, &x, &y));
+    press_at(x, y, 80);
+    CHECK(strcmp(lv_label_get_text(g_pa.voice.target), "New task in two") == 0);
+    CHECK(pebble_app_debug_voice_state() == PA_V_CARD);
+    CHECK(hold_option(0, 1400));
+    CHECK(sent("{\"t\":\"voice.confirm\",\"id\":\"v_1\",\"action\":\"create\",\"project\":\"p_2\"}"));
+    rx("{\"t\":\"voice.result\",\"id\":\"v_1\",\"ok\":false,\"error\":\"No operate credential\"}");
+    CHECK(pebble_app_debug_voice_state() == PA_V_ERR);
+    /* Disconnect while recording: the mic stops. */
+    run(7000);
+    CHECK(pebble_app_on_ptt(true));
+    pebble_app_on_connection(PEBBLE_CONN_SEARCHING, NULL);
+    CHECK(!hal_sim_mic_on() && pebble_app_debug_voice_state() == PA_V_ERR);
+    shutdown();
+
+    /* A board without a mic shows no mic button. */
+    boot(board, true, true);
+    hal_sim_set_voice_hooks(false);
+    rx(HELLO_VOICE);
+    CHECK(!mic_xy(0, &x, &y));
+    hal_sim_set_voice_hooks(true);
+    shutdown();
+}
+
 int main(void)
 {
     test_settings_persist();
@@ -499,6 +665,8 @@ int main(void)
     test_subagents();
     test_provisioning("round466");
     test_provisioning("rect320x240");
+    test_voice("round466");
+    test_voice("rect320x240");
     printf("%d checks, %d failed\n", s_checks, s_fail);
     return s_fail ? 1 : 0;
 }

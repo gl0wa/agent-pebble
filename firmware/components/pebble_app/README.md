@@ -14,6 +14,7 @@ through `include/pebble_app.h` and `include/pebble_hal.h`.
 | `pa_ui_ambient.c` | Always-on ambient face |
 | `pa_ui_respond.c` | Hold-to-confirm buttons and the respond status (detail, the notification card, and local actions such as Wi-Fi setup) |
 | `pa_ui_prov.c` | BLE Wi-Fi setup: the long-press to start it, its confirm sheet, and the QR/PIN screen |
+| `pa_ui_voice.c` | Push-to-talk voice (v1.2): mic buttons, recording view, transcript card, confirm, reply and TTS |
 | `pa_config.h` | Tunables, overridable with `-D` or at runtime via `hal->kv_get` (see the key table below) |
 | `pa_debug.c` | Touch events as `log` frames (always on, at most 4/s). With `-DPEBBLE_APP_DEBUG_FRAMES`: a dev-only `{"t":"_dbg","mask":N}` frame for remote navigation plus an invalidation report |
 
@@ -70,6 +71,36 @@ See `docs/provisioning.md`, "BLE provisioning".
   session: about 4.2 KB of heap at 180 px (round) and 2.3 KB at 136 px (rect), plus two
   short-lived buffers of about 0.2 KB while encoding. Flash: qrcodegen 6.4 KB + lv_qrcode 1.4 KB +
   `pa_ui_prov.c` 4.0 KB. Only the countdown redraws, once a second.
+
+## Voice (protocol v1.2)
+
+See `docs/protocol.md`, "Voice". Everything is hidden unless the bridge's `hello` carries `voice` (with `stt`),
+the HAL has `mic_capture`, and the device is connected.
+
+- **Mic buttons.** Home: at 3 o'clock next to the orb (rect: top right), mode `auto` without a task (the bridge
+  picks `status` or `new`); shown when `actions` has `status` or `new`. Task detail: in the content column just
+  above the subagents, mode `auto` with the task (`reply` or `answer`); shown when `actions` has `reply` or
+  `answer`, and hidden while the request has answer buttons.
+- **Push-to-talk.** Press and hold: `voice.start` (`id` `v_<n>`), `hal->mic_capture(true)`, a full-screen view with
+  a VU ring and halo from `hal->mic_level` (33 ms), a timer (amber in the last 5 s) and "Release to send / Slide
+  away to cancel". Release: `mic_capture(false)` then `voice.end`. Sliding more than 110 px (rect 70 px) from the
+  press turns the view grey ("Release to cancel"); releasing there sends `voice.cancel`. A press shorter than
+  350 ms is cancelled with "Hold to talk". At 30 s the recording ends by itself. `pebble_app_on_ptt()` does the
+  same for a hardware button (and `POST /debug/ptt`).
+- **Card.** "Transcribing..." until `voice.transcript` for this session id (others are ignored; 15 s: "No answer
+  from bridge" and `voice.cancel`). The card shows an intent chip, what will happen ("Reply to <title>",
+  "Answer question · <title>", "New task in <project>" with up to 6 project chips, the first preselected), the
+  transcript in quotes, and one hold-to-confirm button per action (the `pa_ui_respond` widget in local mode,
+  1.2 s). Confirming sends `voice.confirm` (with `project` for `new`), then shows `voice.result`: a check that
+  closes after 2.5 s, or the error. "Cancel" sends `voice.cancel`; an idle card cancels itself after 60 s.
+- **Status.** `intent:"status"` (or no actions) shows "Checking..." until `voice.reply`, then the reply text (up to
+  6 lines). `audio.start` calls `hal->audio_stream(true, rate)` unless quiet hours are on, `sound` is off or
+  `volume` is 0 (text only), and `audio.end` calls `audio_stream(false, 0)`. Closing the card stops the audio
+  with `audio_stream(false, 1)`. The reply closes on a tap or 20 s after the speech ends.
+- The screen never dims during a session, and Home stops animating under it.
+- **Cost:** about 2.4 KB of static RAM (`pa_voice_rx_t` in the model, `pa_voice_t`) and roughly 60 LVGL objects
+  created once. While recording, a frame redraws about 29 % of the round screen (VU ring and halo); cards are
+  static.
 
 ## Settings and kv keys
 

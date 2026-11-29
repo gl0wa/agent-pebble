@@ -75,6 +75,26 @@ typedef struct {
     uint8_t sheet_state;
 } pa_prov_t;
 
+/* Push-to-talk voice (pa_ui_voice.c). */
+enum { PA_V_IDLE = 0, PA_V_REC, PA_V_THINK, PA_V_CARD, PA_V_SENDING, PA_V_DONE, PA_V_ERR, PA_V_REPLY_WAIT, PA_V_REPLY };
+
+typedef struct {
+    lv_obj_t *mic[2];  /* Home, task detail */
+    lv_obj_t *root;    /* full-screen layer: recording view or card */
+    lv_obj_t *rec, *halo, *vu, *disc, *icon, *x_icon, *timer, *ctx, *hint;
+    lv_obj_t *card, *chip, *chip_lbl, *target, *quote, *quote_lbl, *reply, *projs, *proj[PA_VOICE_PROJECTS], *close;
+    pa_resp_ui_t resp; /* hold-to-confirm for voice.confirm */
+    uint8_t state;
+    pa_vintent_t intent;
+    bool cancel_zone, audio_on, ptt_hw;
+    int8_t proj_sel;
+    uint8_t level;
+    int32_t secs;
+    char id[PA_ID_SZ], task[PA_ID_SZ], ctx_title[PA_TITLE_SZ];
+    uint32_t seq, t0, rec_t0, seen, audio_seen, audio_t0;
+    lv_point_t p0;
+} pa_voice_t;
+
 /* Moon glyph (quiet hours): a disc with an offset black disc cut out. */
 typedef struct {
     lv_obj_t *root, *cut;
@@ -183,6 +203,7 @@ typedef struct {
     pa_overlay_t ov;
     pa_ambient_t amb;
     pa_prov_t prov;
+    pa_voice_t voice;
     pa_moon_t amb_moon;
     pa_respond_t resp;
     lv_timer_t *anim_timer, *sec_timer;
@@ -269,6 +290,17 @@ void pa_prov_refresh(void);         /* connection / page changed */
 void pa_prov_tick(void);            /* 1 Hz: countdown, sheet timeouts */
 bool pa_prov_keeps_awake(void);
 bool pa_prov_covers(void);          /* the QR screen or the sheet hides Home */
+
+/* Voice (pa_ui_voice.c) */
+void pa_voice_create(void);
+void pa_voice_attach_home(lv_obj_t *tile);
+void pa_voice_attach_detail(lv_obj_t *root);
+void pa_voice_refresh(void);        /* model / connection / screen changed */
+void pa_voice_tick(void);           /* 1 Hz: timeouts */
+void pa_voice_anim(uint32_t ms);    /* recording: VU ring and timer */
+bool pa_voice_keeps_awake(void);
+bool pa_voice_covers(void);
+bool pa_voice_ptt(bool pressed);    /* pebble_app_on_ptt */
 
 /* Respond (pa_ui_respond.c) */
 void pa_resp_ui_create(pa_resp_ui_t *r, lv_obj_t *parent, int32_t w, bool compact);

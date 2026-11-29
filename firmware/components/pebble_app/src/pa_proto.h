@@ -42,6 +42,11 @@ typedef enum {
     PA_FRAME_OTA,
     PA_FRAME_SETTINGS,
     PA_FRAME_RESPOND_RESULT,
+    PA_FRAME_VOICE_TRANSCRIPT, /* v1.2 */
+    PA_FRAME_VOICE_REPLY,
+    PA_FRAME_VOICE_RESULT,
+    PA_FRAME_AUDIO_START,
+    PA_FRAME_AUDIO_END,
 } pa_frame_t;
 
 /* Decode one frame and apply it to `m`. `kind` (optional) receives the frame type.
@@ -53,6 +58,8 @@ pa_rx_result_t pa_proto_handle(pa_model_t *m, const char *json, size_t len, uint
 pa_phase_t pa_proto_phase(const char *s);
 pa_nkind_t pa_proto_nkind(const char *s);
 pa_level_t pa_proto_level(const char *s);
+pa_vintent_t pa_proto_vintent(const char *s);
+const char *pa_proto_vintent_name(pa_vintent_t i); /* "auto" for PA_VI_NONE */
 
 /* Device → bridge encoders. Return length written (excluding NUL) or 0 if it did not fit. */
 size_t pa_proto_fmt_hello(char *buf, size_t n, const pebble_board_info_t *info, const char *device_id);
@@ -62,6 +69,10 @@ size_t pa_proto_fmt_focus(char *buf, size_t n, const char *task_id_or_null);
 /* v1.1 `respond` (only for a request that carried `options`). */
 size_t pa_proto_fmt_respond(char *buf, size_t n, const char *task_id, const char *request_id, const char *option_id);
 size_t pa_proto_fmt_status(char *buf, size_t n, int batt, bool charging, int rssi, uint32_t uptime_s);
+/* v1.2 voice. `mode` is an intent or PA_VI_NONE for "auto"; task and project may be NULL. */
+size_t pa_proto_fmt_voice_start(char *buf, size_t n, const char *id, pa_vintent_t mode, const char *task);
+size_t pa_proto_fmt_voice_end(char *buf, size_t n, const char *id, bool cancel);
+size_t pa_proto_fmt_voice_confirm(char *buf, size_t n, const char *id, const char *action, const char *project);
 
 #ifdef __cplusplus
 }

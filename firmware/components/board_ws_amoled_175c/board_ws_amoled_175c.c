@@ -62,6 +62,7 @@ static bool s_panel_asleep;
 static int64_t s_slpout_us;
 
 static int audio_volume(void);
+static int kv_int(const char *key, int def);
 static int s_audio_heap; /* internal RAM taken by the audio init */
 
 static portMUX_TYPE s_power_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -101,7 +102,7 @@ esp_err_t pebble_board_init(void)
     }
 #endif
     size_t heap0 = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    err = board_audio_init(bsp_i2c_get_handle(), audio_volume);
+    err = board_audio_init(bsp_i2c_get_handle(), audio_volume, kv_int);
     s_audio_heap = (int)(heap0 - heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     s_audio_ok = (err == ESP_OK);
     if (!s_audio_ok) {
@@ -361,15 +362,29 @@ void pebble_board_fill_hal(pebble_hal_t *hal)
     hal->info.height = LCD_H;
     hal->info.shape = PEBBLE_SHAPE_ROUND;
     hal->info.has_battery = s_pmu_ok;
-    /* Mics (ES7210) exist but are not driven yet. */
     hal->info.has_haptics = false;
     hal->info.has_speaker = s_audio_ok;
-    hal->info.has_mic = false;
+    hal->info.has_mic = s_audio_ok && board_audio_has_mic();
     hal->info.has_imu = s_imu_ok;
     hal->set_brightness = set_brightness;
     hal->get_power = s_pmu_ok ? get_power : NULL;
     hal->play_sound = s_audio_ok ? play_sound : NULL;
+    hal->mic_capture = hal->info.has_mic ? board_audio_mic : NULL;
+    hal->mic_level = hal->info.has_mic ? board_audio_mic_level : NULL;
+    hal->audio_stream = s_audio_ok ? board_audio_stream : NULL;
     s_hal = hal; /* kv_get is filled in by the platform afterwards; read it lazily */
+}
+
+void pebble_board_audio_rx(const uint8_t *data, size_t len)
+{
+    if (s_audio_ok) {
+        board_audio_rx(data, len);
+    }
+}
+
+void pebble_board_set_mic_sink(bool (*sink)(const void *pcm, size_t len))
+{
+    board_audio_set_sink(sink);
 }
 
 void pebble_board_set_button_cb(void (*cb)(void))
@@ -395,8 +410,10 @@ void pebble_board_info_json(cJSON *o)
     cJSON *a = cJSON_AddObjectToObject(o, "audio");
     cJSON_AddBoolToObject(a, "ok", s_audio_ok);
     cJSON_AddNumberToObject(a, "volume", audio_volume());
-    cJSON_AddNumberToObject(a, "played", board_audio_played());
     cJSON_AddNumberToObject(a, "internal_ram", s_audio_heap);
+    if (s_audio_ok) {
+        board_audio_json(a);
+    }
     board_imu_json(o);
     cJSON_AddBoolToObject(cJSON_GetObjectItem(o, "imu"), "pickup_wake", s_pickup_wake);
 }

@@ -5,6 +5,7 @@
  *   pebble_shot --scenario protocol/fixtures/busy.jsonl --t 4000 --out busy.png [--board rect320x240]
  *               [--page 1] [--detail first|<task id>] [--dismiss]
  *   shots.txt options: page=N detail=ID dismiss button act=MS hold=OPT:MS[@AT] kid=N wake press=X,Y:MS
+ *                      mic=0|1:MS (hold the Home / detail mic button)
  *   pebble_shot --shots sim/shots.txt [--check | --update] [--out-dir DIR] [--sheet sheet.png] [--only NAME]
  *   pebble_shot --lint-fixtures protocol/fixtures
  *
@@ -49,6 +50,8 @@ typedef struct {
     bool wake;           /* pebble_app_on_wake(PICKUP) at act time */
     int32_t press_x, press_y; /* press=X,Y:MS a raw touch at act time (press_ms 0 = none) */
     uint32_t press_ms;
+    int mic;             /* -1 = none: hold mic button 0 (Home) / 1 (detail) for mic_ms */
+    uint32_t mic_ms;
 } shot_t;
 
 /* Scripted touch: pressed at (x, y) while from <= t < to. */
@@ -243,6 +246,16 @@ static int render(const shot_t *s_in, img_t *out, bool quiet)
                 s_touch.from = t + 40;
                 s_touch.to = t + 40 + s->press_ms;
             }
+            if (s->mic >= 0) {
+                if (pebble_app_debug_mic_center(s->mic, &x, &y)) {
+                    s_touch.x = x;
+                    s_touch.y = y;
+                    s_touch.from = t + 40;
+                    s_touch.to = t + 40 + s->mic_ms;
+                } else {
+                    fprintf(stderr, "%s: no mic button %d\n", s->name, s->mic);
+                }
+            }
             if (s->kid >= 0) {
                 if (pebble_app_debug_child_center(s->kid, &x, &y)) {
                     s_touch.x = x;
@@ -341,6 +354,7 @@ static void shot_defaults(shot_t *s)
     s->act_ms = -1;
     s->hold_opt = -1;
     s->kid = -1;
+    s->mic = -1;
 }
 
 static bool parse_shot_line(char *line, shot_t *s)
@@ -385,6 +399,10 @@ static bool parse_shot_line(char *line, shot_t *s)
                 s->press_y = y;
                 s->press_ms = ms;
             }
+        } else if (strncmp(tok[i], "mic=", 4) == 0) { /* mic=WHICH:MS */
+            s->mic = atoi(tok[i] + 4);
+            const char *c = strchr(tok[i], ':');
+            s->mic_ms = c ? (uint32_t)strtoul(c + 1, NULL, 10) : 1500;
         } else if (strcmp(tok[i], "wake") == 0) {
             s->wake = true;
         } else {

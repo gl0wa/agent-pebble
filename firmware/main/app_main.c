@@ -55,6 +55,15 @@ __attribute__((weak)) bool pebble_board_debug_reg(const char *dev, uint8_t reg, 
     return false;
 }
 
+/* Boards without voice audio drop binary frames and have no mic sink. */
+__attribute__((weak)) void pebble_board_audio_rx(const uint8_t *data, size_t len)
+{
+}
+
+__attribute__((weak)) void pebble_board_set_mic_sink(bool (*sink)(const void *pcm, size_t len))
+{
+}
+
 const pebble_hal_t *pebble_hal(void)
 {
     return &s_hal;
@@ -153,6 +162,7 @@ void app_main(void)
     s_hal.kv_get = pebble_kv_get;
     s_hal.crash_report = pebble_crash_report;
     s_hal.start_provisioning = pebble_ble_prov_start_from_app;
+    pebble_board_set_mic_sink(pebble_bridge_send_bin); /* hal->mic_capture streams to the bridge */
     pebble_power_init();
     log_boot_info();
     s_heap_marks[1] = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);

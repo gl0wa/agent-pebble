@@ -182,6 +182,11 @@ void pebble_app_on_wake(pebble_wake_t reason)
     pa_ui_wake(); /* from dim, ambient or off back to the full UI; else just counts as activity */
 }
 
+bool pebble_app_on_ptt(bool pressed)
+{
+    return pa_voice_ptt(pressed);
+}
+
 /* ---- debug hooks used by the simulator and tests ---------------------------------------- */
 
 void pebble_app_debug_show_page(int page)
@@ -230,7 +235,8 @@ int pebble_app_debug_power(void)
 
 bool pebble_app_debug_option_center(int i, int32_t *x, int32_t *y)
 {
-    pa_resp_ui_t *r = g_pa.prov.sheet_state ? &g_pa.prov.sheet_resp
+    pa_resp_ui_t *r = pa_voice_covers()      ? &g_pa.voice.resp
+                      : g_pa.prov.sheet_state ? &g_pa.prov.sheet_resp
                       : g_pa.ov.shown        ? &g_pa.ov.resp
                       : g_pa.detail.open     ? &g_pa.detail.resp
                                              : NULL;
@@ -279,4 +285,35 @@ const char *pebble_app_debug_prov_payload(void)
 const char *pebble_app_debug_detail_task(void)
 {
     return g_pa.detail.open ? g_pa.detail.task_id : NULL;
+}
+
+int pebble_app_debug_voice_state(void)
+{
+    return g_pa.voice.state;
+}
+
+bool pebble_app_debug_mic_center(int which, int32_t *x, int32_t *y)
+{
+    if (which < 0 || which > 1 || !g_pa.voice.mic[which] || lv_obj_has_flag(g_pa.voice.mic[which], LV_OBJ_FLAG_HIDDEN)) {
+        return false;
+    }
+    lv_obj_update_layout(g_pa.voice.mic[which]);
+    lv_area_t a;
+    lv_obj_get_coords(g_pa.voice.mic[which], &a);
+    *x = (a.x1 + a.x2) / 2;
+    *y = (a.y1 + a.y2) / 2;
+    return true;
+}
+
+bool pebble_app_debug_voice_project_center(int i, int32_t *x, int32_t *y)
+{
+    if (i < 0 || i >= PA_VOICE_PROJECTS || !g_pa.voice.proj[i] || lv_obj_has_flag(g_pa.voice.proj[i], LV_OBJ_FLAG_HIDDEN)) {
+        return false;
+    }
+    lv_obj_update_layout(g_pa.voice.proj[i]);
+    lv_area_t a;
+    lv_obj_get_coords(g_pa.voice.proj[i], &a);
+    *x = (a.x1 + a.x2) / 2;
+    *y = (a.y1 + a.y2) / 2;
+    return true;
 }

@@ -66,6 +66,8 @@ void pebble_bridge_start(void);
 void pebble_bridge_restart(void);         /* drop the connection and re-resolve (config changed) */
 bool pebble_bridge_send(const char *json, size_t len);
 bool pebble_bridge_connected(void);
+bool pebble_bridge_send_bin(const void *data, size_t len); /* voice PCM; any task; false = dropped */
+void pebble_bridge_json(cJSON *o);        /* GET /info "ws_bin" counters */
 
 /* ---- BLE Wi-Fi provisioning (pebble_ble_prov.c) ---- */
 void pebble_ble_prov_boot(void);          /* after config init: release BT RAM unless this boot provisions */

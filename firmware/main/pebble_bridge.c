@@ -4,8 +4,12 @@
  * frames and hand them to the app core under the LVGL lock. The app core produces hello, pong,
  * status, ack and focus itself (hal->send); the platform only adds rate-limited `log` frames.
  *
- * One manager task owns the client. Sends from other tasks (the UI, the log hook) only enqueue,
- * so the UI never blocks on the network and the WS task never waits for the UI thread to send.
+ * One manager task owns the client. Sends from other tasks (the UI, the log hook, the microphone)
+ * only enqueue, so the UI never blocks on the network and the WS task never waits for the UI thread
+ * to send. Text and binary frames share one FIFO, so voice.start / PCM / voice.end stay in order.
+ *
+ * Voice (v1.2): binary frames from the bridge are PCM for the current audio stream and go straight
+ * to the board's player (pebble_board_audio_rx), which drops them unless a stream is active.
  *
  * SPDX-License-Identifier: MIT
  */
@@ -22,12 +26,14 @@
 #include "esp_websocket_client.h"
 #include "mdns.h"
 #include "lvgl.h"
+#include "pebble_board.h"
 #include "pebble_platform.h"
 
 #define MAX_FRAME          (32 * 1024) /* protocol max is 16 KiB; leave headroom */
 #define WS_BUFFER          4096
 #define RX_SILENCE_MS      45000
-#define TX_QUEUE_LEN       16
+#define TX_QUEUE_LEN       32     /* 16 text frames + ~0.6 s of 40 ms mic frames */
+#define TX_BIN_MAX         4096   /* protocol: binary frames <= 4096 bytes */
 #define LOG_TOKENS_MAX     5      /* log frames: burst of 5 ... */
 #define LOG_TOKEN_EVERY_MS 2000   /* ... then one per 2 s */
 #define AUTH_RETRY_S       60
@@ -42,7 +48,8 @@ static const char *TAG = "bridge";
 
 typedef struct {
     size_t len;
-    char data[]; /* NUL-terminated */
+    bool bin;
+    char data[]; /* NUL-terminated (text) */
 } tx_msg_t;
 
 static EventGroupHandle_t s_ev;
@@ -51,6 +58,9 @@ static esp_websocket_client_handle_t s_client;
 static volatile bool s_connected;
 static volatile int64_t s_last_rx_us;
 static vprintf_like_t s_orig_vprintf;
+static struct {
+    uint32_t tx_frames, tx_bytes, tx_drops, rx_frames, rx_bytes;
+} s_bin;
 
 /* Frame reassembly (touched only by the WS client task). */
 static char *s_rx;
@@ -68,17 +78,20 @@ static void set_detail(pebble_conn_state_t st, const char *fmt, ...)
 
 /* ------------------------------------------------------------------ sending */
 
-static bool enqueue(const char *json, size_t len)
+static bool enqueue_msg(const void *data, size_t len, bool bin)
 {
     if (!s_txq) {
         return false;
     }
-    tx_msg_t *m = malloc(sizeof(tx_msg_t) + len + 1);
+    /* Binary (audio) frames in PSRAM: small mallocs default to internal RAM, which is scarce. */
+    tx_msg_t *m = bin ? heap_caps_malloc(sizeof(tx_msg_t) + len + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+                      : malloc(sizeof(tx_msg_t) + len + 1);
     if (!m) {
         return false;
     }
     m->len = len;
-    memcpy(m->data, json, len);
+    m->bin = bin;
+    memcpy(m->data, data, len);
     m->data[len] = 0;
     bool queued = xQueueSend(s_txq, &m, 0) == pdTRUE;
     if (queued && s_ev) {
@@ -91,9 +104,34 @@ static bool enqueue(const char *json, size_t len)
     return true;
 }
 
+static bool enqueue(const char *json, size_t len)
+{
+    return enqueue_msg(json, len, false);
+}
+
 bool pebble_bridge_send(const char *json, size_t len)
 {
     return s_connected && enqueue(json, len);
+}
+
+bool pebble_bridge_send_bin(const void *data, size_t len)
+{
+    bool ok = s_connected && len <= TX_BIN_MAX && enqueue_msg(data, len, true);
+    if (!ok) {
+        s_bin.tx_drops++;
+    }
+    return ok;
+}
+
+void pebble_bridge_json(cJSON *o)
+{
+    cJSON *b = cJSON_AddObjectToObject(o, "ws_bin");
+    cJSON_AddNumberToObject(b, "tx_frames", s_bin.tx_frames);
+    cJSON_AddNumberToObject(b, "tx_bytes", s_bin.tx_bytes);
+    cJSON_AddNumberToObject(b, "tx_drops", s_bin.tx_drops);
+    cJSON_AddNumberToObject(b, "rx_frames", s_bin.rx_frames);
+    cJSON_AddNumberToObject(b, "rx_bytes", s_bin.rx_bytes);
+    cJSON_AddNumberToObject(b, "txq_free", s_txq ? uxQueueSpacesAvailable(s_txq) : 0);
 }
 
 bool pebble_bridge_connected(void)
@@ -167,15 +205,32 @@ static bool rx_reserve(size_t need)
 
 static void on_data(const esp_websocket_event_data_t *d)
 {
-    static bool in_msg, overflow;
+    static bool in_msg, in_bin, overflow;
 
     s_last_rx_us = esp_timer_get_time();
-    if (d->op_code == WS_TRANSPORT_OPCODES_TEXT && d->payload_offset == 0) {
+    if (d->op_code == WS_TRANSPORT_OPCODES_BINARY && d->payload_offset == 0) {
+        in_bin = true; /* new binary message: PCM for the audio stream */
+        in_msg = false;
+        s_bin.rx_frames++;
+    } else if (d->op_code == WS_TRANSPORT_OPCODES_TEXT && d->payload_offset == 0) {
         in_msg = true; /* new text message */
+        in_bin = false;
         overflow = false;
         s_rx_len = 0;
-    } else if (d->op_code != WS_TRANSPORT_OPCODES_CONT && d->op_code != WS_TRANSPORT_OPCODES_TEXT) {
-        return; /* ping/pong/close/binary: handled by the client or ignored */
+    } else if (d->op_code != WS_TRANSPORT_OPCODES_CONT && d->op_code != WS_TRANSPORT_OPCODES_TEXT &&
+               d->op_code != WS_TRANSPORT_OPCODES_BINARY) {
+        return; /* ping/pong/close: handled by the client */
+    }
+    if (in_bin) {
+        /* Pieces of any size (and odd lengths) are fine: the player buffers bytes. */
+        if (d->data_len > 0) {
+            s_bin.rx_bytes += d->data_len;
+            pebble_board_audio_rx((const uint8_t *)d->data_ptr, d->data_len);
+        }
+        if (d->payload_offset + d->data_len >= d->payload_len && d->fin) {
+            in_bin = false;
+        }
+        return;
     }
     if (!in_msg) {
         return;
@@ -342,8 +397,13 @@ static void drain_tx(void)
     tx_msg_t *m;
     while (xQueueReceive(s_txq, &m, 0) == pdTRUE) {
         if (s_client && s_connected) {
-            if (esp_websocket_client_send_text(s_client, m->data, m->len, pdMS_TO_TICKS(2000)) < 0) {
+            int r = m->bin ? esp_websocket_client_send_bin(s_client, m->data, m->len, pdMS_TO_TICKS(2000))
+                           : esp_websocket_client_send_text(s_client, m->data, m->len, pdMS_TO_TICKS(2000));
+            if (r < 0) {
                 ESP_LOGW(TAG, "send failed");
+            } else if (m->bin) {
+                s_bin.tx_frames++;
+                s_bin.tx_bytes += m->len;
             }
         }
         free(m);

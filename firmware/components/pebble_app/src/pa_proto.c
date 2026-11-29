@@ -389,6 +389,129 @@ static void handle_respond_result(pa_model_t *m, const cJSON *root)
     m->changed |= PA_CH_RESPOND;
 }
 
+pa_vintent_t pa_proto_vintent(const char *s)
+{
+    static const pa_enum_entry_t k[] = {
+        {"reply", PA_VI_REPLY}, {"answer", PA_VI_ANSWER}, {"status", PA_VI_STATUS}, {"new", PA_VI_NEW},
+    };
+    return (pa_vintent_t)LOOKUP(k, s, PA_VI_NONE);
+}
+
+const char *pa_proto_vintent_name(pa_vintent_t i)
+{
+    static const char *const names[] = {"auto", "reply", "answer", "status", "new"};
+    return (unsigned)i < 5 ? names[i] : "auto";
+}
+
+/* hello.voice: {"stt":true,"tts":true,"actions":["reply","answer","status","new"]}; absent = no voice. */
+static void apply_voice_caps(pa_model_t *m, const cJSON *root)
+{
+    pa_voice_rx_t *v = &m->voice;
+    const cJSON *o = cJSON_GetObjectItemCaseSensitive(root, "voice");
+    bool was = v->enabled;
+    uint8_t was_actions = v->actions;
+    v->enabled = cJSON_IsObject(o);
+    v->stt = v->enabled && jbool(o, "stt", true);
+    v->tts = v->enabled && jbool(o, "tts", false);
+    v->actions = 0;
+    const cJSON *a = v->enabled ? cJSON_GetObjectItemCaseSensitive(o, "actions") : NULL;
+    const cJSON *it;
+    if (!cJSON_IsArray(a)) {
+        a = NULL;
+    }
+    cJSON_ArrayForEach(it, a)
+    {
+        pa_vintent_t i = cJSON_IsString(it) ? pa_proto_vintent(it->valuestring) : PA_VI_NONE;
+        if (i != PA_VI_NONE) {
+            v->actions |= (uint8_t)PA_VI_BIT(i);
+        }
+    }
+    if (v->enabled && !v->stt) {
+        v->enabled = false; /* nothing to talk to */
+    }
+    if (was != v->enabled || was_actions != v->actions) {
+        m->changed |= PA_CH_VOICE;
+    }
+}
+
+static void handle_voice(pa_model_t *m, const cJSON *root, pa_frame_t f)
+{
+    pa_voice_rx_t *v = &m->voice;
+    COPY(v->id, root, "id");
+    COPY(v->text, root, "text");
+    if (f == PA_FRAME_VOICE_TRANSCRIPT) {
+        v->last = PA_VF_TRANSCRIPT;
+        v->intent = pa_proto_vintent(jstr(root, "intent"));
+        const cJSON *t = cJSON_GetObjectItemCaseSensitive(root, "target");
+        COPY(v->target_task, t, "task");
+        COPY(v->target_title, t, "title");
+        v->n_actions = 0;
+        const cJSON *it;
+        const cJSON *acts = cJSON_GetObjectItemCaseSensitive(root, "actions");
+        if (!cJSON_IsArray(acts)) {
+            acts = NULL;
+        }
+        cJSON_ArrayForEach(it, acts)
+        {
+            if (v->n_actions >= PA_VOICE_ACTIONS) {
+                break;
+            }
+            pa_option_t *a = &v->actions_v[v->n_actions];
+            const char *id = jstr(it, "id");
+            if (!id || !id[0] || strlen(id) >= sizeof(a->id)) {
+                continue; /* a confirm must echo the id exactly */
+            }
+            COPY(a->id, it, "id");
+            COPY(a->label, it, "label");
+            if (!a->label[0]) {
+                pa_strlcpy_utf8(a->label, a->id, sizeof(a->label));
+            }
+            v->n_actions++;
+        }
+        v->n_projects = 0;
+        const cJSON *projs = cJSON_GetObjectItemCaseSensitive(root, "projects");
+        if (!cJSON_IsArray(projs)) {
+            projs = NULL;
+        }
+        cJSON_ArrayForEach(it, projs)
+        {
+            if (v->n_projects >= PA_VOICE_PROJECTS) {
+                break;
+            }
+            pa_vproject_t *p = &v->projects[v->n_projects];
+            const char *id = jstr(it, "id");
+            if (!id || !id[0] || strlen(id) >= sizeof(p->id)) {
+                continue;
+            }
+            COPY(p->id, it, "id");
+            COPY(p->name, it, "name");
+            if (!p->name[0]) {
+                pa_strlcpy_utf8(p->name, p->id, sizeof(p->name));
+            }
+            v->n_projects++;
+        }
+    } else if (f == PA_FRAME_VOICE_REPLY) {
+        v->last = PA_VF_REPLY;
+    } else {
+        v->last = PA_VF_RESULT;
+        v->ok = jbool(root, "ok", false);
+        COPY(v->error, root, "error");
+    }
+    v->count++;
+    m->changed |= PA_CH_VOICE;
+}
+
+static void handle_audio(pa_model_t *m, const cJSON *root, bool start)
+{
+    pa_voice_rx_t *v = &m->voice;
+    v->audio_on = start;
+    if (start) {
+        v->audio_rate = (uint32_t)jint(root, "rate", 16000, 8000, 48000);
+    }
+    v->audio_count++;
+    m->changed |= PA_CH_VOICE;
+}
+
 static void apply_offset(pa_model_t *m, const cJSON *root)
 {
     const cJSON *o = cJSON_GetObjectItemCaseSensitive(root, "utc_offset");
@@ -403,7 +526,9 @@ static pa_frame_t frame_type(const char *t)
         {"hello", PA_FRAME_HELLO}, {"state", PA_FRAME_STATE}, {"task", PA_FRAME_TASK},
         {"task.del", PA_FRAME_TASK_DEL}, {"quota", PA_FRAME_QUOTA}, {"notify", PA_FRAME_NOTIFY},
         {"ping", PA_FRAME_PING}, {"ota", PA_FRAME_OTA}, {"settings", PA_FRAME_SETTINGS},
-        {"respond.result", PA_FRAME_RESPOND_RESULT},
+        {"respond.result", PA_FRAME_RESPOND_RESULT}, {"voice.transcript", PA_FRAME_VOICE_TRANSCRIPT},
+        {"voice.reply", PA_FRAME_VOICE_REPLY}, {"voice.result", PA_FRAME_VOICE_RESULT},
+        {"audio.start", PA_FRAME_AUDIO_START}, {"audio.end", PA_FRAME_AUDIO_END},
     };
     return (pa_frame_t)LOOKUP(k_frames, t, PA_FRAME_NONE);
 }
@@ -447,6 +572,7 @@ pa_rx_result_t pa_proto_handle(pa_model_t *m, const char *json, size_t len, uint
         pa_model_sync_clock(m, jint(root, "now", 0, 0, EPOCH_MAX), uptime_ms);
         apply_offset(m, root);
         apply_envs(m, root);
+        apply_voice_caps(m, root);
         break;
     case PA_FRAME_STATE:
         m->seq = (uint32_t)jint(root, "seq", m->seq, 0, UINT32_MAX);
@@ -493,6 +619,19 @@ pa_rx_result_t pa_proto_handle(pa_model_t *m, const char *json, size_t len, uint
         } else {
             res = PA_RX_BAD_FRAME;
         }
+        break;
+    case PA_FRAME_VOICE_TRANSCRIPT:
+    case PA_FRAME_VOICE_REPLY:
+    case PA_FRAME_VOICE_RESULT:
+        if (jstr(root, "id")) {
+            handle_voice(m, root, f);
+        } else {
+            res = PA_RX_BAD_FRAME;
+        }
+        break;
+    case PA_FRAME_AUDIO_START:
+    case PA_FRAME_AUDIO_END:
+        handle_audio(m, root, f == PA_FRAME_AUDIO_START);
         break;
     case PA_FRAME_OTA:  /* reserved: handled by firmware/main later */
     case PA_FRAME_NONE:
@@ -576,4 +715,48 @@ size_t pa_proto_fmt_status(char *buf, size_t n, int batt, bool charging, int rss
         r = snprintf(buf, n, "{\"t\":\"status\",\"rssi\":%d,\"uptime\":%" PRIu32 "}", rssi, uptime_s);
     }
     return finish(r, n);
+}
+
+size_t pa_proto_fmt_voice_start(char *buf, size_t n, const char *id, pa_vintent_t mode, const char *task)
+{
+    char i[PA_ID_SZ * 6], t[PA_ID_SZ * 6];
+    if (!id || !id[0]) {
+        return 0;
+    }
+    pa_json_escape(i, sizeof(i), id);
+    if (task && task[0]) {
+        pa_json_escape(t, sizeof(t), task);
+        return finish(snprintf(buf, n, "{\"t\":\"voice.start\",\"id\":\"%s\",\"mode\":\"%s\",\"task\":\"%s\"}", i,
+                               pa_proto_vintent_name(mode), t),
+                      n);
+    }
+    return finish(
+        snprintf(buf, n, "{\"t\":\"voice.start\",\"id\":\"%s\",\"mode\":\"%s\"}", i, pa_proto_vintent_name(mode)), n);
+}
+
+size_t pa_proto_fmt_voice_end(char *buf, size_t n, const char *id, bool cancel)
+{
+    char i[PA_ID_SZ * 6];
+    if (!id || !id[0]) {
+        return 0;
+    }
+    pa_json_escape(i, sizeof(i), id);
+    return finish(snprintf(buf, n, "{\"t\":\"voice.%s\",\"id\":\"%s\"}", cancel ? "cancel" : "end", i), n);
+}
+
+size_t pa_proto_fmt_voice_confirm(char *buf, size_t n, const char *id, const char *action, const char *project)
+{
+    char i[PA_ID_SZ * 6], a[PA_OPT_ID_SZ * 6], p[PA_ID_SZ * 6];
+    if (!id || !id[0] || !action || !action[0]) {
+        return 0;
+    }
+    pa_json_escape(i, sizeof(i), id);
+    pa_json_escape(a, sizeof(a), action);
+    if (project && project[0]) {
+        pa_json_escape(p, sizeof(p), project);
+        return finish(snprintf(buf, n, "{\"t\":\"voice.confirm\",\"id\":\"%s\",\"action\":\"%s\",\"project\":\"%s\"}",
+                               i, a, p),
+                      n);
+    }
+    return finish(snprintf(buf, n, "{\"t\":\"voice.confirm\",\"id\":\"%s\",\"action\":\"%s\"}", i, a), n);
 }

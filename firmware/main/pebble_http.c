@@ -280,6 +280,63 @@ static esp_err_t debug_wake_post(httpd_req_t *req)
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
 
+/* POST /debug/ptt?ms=N: hold the app's push-to-talk for N ms (voice.start, mic, voice.end), as a
+ * finger on the mic button would. Blocks the HTTP server for that long. ?state=down / ?state=up
+ * press and release without blocking (to read /info meanwhile). */
+static esp_err_t debug_ptt_post(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return ESP_OK;
+    }
+    char v[12] = "";
+    if (query(req, "state", v, sizeof(v)) && v[0]) {
+        bool down = strcmp(v, "down") == 0;
+        pebble_lvgl_lock();
+        bool r = pebble_app_on_ptt(down);
+        pebble_lvgl_unlock();
+        return send_json(req, r ? "200 OK" : "409 Conflict", r ? "{\"ok\":true}" : "{\"ok\":false}");
+    }
+    query(req, "ms", v, sizeof(v));
+    int ms = atoi(v);
+    if (ms < 100 || ms > 31000) {
+        return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"ms is 100..31000\"}");
+    }
+    pebble_lvgl_lock();
+    bool ok = pebble_app_on_ptt(true);
+    pebble_lvgl_unlock();
+    if (ok) {
+        vTaskDelay(pdMS_TO_TICKS(ms));
+        pebble_lvgl_lock();
+        pebble_app_on_ptt(false);
+        pebble_lvgl_unlock();
+    }
+    return send_json(req, ok ? "200 OK" : "409 Conflict",
+                     ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"voice not available\"}");
+}
+
+/* POST /debug/bridge?value=auto|host:port: point the device at another bridge (persisted, like
+ * `pebble provision` with only "bridge") and reconnect. For test servers; restore "auto" after. */
+static esp_err_t debug_bridge_post(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return ESP_OK;
+    }
+    char v[PEBBLE_BRIDGE_MAX + 1] = "";
+    query(req, "value", v, sizeof(v));
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "bridge", v);
+    const char *err = NULL;
+    esp_err_t r = pebble_config_provision(o, &err);
+    cJSON_Delete(o);
+    if (r != ESP_OK) {
+        char buf[96];
+        snprintf(buf, sizeof(buf), "{\"ok\":false,\"error\":\"%s\"}", err ? err : "invalid");
+        return send_json(req, "400 Bad Request", buf);
+    }
+    pebble_bridge_restart();
+    return send_json(req, "200 OK", "{\"ok\":true}");
+}
+
 /* GET /debug/kv?key=k reads one app setting; POST /debug/kv?key=k&value=v writes it. */
 static esp_err_t debug_kv(httpd_req_t *req)
 {
@@ -335,7 +392,7 @@ void pebble_http_start(void)
     cfg.stack_size = 8192;
     cfg.recv_wait_timeout = 10;
     cfg.lru_purge_enable = true;
-    cfg.max_uri_handlers = 12;
+    cfg.max_uri_handlers = 14;
     httpd_handle_t srv = NULL;
     if (httpd_start(&srv, &cfg) != ESP_OK) {
         ESP_LOGE(TAG, "httpd start failed");
@@ -354,6 +411,8 @@ void pebble_http_start(void)
         {.uri = "/debug/kv", .method = HTTP_GET, .handler = debug_kv},
         {.uri = "/debug/kv", .method = HTTP_POST, .handler = debug_kv},
         {.uri = "/debug/reg", .method = HTTP_POST, .handler = debug_reg_post},
+        {.uri = "/debug/ptt", .method = HTTP_POST, .handler = debug_ptt_post},
+        {.uri = "/debug/bridge", .method = HTTP_POST, .handler = debug_bridge_post},
 #endif
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {

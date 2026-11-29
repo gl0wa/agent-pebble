@@ -190,13 +190,19 @@ curl -H "$AUTH" -X POST "$DEV/debug/wake"                   # the call a pick-up
 curl -H "$AUTH" "$DEV/debug/kv?key=volume"                  # read an app setting (NVS namespace "app")
 curl -H "$AUTH" -X POST "$DEV/debug/kv?key=volume&value=40" # write one (the bridge `settings` frame normally does this)
 curl -H "$AUTH" -X POST "$DEV/debug/reg?dev=imu&reg=0x08"   # read (and with &val=0x01 write) a QMI8658 register
+curl -H "$AUTH" -X POST "$DEV/debug/ptt?ms=5000"            # push-to-talk for 5 s (blocks); or ?state=down / ?state=up
+curl -H "$AUTH" -X POST "$DEV/debug/bridge?value=192.168.1.20:8797"  # use another bridge (persisted); restore with value=auto
 ```
+
+`/debug/ptt` calls `pebble_app_on_ptt()`, so it runs the whole app path (voice.start, mic, voice.end, the UI) for the
+current screen. It needs a bridge whose `hello` advertises `voice`.
 
 ## Board features (ws_amoled_175c)
 
 `GET /info` adds `pm` (panel on/off, total panel-off time), `pmu` (VBAT, VBUS and VSYS in mV, PWR-key registers),
-`audio` (volume, cues played, internal RAM used), `imu` (last sample in g, tilt from the rest position, wakes) and
-`heap_boot` (internal free RAM at four boot stages).
+`audio` (volume, cues played, internal RAM used, plus `mic` and `stream` counters, see "Voice audio"), `imu` (last
+sample in g, tilt from the rest position, wakes), `ws_bin` (binary WebSocket frames and bytes sent/received, sends
+dropped, free TX queue slots) and `heap_boot` (internal free RAM at four boot stages).
 
 **Settings.** The app persists `settings` through `hal->kv_set` into NVS namespace `app` (string values, keys of
 at most 15 bytes). `kv_get("device_id")` is read-only and derived from the Wi-Fi MAC. The board reads two keys
@@ -214,9 +220,42 @@ as `nested`/`nested_pc`.
 
 **Audio cues.** The ES8311 codec and the NS4150B amplifier (PA enable on GPIO46) play three procedurally
 synthesised FM cues, 16 kHz mono, each under 400 ms: `done` (rising C6–G6), `attention` (A6–E6–A6 pulses) and
-`error` (falling A5–D#5 tritone). They are rendered into PSRAM at boot. An audio task plays them from a queue, so
-`play_sound()` never blocks. The codec is opened per cue and closed afterwards, which mutes the DAC, drops the PA
-enable and stops the I2S clocks. Only the I2S TX channel exists (the microphones are not used yet).
+`error` (falling A5–D#5 tritone). They are rendered into PSRAM at boot. The audio task plays them from a queue, so
+`play_sound()` never blocks. A codec is opened per job and closed afterwards, which mutes the DAC, drops the PA
+enable, powers the ADC down and stops the I2S clocks.
+
+**Voice audio (protocol v1.2).** `board_audio.c` also implements `hal->mic_capture`, `mic_level` and
+`audio_stream`. I2S0 is one full-duplex pair (TX → ES8311, RX ← ES7210, same BCLK/WS), but only one direction runs
+at a time: one task (stack in PSRAM) runs one job from its queue: a cue, a stream, or the mic. Starting the mic
+stops a stream; cues are dropped while either runs.
+
+- **Mic:** ES7210 MIC1/MIC2 (the two MEMS mics, I2S left/right) at 16 kHz, PGA 30 dB, a 100 Hz high-pass
+  (biquad), the two channels mixed (one alone if the other is 30 dB weaker, i.e. dead), +12 dB digital gain with
+  a clip counter, the first 100 ms dropped (ADC and filter settling), then 40 ms frames (1280 bytes PCM16 LE).
+  The frames go to `pebble_bridge_send_bin`, which queues them in PSRAM in the same FIFO as the text frames, so
+  voice.start → PCM → voice.end stay in order; `mic_capture(false)` returns once the last frame is queued.
+  `mic_level` is the frame RMS mapped from -60..-10 dBFS to 0..100, fast attack, slow release. Tuning keys (NVS
+  `app`, read at each start): `mic_ch` (0 auto, 1 left, 2 right), `mic_pga` (0–37 dB), `mic_gain` (-12..30 dB).
+- **Stream:** binary frames from the bridge go to `pebble_board_audio_rx()` and into a 128 KB PSRAM ring
+  (4 s at 16 kHz), but only between `audio_stream(true, rate)` and `audio_stream(false, …)`; otherwise they are
+  dropped (`stream.dropped`). Playback starts at 200 ms buffered (or 1.5 s, or at the end), with a 5 ms fade-in,
+  15 ms of lead silence for the amplifier and an 80 ms silent tail before the close. After an underrun it
+  rebuffers 100 ms. If the bridge sends faster than real time and the ring fills, the WebSocket task waits (up to
+  400 ms per piece) so TCP pushes back; only then is audio dropped (`stream.overflow`). `audio_stream(false, 0)`
+  plays out what is buffered; `audio_stream(false, 1)` drops it (the user closed the card). Volume is kv `volume`;
+  0 discards the stream silently.
+- **Counters** (`GET /info` `audio`): `mic` {captures, frames, drops, ms, first_ms, ch, rms_l_db, rms_r_db, rms_db,
+  peak_db, clips, rx_ovf, errors}; `stream` {rx, streams, bytes_in, dropped, overflow, underruns, dma_underflow,
+  played_ms, first_ms}.
+
+Measured on the board (fw 0.2.x + voice, against a test bridge on the LAN):
+
+| | |
+|---|---|
+| Capture | 16 kHz mono PCM16, 40 ms frames, average arrival gap 39.9 ms (max 131–145 ms Wi-Fi jitter), 0 drops, 0 I2S RX overflows, no all-zero 20 ms windows over 5 s captures; first frame 146 ms after start (100 ms settling + one frame) |
+| Levels | quiet room: each raw channel about -72 dBFS, output about -63 dBFS; nearby speech: -24 to -32 dBFS RMS, peaks to -3 dBFS, no clipping |
+| Playback | 3.8 s TTS paced by the bridge: 0 underruns, 0 DMA underflows, started 33 ms after `audio.start` (200 ms jitter buffer + 64 ms DMA). 9.3 s clip sent as one burst: back-pressure, 0 overflow, all played |
+| Internal RAM | audio init 6.5 KB (RX DMA added, task stack moved to PSRAM); static RAM about 2.4 KB more (voice model and UI). Free with a bridge connected: about 36 KB idle, 32 KB while recording (minimum 29 KB), 34 KB while playing |
 
 **Pick-up wake.** The QMI8658 accelerometer runs alone at 31 Hz, and an LVGL timer polls it at
 25 Hz. A wake fires when the gravity vector tilts more than 28° from its rest direction for about 120 ms. The rest
