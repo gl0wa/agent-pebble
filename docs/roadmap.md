@@ -37,8 +37,11 @@ We identified the hardware and researched four areas: T3 Code integration, quota
 
 ## M4: More hardware and orchestrators
 - [x] M5Stack CoreS3 SE and Core2 (v1.0 and v1.1) board ports with a 320×240 layout profile. *These are compile-only: the hardware hasn't been tested.*
-- [ ] Standalone Claude Code and Codex CLI adapters (in progress).
-- [ ] BLE provisioning (in progress).
+- [x] Standalone Claude Code and Codex CLI adapters via hooks (`docs/adapters.md`).
+  - [ ] Install the hooks on the user's machine: needs the user's OK, because it edits global agent settings.
+- [x] BLE Wi-Fi provisioning, verified with `esp_prov`.
+  - [ ] Provisioning screen with QR code and a long-press trigger.
+  - [ ] `pebble provision --ble`.
 - [x] CI, tagged releases with merged images, an ESP Web Tools flasher and a Pages workflow.
   - [ ] Enable GitHub Pages and cut the first release.
 - [ ] Signed release OTA from GitHub Releases. The design is in `docs/release.md`.
