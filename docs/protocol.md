@@ -213,3 +213,68 @@ send a failed `voice.result` for recording or transcription errors.
   - `status` for questions ("what…", "how much…", "status", "anything need me");
   - `new` for an utterance starting with "new task" or "start";
   - otherwise `status`.
+
+## Transport v2 (secure) — implementation contract
+
+Implements `docs/security-design.md` decisions R1–R10. Wire details that are not listed here follow
+`docs/reviews/2026-11-security-design-review.md`. Once both sides ship v2, v1 bearer transport is accepted only
+by a bridge started with `--legacy-v1`, which is off by default.
+
+### Identities and keys (created at USB enrollment)
+- `bridge_id` and `device_id` are 16 random bytes, written as 32 lowercase hex characters. The short name `pebble-xxxx` is now only a label.
+- `k_link` (TLS PSK) and `k_admin` (HTTP HMAC) are 32 random bytes each, independent of each other.
+- The bridge registry entry holds `{device_id, label, board, generation, k_link, k_admin, grants[], bridge_id}`.
+  Its file has mode 0600 and is written atomically through a temp file and rename.
+
+### WebSocket over TLS-PSK
+- `wss://<bridge>:8787/device`. The device connects with TLS 1.2, cipher `ECDHE-PSK-CHACHA20-POLY1305` only. There is no
+  session resumption, no tickets, no renegotiation and no certificate. The PSK identity is `device_id` hex and the PSK is `k_link`.
+- After the WS upgrade, frames are the v1/v1.1/v1.2 frame set unchanged. TLS protects them.
+- `hello` (bridge → device) adds `"bridge_id"`. The device closes the connection if it differs from the enrolled
+  `bridge_id`. The device's own `hello` adds `"device_id"`, `"gen"` (the enrollment generation) and `"tv":2`.
+- A failed handshake looks like a TLS alert or a reset. After 3 consecutive failed handshakes with an unchanged
+  config, the device reports `PEBBLE_CONN_AUTH_FAILED` ("re-pair").
+- Admission limits (M2): at most 4 TLS handshakes in flight per source IP and 16 in total. The TLS handshake and the WS upgrade
+  must finish within 10 s, and each device may hold one session at a time (a newer session replaces the older one).
+
+### USB enrollment (`pebble.enroll`, replaces `pebble.provision` for keys)
+```
+pebble.enroll {"v":2,"gen":3,"bridge_id":"…","device_id":"…","k_link":"…","k_admin":"…",
+               "bridge":"auto|host:port","wifi_ssid":"…","wifi_pass":"…"}
+```
+- The device stages the record, validates it completely, and commits it in **one NVS commit** (the record is stored as
+  a single versioned blob). It replies `PEBBLE_OK {"device_id":"…","gen":3}` only after the commit has succeeded.
+- Re-sending the same `gen` is idempotent. A lower `gen` is rejected.
+- The host promotes the pending registry generation only after it sees `PEBBLE_OK` with the matching `gen`.
+- `device_id` may be omitted on first enrollment, in which case the device generates one and returns it.
+- `pebble.provision` keeps working for Wi-Fi fields only. Its `token` field is rejected with `PEBBLE_ERR use pebble.enroll`.
+- BLE `pebble-token` is disabled (R3). BLE sets Wi-Fi only.
+
+### HTTP management (port 80, review #6/#7 exact formats)
+1. `POST /challenge` with body `{"nonce":"<32 hex client nonce>"}` → `{"challenge":"<32 hex>","mac":"<challenge_mac>"}`.
+   The client verifies `challenge_mac` before going further, which authenticates the device. A challenge lives 30 s and is
+   single-use. At most 4 can be outstanding, and they are cleared on reboot.
+2. The real request carries `Authorization: Pebble-HMAC id=<device_id>,challenge=<hex>,sig=<request_mac>`,
+   `X-Content-SHA256`, `X-Pebble-Flags: -` (or `allow-downgrade`) and an exact `Content-Length`.
+3. Every response carries `X-Pebble-MAC: <response_mac>`, and the client verifies it before reporting success.
+- Routes are a fixed allowlist with no query strings, and parameters go in a signed JSON body: `POST /info`,
+  `POST /ota`, `POST /reboot`, `POST /provision/ble`. With `CONFIG_PEBBLE_DEBUG_ENDPOINTS=y` only, there is also
+  `POST /debug` with body `{"op":"crash|sound|wake|kv|ptt|bridge|bench",…}`.
+
+### OTA (review #8–#10)
+- The device verifies the full streamed length and the digest, then `esp_ota_end` (RSA-PSS-3072 signature against the
+  running app's key), then the board id and version from the signed custom app descriptor `pebble_app_desc_t`
+  `{magic "PBDS", ver 1, board_id[24], seq u32}`. Only after all of that does it call `esp_ota_set_boot_partition`.
+- Version floor: `seq` must be at least `max(running seq, NVS floor)` unless `allow-downgrade` is set (developer builds only).
+- The image is marked valid after 30 s of sustained local health **and** either a completed v2 session or a local confirmation.
+  It rolls back at 120 s if it is still unhealthy.
+
+### Approvals with context and single-use offers (R8/R9, M1)
+- `request` gains:
+  - `offer`: 32 hex characters, single-use, bound to (device, session, environment, request id, options snapshot), expiring after 120 s;
+  - `summary`: the redacted kind and target, ≤ 96 bytes, e.g. `Run: npm test`, `Edit: src/app.ts`;
+  - `detail`: ≤ 280 bytes, redacted. Secrets, home paths, tokens and URLs with credentials are masked before projection.
+- `options` is present only when the device has the `respond` grant **and** the context is complete. Otherwise the
+  request is shown read-only.
+- `respond` adds `"offer"`. The bridge consumes the offer atomically before dispatching. Session-wide and always-allow
+  options are never offered to devices.
