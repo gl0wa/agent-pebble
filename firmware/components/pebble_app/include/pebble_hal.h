@@ -81,6 +81,17 @@ typedef struct pebble_hal {
     /* Optional: start BLE provisioning (may reboot into a provisioning boot). The app calls it
      * after a deliberate user gesture; the firmware reports progress via PEBBLE_CONN_PROVISIONING. */
     void (*start_provisioning)(void);
+
+    /* --- Voice (protocol v1.2, optional; NULL = no voice) ---
+     * mic_capture(true): start streaming microphone audio (16 kHz mono PCM16 LE) to the bridge as
+     * binary WebSocket frames until mic_capture(false). The app sends voice.start/end around it.
+     * Returns false if the mic cannot start. */
+    bool (*mic_capture)(bool on);
+    /* Current input level 0..100 for a VU meter while capturing (may be NULL). */
+    uint8_t (*mic_level)(void);
+    /* audio_stream(true, rate): play subsequent binary frames from the bridge (PCM16 mono at `rate`)
+     * through the speaker until audio_stream(false, 0). */
+    void (*audio_stream)(bool on, uint32_t rate);
     /* v1.1: speaker volume 0..100 from the bridge `settings` (also persisted as kv "volume"). */
     void (*set_volume)(uint8_t percent);
 } pebble_hal_t;
