@@ -37,7 +37,7 @@ idf.py -p <port> flash monitor          # USB
 
 # Bridge
 cd bridge && npm install && npm test
-npm run dev -- --mock protocol/fixtures/busy.jsonl
+npm run dev -- --mock ../protocol/fixtures/busy.jsonl
 ```
 
 Each component's README documents its exact commands. Keep this section in sync when they change.
