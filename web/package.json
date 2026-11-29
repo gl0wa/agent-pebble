@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test test/serial.test.js",
+    "test:smoke": "node --test test/smoke.test.js",
     "vendor": "esbuild node_modules/esp-web-tools/dist/install-button.js --bundle --format=esm --minify --legal-comments=eof --outfile=vendor/install-button.js"
   },
   "dependencies": {

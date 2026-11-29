@@ -104,8 +104,15 @@ whose paths newer versions no longer export. Update the license texts in
 In desktop Chrome or Edge, open the flasher over HTTPS, choose the exact board and select
 **Connect and install**. Back up the original flash before starting. The factory image
 overwrites provisioning even if you leave the full-chip erase option unchecked. When
-installation finishes, close the browser's serial session and run `pebble provision` over USB.
-See the [bridge commands](../bridge/README.md#commands).
+installation finishes, close the flasher dialog and use **Set up Wi-Fi** for an ESP32-S3.
+Then enroll over USB with the bridge CLI. On a Core2, use the CLI for both steps.
+See [Browser Wi-Fi setup](provisioning.md#browser-wi-fi-setup).
+
+Run `npm --prefix web test` for the USB line protocol tests. With Node.js 22 or newer and Chrome
+installed, run `npm --prefix web run test:smoke` to exercise the page in headless Chrome over a
+mocked serial port. Use `CHROME_BIN` to specify the Chrome executable and `PEBBLE_SCREENSHOTS`
+to choose an output directory. Screenshots default to `agentpebble-web-wifi-screenshots` in the
+system temporary directory.
 
 ## Release signing
 

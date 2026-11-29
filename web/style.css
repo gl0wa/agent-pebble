@@ -152,6 +152,7 @@ button:disabled { opacity: 0.6; cursor: default; }
 }
 
 .device-info dt, .field-help { font-size: 0.875rem; color: var(--muted); }
+.device-info > :first-child { grid-column: 1 / -1; }
 .device-info dd { margin: 0; overflow-wrap: anywhere; }
 .wifi-fields {
   display: grid;

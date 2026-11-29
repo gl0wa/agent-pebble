@@ -11,7 +11,7 @@ try {
   const release = await response.json();
   releaseLink.href = release.release_url;
 
-  const canInstall = window.isSecureContext && "serial" in navigator;
+  const canInstall = window.isSecureContext && navigator.serial?.requestPort;
   if (canInstall) {
     await import("./vendor/install-button.js");
   }
