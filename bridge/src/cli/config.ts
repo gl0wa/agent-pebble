@@ -3,13 +3,15 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { codexCommands } from "../adapters/codex-quota.js";
 import { PROVIDERS, SOURCES } from "../adapters/standalone/events.js";
-import { allowsCredentials, pairT3, saveCredential } from "../adapters/t3/auth.js";
-import { parseT3Url } from "../adapters/t3/rpc.js";
+import { importLinkedT3, linkedSetupScopes } from "../adapters/t3-linked.js";
+import { allowsCredentials, isLoopback, pairT3, saveCredential } from "../adapters/t3/auth.js";
+import { parseT3Url, resolveT3Url } from "../adapters/t3/rpc.js";
 import { CliError, prepareConfig, t3TokenPath } from "../config.js";
 import { configPath, readConfig, saveConfig, validateConfig } from "../core/config.js";
 import { record } from "../core/protocol.js";
 import { BridgeUnavailable, controlRequest } from "../device/control.js";
 import { readHiddenLine } from "./secret.js";
+import { issueT3Session } from "./t3-login.js";
 
 export async function configCommand(dir: string, [command, ...args]: string[], print: (value: unknown) => void): Promise<void> {
   const [key, raw, ...extra] = parseArgs({ args, allowPositionals: true }).positionals;
@@ -45,6 +47,18 @@ export async function configCommand(dir: string, [command, ...args]: string[], p
 }
 
 export async function envCommand(dir: string, [command, ...args]: string[], print: (value: unknown) => void): Promise<void> {
+  if (command === "import-linked") {
+    const { values } = parseArgs({ args, options: { operate: { type: "boolean" } } });
+    if (!readConfig(dir).adapters.t3Linked) throw new CliError("Enable adapters.t3Linked to import linked T3 environments");
+    const base = await resolveT3Url().catch(() => { throw new CliError("Could not locate the local T3 server"); });
+    if (!isLoopback(base)) throw new CliError("Linked import needs the local T3 server");
+    const operate = values.operate === true;
+    const token = await issueT3Session(linkedSetupScopes(operate), "agent-pebble-linked-setup", "5m");
+    const result = await importLinkedT3(dir, base, token, operate);
+    print(result);
+    if (result.failed || result.operateFailed) throw new CliError("Some linked environments could not be paired");
+    return;
+  }
   if (command === "pair") {
     await pairEnvironment(dir, args);
     return;

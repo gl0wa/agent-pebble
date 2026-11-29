@@ -22,10 +22,13 @@ interface PairedCredential {
 
 export type T3Credential = string | PairedCredential;
 
-export function allowsCredentials(url: URL): boolean {
+export function isLoopback(url: URL): boolean {
   const host = url.hostname;
-  const loopback = host === "localhost" || host === "[::1]" || (isIPv4(host) && host.startsWith("127."));
-  return url.protocol === "https:" || (url.protocol === "http:" && loopback);
+  return host === "localhost" || host === "[::1]" || (isIPv4(host) && host.startsWith("127."));
+}
+
+export function allowsCredentials(url: URL): boolean {
+  return url.protocol === "https:" || (url.protocol === "http:" && isLoopback(url));
 }
 
 function proof(url: URL, method: string, privateKey: string, token?: string): string {

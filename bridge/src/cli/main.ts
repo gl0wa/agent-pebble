@@ -20,6 +20,7 @@ const usage = `Usage
   pebble config get [key] | set <key> <value> | path
   pebble env add <id> --url <url> [--token-file <path>] | remove <id> | list
   pebble env pair <id> --url <url> [--scope read|operate] [--name <name>] [--code-file <path>]
+  pebble env import-linked [--operate]
   pebble service install|uninstall|status|logs [--dry-run]
   pebble adapters install|uninstall claude|codex [--dry-run]
   pebble hook claude|codex

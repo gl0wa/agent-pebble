@@ -17,6 +17,7 @@ export interface EnvironmentConfig {
 export interface AdaptersConfig {
   claude: boolean;
   codex: boolean;
+  t3Linked: boolean;
   port: number;
   idleSeconds: number;
   expireSeconds: number;
@@ -34,7 +35,7 @@ interface BridgeConfig {
 
 export const DEFAULT_ENVIRONMENT: EnvironmentConfig = { id: "t3", name: "T3 Code", kind: "t3" };
 const DEFAULT_ADAPTERS: AdaptersConfig = {
-  claude: false, codex: false, port: 8789, idleSeconds: 120, expireSeconds: 3600, dedupT3: true,
+  claude: false, codex: false, t3Linked: false, port: 8789, idleSeconds: 120, expireSeconds: 3600, dedupT3: true,
 };
 const DEFAULT_DEVICE: BridgeConfig["device"] = {
   sound: true, volume: 60, quiet_start: "00:00", quiet_end: "00:00",
@@ -82,7 +83,7 @@ export function validateConfig(value: unknown): BridgeConfig {
 
   const adapters = { ...DEFAULT_ADAPTERS };
   const adapterSettings = object(raw.adapters, Object.keys(adapters), "adapters");
-  for (const key of [...PROVIDERS, "dedupT3"] as const) {
+  for (const key of [...PROVIDERS, "t3Linked", "dedupT3"] as const) {
     const value = adapterSettings[key];
     if (value === undefined) continue;
     if (typeof value !== "boolean") invalid(`adapters.${key}`);

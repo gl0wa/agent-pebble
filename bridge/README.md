@@ -37,7 +37,7 @@ omitted settings use these defaults.
 ```json
 {
   "environments": [{ "id": "t3", "name": "T3 Code", "kind": "t3" }],
-  "adapters": { "claude": false, "codex": false, "port": 8789, "idleSeconds": 120, "expireSeconds": 3600, "dedupT3": true },
+  "adapters": { "claude": false, "codex": false, "t3Linked": false, "port": 8789, "idleSeconds": 120, "expireSeconds": 3600, "dedupT3": true },
   "device": {
     "sound": true, "volume": 60, "quiet_start": "00:00", "quiet_end": "00:00",
     "brightness": 80, "dim_s": 300, "off_s": 1800, "ambient": false, "pickup_wake": true
@@ -121,6 +121,31 @@ the bridge uses the reported expiration and requires a fresh code after it expir
 
 `run --t3-url <url>` remains a one-environment override and uses the default read token path unless
 `PEBBLE_T3_TOKEN_FILE` is set.
+
+### Import linked T3 environments (experimental)
+
+On T3 Code v0.1.12, the bridge can reuse **existing full-access links** from its local T3 server
+to pair remote servers in one command. Both ends need **Settings → Labs → Linked environments**
+enabled. Create outgoing links from the bridge host in **Settings → Environments → Linked environments**.
+Each target needs an HTTPS address the bridge host can reach, such as Tailscale HTTPS.
+
+```sh
+bin/pebble config set adapters.t3Linked true
+bin/pebble env import-linked
+bin/pebble env list
+```
+
+The import uses a five-minute local T3 session with access-management permission. The daemon
+uses the resulting per-host read-only sessions through its regular WebSocket adapter. If you
+also want remote device responses, run `env import-linked --operate` and enable `respond.enabled`.
+The operate sessions have their own credentials. Use the usual `t3-login` for the local adapter.
+
+The command reports imported, skipped and failed counts. It skips lower-access or currently
+unreachable links and preserves manually configured entries for the same origin. It re-pairs
+previously imported entries when run again. Disabling the flag stops future imports. To remove an
+imported environment from the device, use `env remove` and revoke its AgentPebble sessions on the
+remote T3 server in **Sharing & access**. The client sessions have their own revocation lifecycle.
+See the [source review](../docs/research/t3-linked-environments.md).
 
 ## Standalone Claude Code and Codex CLI
 

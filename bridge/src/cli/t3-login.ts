@@ -41,26 +41,30 @@ function findT3(): Invocation {
   throw new CliError("T3 CLI was not found. Open T3 Code to install its CLI shim, or put t3 on PATH.");
 }
 
+export async function issueT3Session(scopes: readonly string[], label: string, ttl: string): Promise<string> {
+  const invocation = findT3();
+  const args = ["auth", "session", "issue", ...scopes.flatMap((scope) => ["--scope", scope]),
+    "--label", label, "--ttl", ttl, "--token-only"];
+  try {
+    const { stdout } = await promisify(execFile)(invocation.executable, [...invocation.args, ...args], {
+      env: invocation.env, timeout: 30_000, maxBuffer: 8192,
+    });
+    const token = stdout.trim();
+    if (!/^[A-Za-z0-9._~+/=-]+$/u.test(token)) throw new Error();
+    return token;
+  } catch {
+    throw new CliError("T3 did not issue the requested session. Check that the T3 CLI is installed and uses the expected profile.");
+  }
+}
+
 export async function t3Login(operate = false): Promise<void> {
   const operatePath = join(configDir(), "t3-operate-token");
   const output = operate ? operatePath : t3TokenPath();
   if (!operate && resolve(output) === resolve(operatePath)) {
     throw new CliError("The read-only session requires a separate file from t3-operate-token");
   }
-  const invocation = findT3();
   prepareConfig(configDir());
   const scope = operate ? "orchestration:operate" : "orchestration:read";
-  const args = ["auth", "session", "issue", "--scope", scope,
-    "--label", operate ? "agent-pebble-respond" : "agent-pebble-bridge", "--ttl", "30d", "--token-only"];
-  let token: string;
-  try {
-    const { stdout } = await promisify(execFile)(invocation.executable, [...invocation.args, ...args], {
-      env: invocation.env, timeout: 30_000, maxBuffer: 8192,
-    });
-    token = stdout.trim();
-    if (!/^[A-Za-z0-9._~+/=-]+$/u.test(token)) throw new Error();
-  } catch {
-    throw new CliError("T3 did not issue the requested session. Check that the T3 CLI is installed and uses the expected profile.");
-  }
+  const token = await issueT3Session([scope], operate ? "agent-pebble-respond" : "agent-pebble-bridge", "30d");
   writePrivateFile(output, token + "\n");
 }
