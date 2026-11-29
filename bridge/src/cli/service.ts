@@ -70,6 +70,21 @@ function invoke(executable: string, args: string[], output = false): void {
   }
 }
 
+// Prefer a stable PATH entry (e.g. /opt/homebrew/bin/node) that resolves to the running node, so the
+// service survives package-manager upgrades that replace versioned install directories.
+function stableNodePath(): string {
+  const real = realpathSync(process.execPath);
+  for (const directory of (process.env.PATH ?? "").split(":").filter(Boolean)) {
+    const candidate = join(directory, "node");
+    try {
+      if (!candidate.includes("/.") && realpathSync(candidate) === real) return candidate;
+    } catch {
+      // not present in this PATH entry
+    }
+  }
+  return real;
+}
+
 export function serviceCommand(dir: string, [command, ...args]: string[]): void {
   const { values } = parseArgs({ args, options: { "dry-run": { type: "boolean" } } });
   if (!command || !["install", "uninstall", "status", "logs"].includes(command)) {
@@ -84,7 +99,7 @@ export function serviceCommand(dir: string, [command, ...args]: string[]): void 
   const label = `${domain}/${LABEL}`;
 
   if (command === "install" || values["dry-run"]) {
-    const node = realpathSync(process.execPath);
+    const node = stableNodePath();
     const entrypoint = fileURLToPath(new URL("../../dist/cli/main.js", import.meta.url));
     const script = existsSync(entrypoint) ? realpathSync(entrypoint) : entrypoint;
     const environment: [string, string][] = Object.entries({
