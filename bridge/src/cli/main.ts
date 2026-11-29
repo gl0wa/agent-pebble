@@ -19,6 +19,7 @@ const usage = `Usage
   pebble t3-login [--operate]
   pebble config get [key] | set <key> <value> | path
   pebble env add <id> --url <url> [--token-file <path>] | remove <id> | list
+  pebble env pair <id> --url <url> [--scope read|operate] [--name <name>] [--code-file <path>]
   pebble service install|uninstall|status|logs [--dry-run]
   pebble adapters install|uninstall claude|codex [--dry-run]
   pebble hook claude|codex

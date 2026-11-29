@@ -48,7 +48,7 @@ export function writePrivateFile(path: string, contents: string, replace = true)
   }
 }
 
-export async function readT3Token(path = t3TokenPath()): Promise<string> {
+export async function readPrivateTokenFile(path: string): Promise<string> {
   try {
     const file = await open(path, "r");
     try {
@@ -56,9 +56,7 @@ export async function readT3Token(path = t3TokenPath()): Promise<string> {
       if (!stat.isFile() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0 || stat.size > 8192) {
         throw new Error();
       }
-      const token = (await file.readFile("utf8")).trim();
-      if (!/^[A-Za-z0-9._~+/=-]+$/u.test(token)) throw new Error();
-      return token;
+      return (await file.readFile("utf8")).trim();
     } finally {
       await file.close();
     }

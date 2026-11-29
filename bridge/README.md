@@ -20,7 +20,8 @@ t3 auth session issue --scope orchestration:read --label agent-pebble-bridge --t
 ```
 
 The default environment discovers the local host and port from `~/.t3/userdata/server-runtime.json`.
-The bridge checks for orchestration protocol 2 and reconnects with exponential backoff. Bridge files live
+The bridge checks for orchestration protocol 2 and reconnects with exponential backoff. It ignores
+unknown fields and warns without logging server content if the advertised protocol differs. Bridge files live
 under `~/.config/agentpebble`, or `$XDG_CONFIG_HOME/agentpebble`. The default read credential is
 `t3-token` there. `PEBBLE_T3_TOKEN_FILE` can override it for local subscriptions and regular
 `t3-login`. Credential files must be owned by the current user and have mode `0600`.
@@ -74,7 +75,8 @@ Configure up to eight environments across T3 and standalone sources. IDs must be
 or hyphens, and start with a letter or digit. Names use up to 32 UTF-8 bytes. At most one environment
 can omit `url` to use local runtime discovery. For an explicit URL, the credential defaults to
 `<configDir>/<id>-token`. An optional `tokenFile` in JSON must be an absolute path. Each environment
-connects independently, and `env list` reports its online status. `env remove` takes an environment
+connects independently and is marked offline on the device when it disconnects. `env list` reports
+the same status. HTTP requests and WebSocket handshakes have a five-second timeout. `env remove` takes an environment
 out of the running bridge while leaving its credential file available for separate revocation.
 
 ```sh
@@ -83,34 +85,39 @@ bin/pebble env list
 bin/pebble env remove devbox
 ```
 
-For a remote T3 server, such as a devbox on your tailnet, run its CLI over SSH and redirect the credential
-to a private local file. Run these commands from `bridge/`. Use the HTTPS or SSH-forwarded T3 URL
-that reaches the same server.
+### Pair a devbox over HTTPS
+
+Open **Settings → Sharing & access** on the devbox's T3 environment. Create a single-use pairing
+code with `orchestration:read` and choose **Copy code only**. On the bridge host, run the following
+from `bridge/`, substituting your devbox's tailnet URL. Paste the code at the hidden prompt.
 
 ```sh
-pebble_config=$(dirname "$(bin/pebble config path)")
-mkdir -p -m 700 "$pebble_config"
-pebble_token=$(mktemp "$pebble_config/.devbox-token.XXXXXX")
-if ssh devbox '~/.t3/bin/t3 auth session issue --scope orchestration:read --label agent-pebble-bridge --ttl 30d --token-only' > "$pebble_token"; then
-  chmod 600 "$pebble_token"
-  mv "$pebble_token" "$pebble_config/devbox-token"
-else
-  rm -f "$pebble_token"
-fi
-bin/pebble env add devbox --url https://devbox.example.test
+bin/pebble env pair devbox --url 'https://devbox.<tailnet>.ts.net'
+bin/pebble env list
 ```
 
-T3 v0.1.12 can also exchange a single-use pairing code for a bearer token. On the T3 host, create a
-code with `t3 auth pairing create --scope orchestration:read`, or use **Settings → Sharing & access**.
-Submit an HTTPS POST to `/oauth/token` with `application/x-www-form-urlencoded` fields
-`grant_type=urn:ietf:params:oauth:grant-type:token-exchange`, `subject_token=<pairing code>`,
-`subject_token_type=urn:t3:params:oauth:token-type:environment-bootstrap`,
-`requested_token_type=urn:ietf:params:oauth:token-type:access_token`, and `scope=orchestration:read`.
-Use a client that reads the code privately and keep the response out of terminal output. Store only
-the response's `access_token` in the local mode-`0600` file. The bridge accepts `token_type: Bearer`
-and uses the response's issued lifetime. T3 also supports DPoP-bound credentials and renewal.
-See [the token exchange handler](https://github.com/pingdotgg/t3code/blob/v0.1.12/apps/server/src/auth/http.ts#L380)
-and [T3 remote-access documentation](https://github.com/pingdotgg/t3code/blob/v0.1.12/docs/user/remote-access.md).
+To approve or answer from the Pebble, create a fresh code with `orchestration:operate` in the same
+T3 settings and run the following. Keep both credentials so the bridge can subscribe and respond
+separately.
+
+```sh
+bin/pebble env pair devbox --url 'https://devbox.<tailnet>.ts.net' --scope operate
+bin/pebble config set respond.enabled true
+```
+
+Pairing requires HTTPS, with HTTP permitted for loopback development. Use `--name 'Devbox'` to set
+the display name and `--code-file <path>` to read one code from a private file in noninteractive use.
+The bridge exchanges the code at `/oauth/token` and writes the credential to `devbox-token` or
+`devbox-operate-token` in the config directory with mode `0600`. Pair again with the same ID and URL
+to rotate either scope. Use a different ID when moving to a different origin.
+
+T3 v0.1.11 and v0.1.12 issue one-hour DPoP access tokens for direct pairing when the exchange
+includes a proof. Each credential file contains its private key and recorded expiration. The bridge
+renews against the same origin and with the same key when the access token has five minutes or
+less left. Successful renewal extends T3's 30-day renewal window. If the window closes, or the
+server revokes the session, use a fresh code and pair again. If a server returns a bearer token,
+the bridge uses the reported expiration and requires a fresh code after it expires.
+[T3 v0.1.11 token exchange](https://github.com/pingdotgg/t3code/blob/v0.1.11/apps/server/src/auth/http.ts)
 
 `run --t3-url <url>` remains a one-environment override and uses the default read token path unless
 `PEBBLE_T3_TOKEN_FILE` is set.
@@ -132,6 +139,7 @@ Run these commands from `bridge/`.
 | `bin/pebble run` | Start the daemon on port 8787 and advertise `_agentpebble._tcp` over mDNS. |
 | `bin/pebble run --listen 127.0.0.1 --port 8787 --no-mdns` | Bind the device interface to loopback for local testing. |
 | `bin/pebble run --mock test/fixtures/demo.jsonl --loop` | Replay a JSONL scenario and restart it when it ends. Without `--loop`, the daemon serves the last state after playback. |
+| `bin/pebble env pair <id> --url <url> [--scope read\|operate] [--name <name>] [--code-file <path>]` | Pair or renew the setup for one T3 environment and one scope. |
 | `bin/pebble adapters install\|uninstall claude\|codex [--dry-run]` | Add or remove AgentPebble's standalone CLI hooks. |
 | `bin/pebble devices` | List paired devices and show connection, focus and telemetry when available. |
 | `bin/pebble provision --port <tty> --ssid <ssid> --wifi-pass-file <path> --bridge auto` | Provision over USB and save the random per-device token in `devices.json`. |
@@ -227,12 +235,12 @@ bin/pebble t3-login --operate
 bin/pebble config set respond.enabled true
 ```
 
-The operate token lives in `t3-operate-token`. The bridge checks its scope against the local T3
-server. It uses a fresh ticket and a dedicated socket for each `orchestration.dispatchCommand`.
-The shell, config, and thread-detail subscriptions continue to use the read token. Explicit-URL
-environments, including remote environments, are read-only in this release. T3's operate scope
-also permits starting and stopping threads and sending messages. Protect and revoke the credential
-as you would a T3 login.
+The local operate token lives in `t3-operate-token`. Explicit-URL environments use their own
+credential from `env pair --scope operate`. The bridge verifies the operate scope against each
+environment and uses a fresh ticket and dedicated socket for every `orchestration.dispatchCommand`.
+The task ID selects the environment. The shell, config, and thread-detail subscriptions use the
+separate read credential. T3's operate scope also permits starting and stopping threads and
+sending messages. Protect and revoke the credential as you would a T3 login.
 
 The device requires a hold to confirm. The bridge re-authenticates the device against the registry
 and verifies the current pending request and option it sent to that connection before dispatching.
@@ -249,7 +257,7 @@ the server credential.
 
 ## Troubleshooting
 
-- **T3 offline.** Start T3 Code and check its URL. A 401 from the ticket endpoint usually calls for renewing the session with `bin/pebble t3-login`. Verify that `PEBBLE_T3_TOKEN_FILE` points to the intended profile.
+- **T3 offline.** Start T3 Code and check its URL. For a 401 or expired credential, run `bin/pebble t3-login` for local discovery or `bin/pebble env pair` with a fresh code for a paired environment. For a local read credential override, verify that `PEBBLE_T3_TOKEN_FILE` points to the intended profile.
 - **Device cannot find the bridge.** Check that multicast is available on the LAN and port 8787 is reachable. Provision a fixed address if mDNS is blocked.
 - **Device says re-pair.** Run USB or BLE provisioning again. If the token acknowledgement is lost, the bridge accepts the previous and pending tokens until the device confirms the new one.
 - **Provisioning lock after a crash.** If the PID in `provision.lock` is gone and no provision command is running, remove that lock file and retry.
