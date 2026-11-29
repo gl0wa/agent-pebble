@@ -1,4 +1,6 @@
 import { truncate } from "../core/limits.js";
+import { redact } from "../core/redact.js";
+import { Offers, OFFER_MS } from "../device/offers.js";
 import { nowSeconds, string, VOICE_INTENTS } from "../core/protocol.js";
 import type { Quota, Task, VoiceCapabilities, VoiceFrame, VoiceIntent, VoiceMode, VoiceProject } from "../core/protocol.js";
 import { AUDIO_FRAME_BYTES, RECORDING_BYTES, RECORDING_MS, streamSpeech } from "./audio.js";
@@ -7,7 +9,6 @@ import { resolveIntent, statusReply } from "./intent.js";
 
 const ID = /^[a-zA-Z0-9_-]{1,24}$/u;
 const IDLE_MS = 5000;
-const CONFIRM_MS = 60_000;
 const DEVICE_REPLY_MS = 14_000;
 const MAX_SESSION_IDS = 4096;
 const TEXT_BYTES = 280;
@@ -51,7 +52,14 @@ interface Session {
   bytes: number;
   idle?: NodeJS.Timeout;
   deadline?: NodeJS.Timeout;
-  offer?: { text: string; intent: Exclude<VoiceIntent, "status">; question?: string; projects?: VoiceProject[] };
+  offers: Offers<VoiceOffer>;
+}
+
+interface VoiceOffer {
+  text: string;
+  intent: Exclude<VoiceIntent, "status">;
+  question?: string;
+  projects?: VoiceProject[];
 }
 
 export class VoiceSessions {
@@ -64,6 +72,7 @@ export class VoiceSessions {
     private readonly backend: VoiceBackend,
     private readonly speech: TextToSpeech,
     private readonly audit: (message: string) => void,
+    private readonly notify: (message: string) => void = () => {},
   ) {}
 
   configure(engine?: SpeechToText): void {
@@ -110,7 +119,7 @@ export class VoiceSessions {
       }
       const session: Session = {
         id, peer, mode, task: task && { id: task.id, env: task.env, project: task.project, title: task.title },
-        phase: "recording", bytes: 0, controller: new AbortController(),
+        phase: "recording", bytes: 0, controller: new AbortController(), offers: new Offers(),
       };
       this.sessions.set(peer.device, session);
       this.resetIdle(session);
@@ -165,7 +174,7 @@ export class VoiceSessions {
     clearTimeout(session.deadline);
     clearTimeout(session.idle);
     session.pcm = undefined;
-    session.offer = undefined;
+    session.offers.clear();
     session.controller.abort();
   }
 
@@ -189,17 +198,18 @@ export class VoiceSessions {
     const pcm = session.pcm.subarray(0, session.bytes);
     session.pcm = undefined;
     const signal = session.controller.signal;
-    let text: string;
+    let transcript: string;
     this.transcribing = true;
     try {
-      text = truncate((await engine.transcribe(pcm, signal)).trim(), TEXT_BYTES).trim();
+      transcript = (await engine.transcribe(pcm, signal)).trim();
     } catch {
       return this.fail(session, "transcription failed");
     } finally {
       this.transcribing = false;
     }
     if (signal.aborted || !session.peer.authenticated()) return this.drop(session);
-    if (!text) return this.fail(session, "no speech recognized");
+    if (!transcript) return this.fail(session, "no speech recognized");
+    const text = truncate(transcript, TEXT_BYTES).trim();
 
     const task = session.task;
     const detailsReady = task && (session.mode === "auto" || session.mode === "answer") && this.backend.prepareTask
@@ -212,12 +222,16 @@ export class VoiceSessions {
     const canMutate = intent !== "status" && session.peer.canMutate();
     const projects = intent === "new" && canMutate
       ? this.backend.projects(liveTask?.id).slice(0, 6).map(({ id, name }) => ({ id, name })) : undefined;
-    const available = canMutate && (intent === "new" ? Boolean(projects?.length)
+    const truncated = Buffer.byteLength(transcript) > TEXT_BYTES;
+    const available = canMutate && !truncated && (intent === "new" ? Boolean(projects?.length)
       : Boolean(detailsReady && liveTask && this.backend.canAct(liveTask.id) && (intent !== "answer" || question)));
-    const actions = intent !== "status" && available ? [ACTIONS[intent]] : [];
+    const offer = intent !== "status" && available
+      ? session.offers.issue(session.id, { text, intent, question, projects }) : undefined;
+    const actions = offer ? [ACTIONS[offer.snapshot.intent]] : [];
     if (!session.peer.send({
-      t: "voice.transcript", id: session.id, text, intent, actions, projects,
-      target: task && { task: task.id, title: task.title },
+      t: "voice.transcript", id: session.id, text, intent, actions, offer: offer?.token,
+      projects: offer?.snapshot.projects?.map(({ id, name }) => ({ id, name: redact(name) })),
+      target: task && { task: task.id, title: redact(task.title) },
     })) return this.drop(session);
 
     if (intent === "status") {
@@ -234,14 +248,13 @@ export class VoiceSessions {
       } finally {
         this.drop(session);
       }
-    } else if (!available) {
-      this.fail(session, !canMutate ? "voice grant required" : !detailsReady ? "question details unavailable"
+    } else if (!offer) {
+      this.fail(session, !canMutate ? "voice grant required" : truncated ? "transcript too long" : !detailsReady ? "question details unavailable"
         : intent === "new" ? "no writable project available" : intent === "answer" && !question
         ? "no pending free-text question" : "task unavailable for voice actions");
     } else {
       session.phase = "confirming";
-      session.offer = { text, intent, question, projects };
-      session.deadline = setTimeout(() => this.fail(session, "confirmation expired"), CONFIRM_MS);
+      session.deadline = setTimeout(() => this.fail(session, "confirmation expired"), OFFER_MS);
     }
   }
 
@@ -251,44 +264,71 @@ export class VoiceSessions {
     if (current && current.env === task.env && current.project === task.project && current.title === task.title) return current;
   }
 
+  private invalidOffer(session: Session, offer: VoiceOffer): string | undefined {
+    if (!session.peer.canMutate()) return "voice grant required";
+    if (offer.intent === "new") {
+      const live = this.backend.projects(session.task?.id);
+      if (offer.projects?.some((project) => !live.some(({ id, name }) => project.id === id && project.name === name))) {
+        return "project expired";
+      }
+      if (session.task && !this.currentTarget(session)) return "task unavailable";
+    } else {
+      const task = this.currentTarget(session);
+      if (!task || !this.backend.canAct(task.id)) return "task unavailable";
+      if (offer.intent === "answer" && this.backend.question(task.id) !== offer.question) return "question expired";
+    }
+  }
+
+  refreshOffers(): void {
+    for (const session of this.sessions.values()) {
+      if (session.phase !== "confirming") continue;
+      if (!session.peer.authenticated()) {
+        this.drop(session);
+        continue;
+      }
+      const offer = session.offers.get(session.id);
+      const error = offer ? this.invalidOffer(session, offer.snapshot) : "confirmation expired";
+      if (error) this.fail(session, error);
+    }
+  }
+
   private async confirm(session: Session, frame: Record<string, unknown>): Promise<void> {
-    const offer = session.offer;
-    if (session.phase !== "confirming" || !offer || !session.peer.authenticated()) return;
-    if (!session.peer.canMutate()) return this.fail(session, "voice grant required");
-    if (frame.action !== ACTIONS[offer.intent].id) return this.fail(session, "invalid action");
+    if (session.phase !== "confirming" || !session.peer.authenticated()) return;
+    const offer = session.offers.get(session.id);
+    if (!offer || frame.offer !== offer.token) {
+      session.peer.send({ t: "voice.result", id: session.id, ok: false, error: "confirmation expired" });
+      return;
+    }
+    const snapshot = offer.snapshot;
+    const stale = this.invalidOffer(session, snapshot);
+    if (stale) return this.fail(session, stale);
+    if (frame.action !== ACTIONS[snapshot.intent].id) return this.fail(session, "invalid action");
     const task = session.task?.id;
     let action: VoiceAction;
-    if (offer.intent === "new") {
-      const project = offer.projects?.find(({ id }) => id === frame.project);
+    if (snapshot.intent === "new") {
+      const project = snapshot.projects?.find(({ id }) => id === frame.project);
       if (!project) return this.fail(session, "invalid project");
       action = { intent: "new", task, project: project.id };
     } else {
       if (!task) return this.fail(session, "task unavailable");
-      if (offer.intent === "answer") {
-        const question = offer.question;
-        if (!question) return this.fail(session, "question expired");
-        action = { intent: "answer", task, question };
+      if (snapshot.intent === "answer") {
+        if (!snapshot.question) return this.fail(session, "question expired");
+        action = { intent: "answer", task, question: snapshot.question };
       } else {
         action = { intent: "reply", task };
       }
     }
+    const consumed = session.offers.consume(session.id, frame.offer);
+    if (!consumed) return this.fail(session, "confirmation expired");
     session.phase = "dispatching";
-    session.offer = undefined;
     clearTimeout(session.deadline);
     session.deadline = setTimeout(() => this.fail(session, "dispatch timed out"), DEVICE_REPLY_MS);
     const signal = session.controller.signal;
-    const canSend = () => !signal.aborted && session.peer.authenticated() && session.peer.canMutate() &&
-      (action.intent === "new" || (Boolean(this.currentTarget(session)) && this.backend.canAct(action.task))) &&
-      (action.intent !== "answer" || this.backend.question(action.task) === action.question);
+    const canSend = () => !signal.aborted && performance.now() < consumed.expires &&
+      session.peer.authenticated() && !this.invalidOffer(session, snapshot);
     let result: { text: string } | { error: string };
     try {
-      if (action.intent !== "new" && (!this.currentTarget(session) || !this.backend.canAct(action.task))) {
-        result = { error: "task unavailable" };
-      } else if (action.intent === "answer" && this.backend.question(action.task) !== action.question) {
-        result = { error: "question expired" };
-      } else {
-        result = await this.backend.dispatch(action, offer.text, canSend, signal);
-      }
+      result = await this.backend.dispatch(action, snapshot.text, canSend, signal);
     } catch {
       result = { error: "dispatch failed" };
     }
@@ -296,6 +336,7 @@ export class VoiceSessions {
       t: "voice.audit", at: nowSeconds(), task: task ?? null, action: action.intent,
       outcome: "error" in result ? result.error : "ok",
     }));
+    this.notify(`Device voice ${action.intent}: ${"error" in result ? "failed" : "sent"}`);
     if ("error" in result) this.fail(session, result.error);
     else if (!signal.aborted) {
       session.peer.send({ t: "voice.result", id: session.id, ok: true, text: truncate(result.text, TEXT_BYTES) });

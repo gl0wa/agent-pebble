@@ -35,6 +35,7 @@ async function fixture(config: { enabled?: boolean; token?: string; reject?: boo
   const credentials: [string, string][] = [];
   const calls: { credential: string; tag: unknown; payload: unknown }[] = [];
   const audit: unknown[] = [];
+  const notices: string[] = [];
   const dir = await mkdtemp("/tmp/pebble-respond-");
   let pending: { id: string; kind: string } | null = approval;
   let sequence = 0;
@@ -117,12 +118,12 @@ async function fixture(config: { enabled?: boolean; token?: string; reject?: boo
     projects: (id) => adapter.voiceProjects(id),
     status: () => state.current,
     dispatch: (action, text, canSend, signal) => adapter.dispatchVoice(action, text, canSend, signal),
-  }, { available: () => false, synthesize: async () => Buffer.alloc(0) }, (line) => audit.push(JSON.parse(line)));
+  }, { available: () => false, synthesize: async () => Buffer.alloc(0) }, (line) => audit.push(JSON.parse(line)), (message) => notices.push(message));
   const transcribe = vi.fn().mockResolvedValue(config.voice);
   if (config.voice) voice.configure({ available: () => true, transcribe });
   const devices = new DeviceServer(registry, state, (line) => audit.push(JSON.parse(line)), {
     respond: (input, canSend) => options.enabled ? adapter.respond(input, canSend) : Promise.resolve("disabled"),
-    voice, notifyAction: () => {},
+    voice, notifyAction: (message) => notices.push(message),
   });
   const port = await devices.start({ host: "127.0.0.1", port: 0, advertise: false });
   const socket = deviceSocket(`wss://127.0.0.1:${port}/device`, pairing);
@@ -144,7 +145,7 @@ async function fixture(config: { enabled?: boolean; token?: string; reject?: boo
   const running = adapter.run((event) => devices.publish(state.apply(adapter.id, event)), control.signal);
 
   return {
-    calls, results, audit, credentials, state, t3, transcribe, voiceFrames,
+    calls, results, audit, notices, credentials, state, t3, transcribe, voiceFrames,
     hello: () => hello,
     canAct: () => current && adapter.canVoiceAct(current.id),
     question: () => current && adapter.voiceQuestion(current.id),
@@ -155,7 +156,9 @@ async function fixture(config: { enabled?: boolean; token?: string; reject?: boo
       socket.send(JSON.stringify({ t: "voice.end", id }));
     },
     voiceConfirm(id: string, action: string, project?: string) {
-      socket.send(JSON.stringify({ t: "voice.confirm", id, action, project }));
+      const transcript = voiceFrames.find((frame): frame is Extract<VoiceFrame, { t: "voice.transcript" }> =>
+        frame.t === "voice.transcript" && frame.id === id);
+      socket.send(JSON.stringify({ t: "voice.confirm", id, action, project, offer: transcript?.offer }));
     },
     removeProject(id: string) {
       shell?.({ kind: "project.removed", sequence: ++sequence, projectId: id });
@@ -171,6 +174,10 @@ async function fixture(config: { enabled?: boolean; token?: string; reject?: boo
     async revokeDevice() {
       registry.update(({ devices }) => devices.delete(DEVICE));
       return { closed: once(socket, "close") };
+    },
+    changeApproval(prompt?: string) {
+      if (!pending) throw new Error("No pending request");
+      detail?.({ kind: "event", event: { type: "turn-item.updated", payload: { ...turnItem(pending), prompt } } });
     },
     expire() {
       if (!pending) throw new Error("No pending request");
@@ -219,6 +226,7 @@ it("dispatches only offered choices via a separate operate connection and audits
     expect(demo.audit).toContainEqual({
       t: "respond.audit", at: expect.any(Number), device: DEVICE, task: task.id, option: "accept", outcome: "ok",
     });
+    expect(demo.notices).toEqual(["Device approval: sent"]);
     expect(JSON.stringify(demo.audit)).not.toMatch(/acceptAlways|Arrange the cones|request-approval|synthetic-operate/u);
     demo.replace(null);
     await vi.waitFor(() => expect(demo.current()?.request).toBeUndefined());
@@ -482,6 +490,55 @@ it("isolates an offline environment and namespaces ids even when two aliases rea
   } finally {
     controller.abort();
     await Promise.all(adapters);
+    await demo.close();
+  }
+});
+
+it("revokes an old offer when the same upstream request changes context", async () => {
+  const demo = await fixture();
+  try {
+    await vi.waitFor(() => expect(demo.current()?.request?.offer).toBeDefined());
+    const old = demo.current()!;
+    demo.changeApproval("npm run build");
+    await vi.waitFor(() => expect(demo.current()?.request).toMatchObject({
+      id: old.request?.id, summary: "Run: npm run build", detail: "npm run build",
+      offer: expect.stringMatching(/^[a-f0-9]{32}$/u),
+    }));
+    expect(demo.current()?.request?.offer).not.toBe(old.request?.offer);
+    demo.respond(old, "accept");
+    await vi.waitFor(() => expect(demo.results[0]).toMatchObject({ ok: false, error: "expired" }));
+    expect(demo.calls.filter(({ tag }) => tag === "orchestration.dispatchCommand")).toHaveLength(0);
+    demo.respond(demo.current()!, "decline");
+    await vi.waitFor(() => expect(demo.results[1]).toMatchObject({ ok: true }));
+  } finally {
+    await demo.close();
+  }
+});
+
+it("redacts sensitive scope before projection and leaves incomplete context read-only", async () => {
+  const demo = await fixture();
+  try {
+    await vi.waitFor(() => expect(demo.current()?.request?.offer).toBeDefined());
+    const old = demo.current()!;
+    const raw = 'check "/home/sample person/report" https://example:sample-secret@example.test/repo ' +
+      'someone@example.test TOKEN="example-value"';
+    demo.changeApproval(raw);
+    await vi.waitFor(() => expect(demo.current()?.request?.detail).toBe(
+      'check "[redacted-path]" [redacted-url] [redacted-email] TOKEN=[redacted]',
+    ));
+    const request = demo.current()?.request;
+    expect(JSON.stringify(request)).not.toMatch(/sample person|report|sample-secret|someone@example|example-value/u);
+    expect(request?.offer).toBeUndefined();
+    expect(request?.options).toBeUndefined();
+    demo.changeApproval(`inspect ${"catalogue/".repeat(40)}detail`);
+    await vi.waitFor(() => expect(demo.current()?.request?.detail?.endsWith("…")).toBe(true));
+    expect(demo.current()?.request?.offer).toBeUndefined();
+    demo.changeApproval();
+    await vi.waitFor(() => expect(demo.current()?.request?.detail).toBeUndefined());
+    demo.respond(old, "accept");
+    await vi.waitFor(() => expect(demo.results[0]).toMatchObject({ ok: false, error: "expired" }));
+    expect(demo.notices).toEqual([]);
+  } finally {
     await demo.close();
   }
 });

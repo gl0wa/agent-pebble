@@ -13,7 +13,7 @@ import { DeviceRegistry, type DeviceGrant, type Principal, type RegistryView, V2
 import { Offers } from "./offers.js";
 import { DeviceTransport } from "./transport.js";
 import { notifyDeviceAction } from "./action-notification.js";
-import { redact } from "../core/redact.js";
+import { redact, redactedSummary } from "../core/redact.js";
 
 interface DeviceSession {
   id: string;
@@ -92,7 +92,7 @@ function send(socket: WebSocket, frame: BridgeFrame | Buffer): boolean {
 export class DeviceServer {
   private readonly transport: DeviceTransport;
   private bridgeId = "";
-  private readonly claims = new Map<string, { task: string; request: string }>();
+  private readonly claims = new Map<string, { task: string; request: string; env: string }>();
   private readonly sessions = new Map<WebSocket, DeviceSession>();
   private readonly voicePeers = new Map<string, VoicePeer>();
   private readonly responseRates = new Map<string, { started: number; count: number }>();
@@ -144,15 +144,19 @@ export class DeviceServer {
   }
 
   publish(frames: BridgeFrame[]): void {
-    if (!frames.length) return;
+    this.options.voice?.refreshOffers();
     for (const [key, claim] of this.claims) {
-      if (this.state.task(claim.task)?.request?.id !== claim.request) this.claims.delete(key);
+      const task = this.state.task(claim.task);
+      if (task ? task.request?.id !== claim.request : this.state.current.envs.some(({ id, online }) => id === claim.env && online)) {
+        this.claims.delete(key);
+      }
     }
     const registry = this.registrySnapshot();
     for (const [socket, session] of this.sessions) {
       if (!this.authenticated(session, registry)) this.disconnect(socket, session);
       else session.offers.retain((id, offer) => this.matchesLive(id, offer));
     }
+    if (!frames.length) return;
     if (frames.some((frame) => frame.t === "state" || frame.t === "task.del")) {
       const visible = new Set(this.state.current.tasks.map((task) => task.id));
       for (const session of this.sessions.values()) {
@@ -246,14 +250,18 @@ export class DeviceServer {
     const project = (task: Task): Task => {
       if (!task.request) return task;
       const { context, options, offer: _offer, ...request } = task.request;
-      const usable = context && options?.length && session.grants.includes("respond") &&
+      const summary = redactedSummary(request.summary);
+      const detail = request.detail === undefined ? undefined : truncate(redact(request.detail), 280);
+      const presented = { ...request, summary, detail };
+      const usable = this.options.respond && context && detail && summary === request.summary &&
+        detail === request.detail && options?.length && session.grants.includes("respond") &&
         !this.claims.has(this.claimKey(task.env, request.id));
       if (!usable) {
         session.offers.delete(task.id);
-        return { ...task, request };
+        return { ...task, request: presented };
       }
       const offer = session.offers.issue(task.id, { env: task.env, request: task.request });
-      return { ...task, request: { ...request, options, offer: offer.token } };
+      return { ...task, request: { ...presented, options, offer: offer.token } };
     };
     if (frame.t === "state") frame = { ...frame, tasks: frame.tasks.map(project) };
     else if (frame.t === "task") frame = { ...frame, task: project(frame.task) };
@@ -387,7 +395,7 @@ export class DeviceServer {
           ({ request }) => request.options?.some(({ id }) => id === input.option) === true);
         if (!consumed) error = "invalid option";
         else {
-          this.claims.set(key, { task: input.task, request: input.request });
+          this.claims.set(key, { task: input.task, request: input.request, env: consumed.snapshot.env });
           for (const other of this.sessions.values()) {
             other.offers.retain((_task, { env, request }) => this.claimKey(env, request.id) !== key);
           }
@@ -401,7 +409,9 @@ export class DeviceServer {
           }
           // Keep ambiguous deliveries claimed until the upstream request settles.
           if (error && error !== "dispatch failed" && error !== "already answered") this.claims.delete(key);
-          (this.options.notifyAction ?? notifyDeviceAction)(`Approval ${input.option}: ${consumed.snapshot.request.summary}`);
+          const action = consumed.snapshot.request.kind === "question" ? "answer"
+            : input.option === "accept" ? "approval" : "denial";
+          (this.options.notifyAction ?? notifyDeviceAction)(`Device ${action}: ${error ? "failed" : "sent"}`);
         }
       }
     }

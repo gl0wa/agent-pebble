@@ -160,6 +160,7 @@ export class T3Adapter implements OrchestratorAdapter {
     if (lock && this.responding.has(lock)) return { error: "already answering" };
     if (lock) this.responding.add(lock);
     let resultText = "";
+    let answering = false;
     let unavailable: string | undefined;
     try {
       const error = await this.dispatchOperate(() => {
@@ -186,6 +187,7 @@ export class T3Adapter implements OrchestratorAdapter {
             unavailable = "question expired";
             return;
           }
+          answering = true;
           resultText = "Answer sent.";
           return { tag: "orchestration.dispatchCommand", payload: {
             type: "runtime-request.respond", commandId: randomUUID(), threadId: thread.id,
@@ -206,6 +208,11 @@ export class T3Adapter implements OrchestratorAdapter {
       }
       return { text: resultText };
     } catch {
+      // A lost upstream reply cannot tell us whether the answer was applied.
+      if (answering && lock && action.intent === "answer" && this.freeTextTarget(action.task)?.requestKey === lock) {
+        this.answered.add(lock);
+        this.refresh();
+      }
       if (!signal.aborted) this.refreshOperate();
       return { error: "dispatch failed" };
     } finally {

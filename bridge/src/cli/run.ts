@@ -12,6 +12,7 @@ import type { EnvironmentConfig } from "../core/config.js";
 import { truncate } from "../core/limits.js";
 import { DEVICE_PORT } from "../core/protocol.js";
 import { StateStore } from "../core/state.js";
+import { notifyDeviceAction } from "../device/action-notification.js";
 import { LocalControl } from "../device/control.js";
 import { storeCrash } from "../device/crashes.js";
 import { LEGACY_ID, type DeviceRegistry } from "../device/registry.js";
@@ -109,7 +110,7 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
       return allowed() ? target.adapter.dispatchVoice(action, text, allowed, signal)
         : Promise.resolve({ error: "disabled" });
     },
-  }, new LocalSpeech(), warn);
+  }, new LocalSpeech(), warn, notifyDeviceAction);
   let voiceKey: string | undefined;
   const configureVoice = () => {
     const key = enabled("voice") ? JSON.stringify(config.voice) : undefined;

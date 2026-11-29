@@ -26,9 +26,9 @@ export class Offers<T> {
     this.items.delete(key);
   }
 
-  consume(key: string, token: unknown, validate: (snapshot: T) => boolean): Offer<T> | undefined {
+  consume(key: string, token: unknown, validate?: (snapshot: T) => boolean): Offer<T> | undefined {
     const offer = this.get(key);
-    if (!offer || offer.token !== token || !validate(offer.snapshot)) return;
+    if (!offer || offer.token !== token || (validate && !validate(offer.snapshot))) return;
     this.items.delete(key);
     return offer;
   }

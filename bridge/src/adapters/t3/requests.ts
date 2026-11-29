@@ -17,11 +17,12 @@ interface RequestContext { summary: string; detail: string; context?: string }
 interface Pending {
   kind: string;
   capability: string;
+  kindInstance: string;
 }
 
 export class ThreadRequests {
   private readonly pending = new Map<string, Pending>();
-  private readonly items = new Map<string, { choices: Choice[]; presentation?: RequestContext; question?: { id: string; context: string } }>();
+  private readonly items = new Map<string, { kind: string; choices: Choice[]; presentation?: RequestContext; question?: { id: string; context: string } }>();
 
   update(values: unknown[]): void {
     for (const value of values) {
@@ -56,7 +57,11 @@ export class ThreadRequests {
   }
 
   presentation(id: string): RequestContext | undefined {
-    if (this.pending.has(id)) return this.items.get(id)?.presentation;
+    const pending = this.pending.get(id);
+    const item = this.items.get(id);
+    if (!pending || !item?.presentation || pending.kind !== item.kind) return;
+    const { context, ...fields } = item.presentation;
+    return { ...fields, context: context && opaqueId("c", pending.kindInstance, context) };
   }
 
   isPending(id: string): boolean { return this.pending.has(id); }
@@ -68,7 +73,8 @@ export class ThreadRequests {
   freeText(id: string): { id: string; context: string } | undefined {
     const request = this.pending.get(id);
     if (request?.kind === "user_input" && (request.capability === "live" || request.capability === "message")) {
-      return this.items.get(id)?.question;
+      const question = this.items.get(id)?.question;
+      if (question) return { ...question, context: opaqueId("q", request.kindInstance, question.context) };
     }
   }
 
@@ -76,7 +82,11 @@ export class ThreadRequests {
     const id = string(request.id);
     if (!id) return;
     if (request.status === "pending") {
-      this.pending.set(id, { kind: string(request.kind), capability: string(record(request.responseCapability).type) });
+      this.pending.set(id, {
+        kind: string(request.kind), capability: string(record(request.responseCapability).type),
+        kindInstance: opaqueId("r", JSON.stringify([request.id, request.kind, request.createdAt, request.nodeId,
+          request.providerTurnId, request.nativeRequestRef, request.responseCapability])),
+      });
     } else {
       this.pending.delete(id);
       this.items.delete(id);
@@ -89,13 +99,14 @@ export class ThreadRequests {
     if (item.type === "approval_request") {
       const options = Array.isArray(item.options) ? item.options : undefined;
       const choices = APPROVAL_CHOICES.filter(({ decision }) =>
-        !options || options.some((option) => record(option).decision === decision));
+        item.options === undefined || options?.some((option) => record(option).decision === decision));
       const kind = string(item.requestKind);
       const verb = kind === "command" ? "Run" : kind === "file-change" ? "Edit" : kind === "file-read" ? "Read" : "";
       const prompt = string(item.prompt).trim();
       const detail = [prompt, string(item.reason)].filter(Boolean).join(" — ");
-      const presentation = project(verb, detail, item, Boolean(prompt && verb && !item.fullAccessOverride));
-      this.items.set(id, { choices, presentation });
+      const presentation = project(verb, prompt, detail, item,
+        Boolean(prompt && verb && !item.fullAccessOverride && !item.deferredWork));
+      this.items.set(id, { kind, choices, presentation });
     } else if (item.type === "user_input_request") {
       const questions = array(item.questions);
       const question = record(questions[0]);
@@ -103,23 +114,32 @@ export class ThreadRequests {
       const prompt = string(question.question);
       const freeText = questions.length === 1 && Array.isArray(question.options) && !question.options.length &&
         question.multiSelect !== true && question.allowCustomAnswer !== false && questionId && prompt.trim();
-      this.items.set(id, {
-        choices: questionChoices(id, questions),
-        presentation: project("Question", prompt, question, questions.length === 1),
-        question: freeText ? { id: questionId, context: opaqueId("q", JSON.stringify(question)) } : undefined,
-      });
+      const detail = [string(question.header), prompt, ...array(question.options).map((value) => {
+        const option = record(value);
+        return [string(option.label), string(option.description), string(option.preview)].filter(Boolean).join(": ");
+      })].filter(Boolean).join(" · ");
+      const presentation = project("Question", prompt, detail, question, questions.length === 1 && !item.deferredWork);
+      if (questions.length !== 1) {
+        this.items.set(id, { kind: "user_input", choices: [] });
+      } else {
+        this.items.set(id, {
+          kind: "user_input", choices: questionChoices(id, questions), presentation,
+          question: freeText && presentation?.context ? { id: questionId, context: presentation.context } : undefined,
+        });
+      }
     }
     if (this.items.size > 4096) this.items.delete(this.items.keys().next().value!);
   }
 }
 
-function project(verb: string, raw: string, snapshot: unknown, complete: boolean): RequestContext | undefined {
-  if (!raw || !verb) return;
+function project(verb: string, target: string, raw: string, snapshot: unknown, complete: boolean): RequestContext | undefined {
+  if (!raw || !target || !verb) return;
   const detail = redact(raw);
-  return {
-    summary: redactedSummary(`${verb}: ${detail}`), detail: truncate(detail, 280),
-    context: complete && Buffer.byteLength(detail) <= 280 ? opaqueId("c", JSON.stringify(snapshot)) : undefined,
-  };
+  const visible = raw.replace(/[\x00-\x1f\x7f-\x9f]/gu, " ");
+  // Any redacted or truncated scope may change the decision. Keep its projection read-only.
+  const context = complete && detail === visible && Buffer.byteLength(detail) <= 280 &&
+    !/(?:\.\.\.|…|\[truncated\])/iu.test(detail) ? opaqueId("c", JSON.stringify(snapshot)) : undefined;
+  return { summary: redactedSummary(`${verb}: ${target}`), detail: truncate(detail, 280), context };
 }
 
 function questionChoices(request: string, input: unknown): Choice[] {
@@ -131,12 +151,11 @@ function questionChoices(request: string, input: unknown): Choice[] {
   if (questions.length !== 1 || !id || question.multiSelect === true || !options.length || options.length > 4) return [];
   const choices = options.map((option) => {
     const raw = record(option);
-    const label = truncate(string(raw.label), 16);
+    const label = string(raw.label);
     const value = string(raw.value, string(raw.label).trim());
     return { id: opaqueId("o", request, id, value, label), label, answers: { [id]: value } };
   });
-  // Truncation must not make two distinct answers look the same.
-  return choices.every(({ label, answers }) => label && answers[id]) &&
+  return choices.every(({ label, answers }) => label.trim() && truncate(label, 16) === label && answers[id]) &&
     new Set(choices.map(({ label }) => label)).size === choices.length &&
     new Set(choices.map(({ answers }) => answers[id])).size === choices.length ? choices : [];
 }

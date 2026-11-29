@@ -273,14 +273,16 @@ it("routes approvals and voice to each paired environment using only its operate
     };
     requestVoice("v_1", task.id);
     await vi.waitFor(() => expect(voice[0]).toMatchObject({ t: "voice.transcript", intent: "reply", actions: [{ id: "send" }] }));
-    device.send(JSON.stringify({ t: "voice.confirm", id: "v_1", action: "send" }));
+    const reply = voice[0];
+    device.send(JSON.stringify({ t: "voice.confirm", id: "v_1", action: "send",
+      offer: reply?.t === "voice.transcript" ? reply.offer : undefined }));
     await vi.waitFor(() => expect(voice[1]).toMatchObject({ t: "voice.result", ok: true }));
     requestVoice("v_2");
     await vi.waitFor(() => expect(voice[2]).toMatchObject({ t: "voice.transcript", intent: "new",
       projects: [{ name: "first: Workshop" }, { name: "devbox: Workshop" }] }));
     const offer = voice[2];
     const project = offer?.t === "voice.transcript" ? offer.projects?.[1]?.id : undefined;
-    device.send(JSON.stringify({ t: "voice.confirm", id: "v_2", action: "start", project }));
+    device.send(JSON.stringify({ t: "voice.confirm", id: "v_2", action: "start", project, offer: offer?.t === "voice.transcript" ? offer.offer : undefined }));
     await vi.waitFor(() => expect(voice[3]).toMatchObject({ t: "voice.result", ok: true }));
     expect(dispatches(0)).toEqual([]);
     expect(dispatches(1).slice(1)).toEqual([

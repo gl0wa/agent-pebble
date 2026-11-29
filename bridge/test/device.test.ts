@@ -254,3 +254,48 @@ it("requires an explicit legacy allowlist, while serving TLS on the same port", 
     await migration.close();
   }
 });
+
+it("binds approval tokens to their device sessions and claims a request across devices", async () => {
+  const other = { ...pairing, device_id: hex(16), k_link: hex(32), k_admin: hex(32), grants: ["display", "respond"] as const };
+  registry.setGrant(pairing.device_id, "respond", true);
+  registry.update(({ devices }) => devices.set(other.device_id, { ...other, grants: [...other.grants] }));
+  const dispatch = vi.fn(async () => undefined);
+  const bridge = new DeviceServer(registry, state, undefined, { respond: dispatch, notifyAction: () => {} });
+  const task = state.current.tasks[0]!;
+  state.apply("demo", { kind: "patch", tasks: [{ updated: 2, task: { ...task, request: {
+    id: "r_example", kind: "approval", summary: "Run: npm test", detail: "npm test", blocking: true,
+    context: "c_example", options: [{ id: "accept", label: "Approve" }],
+  } } }] });
+  try {
+    const port = await bridge.start({ host: "127.0.0.1", port: 0, advertise: false });
+    const address = `wss://127.0.0.1:${port}/device`;
+    const connect = async (device: EnrolledDevice) => {
+      const socket = deviceSocket(address, device);
+      const frames: Record<string, unknown>[] = [];
+      socket.on("message", (data) => frames.push(record(JSON.parse(data.toString()))));
+      await once(socket, "open");
+      socket.send(JSON.stringify(deviceHello(device)));
+      await vi.waitFor(() => expect(frames[1]?.t).toBe("state"));
+      const [visible] = frames[1]!.tasks as Array<{ request: { offer: string } }>;
+      const reply = (offer: string) => socket.send(JSON.stringify({
+        t: "respond", task: task.id, request: "r_example", option: "accept", offer,
+      }));
+      return { frames, reply, offer: visible!.request.offer };
+    };
+    const first = await connect(pairing);
+    const second = await connect({ ...other, grants: [...other.grants] });
+    expect(first.offer).not.toBe(second.offer);
+    second.reply(first.offer);
+    await vi.waitFor(() => expect(second.frames[2]).toMatchObject({ t: "respond.result", ok: false }));
+    first.reply(first.offer);
+    second.reply(second.offer);
+    await vi.waitFor(() => {
+      expect(first.frames.length).toBeGreaterThanOrEqual(3);
+      expect(second.frames.length).toBeGreaterThanOrEqual(4);
+    });
+    expect([first.frames[2], second.frames[3]].filter((frame) => frame?.ok === true)).toHaveLength(1);
+    expect(dispatch).toHaveBeenCalledOnce();
+  } finally {
+    await bridge.close();
+  }
+});

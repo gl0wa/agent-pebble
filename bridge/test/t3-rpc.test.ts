@@ -3,6 +3,8 @@ import { once } from "node:events";
 import { WebSocketServer } from "ws";
 import { expect, it, vi } from "vitest";
 import { T3Adapter } from "../src/adapters/t3/index.js";
+import { authHeaders, pairT3 } from "../src/adapters/t3/auth.js";
+import { parseT3Url } from "../src/adapters/t3/rpc.js";
 import { record } from "../src/core/protocol.js";
 import { StateStore } from "../src/core/state.js";
 
@@ -157,5 +159,23 @@ it("resumes the shell and follows subagent details only while their thread is ac
     await running;
     await new Promise<void>((resolve) => wss.close(() => resolve()));
     await new Promise<void>((resolve) => http.close(() => resolve()));
+  }
+});
+
+it("requires HTTPS for non-loopback T3 origins and before creating any credential header", async () => {
+  const fetch = vi.spyOn(globalThis, "fetch");
+  try {
+    for (const url of ["http://t3.example.test", "ws://192.0.2.4", "http://localhost.example.test"]) {
+      expect(() => parseT3Url(url)).toThrow("require HTTPS");
+    }
+    expect(() => authHeaders(new URL("http://192.0.2.4"), "POST", "sample-bearer")).toThrow("require HTTPS");
+    await expect(pairT3(new URL("http://192.0.2.4"), "orchestration:read", "sample-code")).rejects.toThrow("require HTTPS");
+    expect(fetch).not.toHaveBeenCalled();
+    expect(parseT3Url("wss://t3.example.test").protocol).toBe("https:");
+    for (const base of ["http://localhost", "http://127.1.2.3", "http://[::1]"]) {
+      expect(authHeaders(parseT3Url(base), "POST", "sample-bearer")).toEqual({ authorization: "Bearer sample-bearer" });
+    }
+  } finally {
+    fetch.mockRestore();
   }
 });
