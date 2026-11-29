@@ -111,12 +111,12 @@ async function followLogs(dir: string, registry: DeviceRegistry, res: ServerResp
   res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8" });
   res.write(": connected\n\n");
   const stop = new AbortController();
-  res.once("close", () => stop.abort());
   const heartbeat = setInterval(() => {
     if (res.writableLength > 1024 * 1024) stop.abort();
     else res.write(": keepalive\n\n");
   }, 15_000).unref();
-  const since = Math.max(0, Number(reqLastEvent(url)) || 0);
+  const timestamp = url.searchParams.get("since") ?? "";
+  const since = /^\d{1,12}$/u.test(timestamp) ? Number(timestamp) : 0;
   try {
     for await (const line of controlRequest(dir, { command: "logs", device, level, tag, since },
       AbortSignal.any([signal, stop.signal]))) {
@@ -129,11 +129,6 @@ async function followLogs(dir: string, registry: DeviceRegistry, res: ServerResp
     clearInterval(heartbeat);
     res.end();
   }
-}
-
-function reqLastEvent(url: URL): number {
-  const since = url.searchParams.get("since");
-  return since && /^\d{1,12}$/u.test(since) ? Number(since) : 0;
 }
 
 export function settingsAPI(dir: string, registry: DeviceRegistry) {

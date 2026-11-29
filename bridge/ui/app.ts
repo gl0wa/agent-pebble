@@ -52,6 +52,7 @@ const logOutput = byId("log-output");
 let snapshot: Overview;
 let settings: Settings;
 let poll: number | undefined;
+let noticeTimer: number | undefined;
 let events: EventSource | undefined;
 let deviceSignature = "";
 let environmentSignature = "";
@@ -70,6 +71,8 @@ function notice(text: string, error = false): void {
   node.textContent = text;
   node.classList.toggle("error", error);
   node.hidden = !text;
+  window.clearTimeout(noticeTimer);
+  if (text) noticeTimer = window.setTimeout(() => { node.hidden = true; }, error ? 12_000 : 7000);
 }
 
 function signOut(message: string): void {

@@ -109,7 +109,15 @@ export async function startUI(options: {
         return;
       }
       if (options.route) {
-        await options.route(req, res, url, AbortSignal.any([current.life.signal, stop.signal]));
+        const client = new AbortController();
+        const onClose = () => client.abort();
+        res.once("close", onClose);
+        if (res.destroyed) client.abort();
+        try {
+          await options.route(req, res, url, AbortSignal.any([current.life.signal, stop.signal, client.signal]));
+        } finally {
+          res.off("close", onClose);
+        }
         return;
       }
     } else if (!write) {
