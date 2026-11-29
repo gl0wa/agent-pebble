@@ -1,10 +1,11 @@
 import { watch } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { ReplayAdapter } from "../adapters/replay.js";
 import { StandaloneHooks } from "../adapters/standalone/index.js";
 import { T3Adapter } from "../adapters/t3/index.js";
-import { CliError, prepareConfig, readT3Token, t3TokenPath } from "../config.js";
+import { credentialReader } from "../adapters/t3/auth.js";
+import { CliError, prepareConfig, readPrivateTokenFile, t3TokenPath } from "../config.js";
 import { readConfig, settingsForDevice } from "../core/config.js";
 import type { EnvironmentConfig } from "../core/config.js";
 import { DEVICE_PORT } from "../core/protocol.js";
@@ -28,6 +29,7 @@ interface RunningEnvironment {
   config: EnvironmentConfig;
   adapter: T3Adapter;
   stop: AbortController;
+  operateFile?: string;
 }
 
 export async function run(dir: string, registry: DeviceRegistry, args: string[], warn: (message: string) => void): Promise<void> {
@@ -107,24 +109,35 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
       if (active.has(entry.id)) continue;
       const stop = new AbortController();
       const readPath = entry.tokenFile ?? (entry.url && !legacyUrl ? join(dir, `${entry.id}-token`) : t3TokenPath());
-      const readOperate = () => readT3Token(localOperatePath).catch(() => undefined);
+      const operateFile = legacyUrl ? undefined : `${entry.url ? entry.id : "t3"}-operate-token`;
+      const operatePath = operateFile && join(dir, operateFile);
+      const read = credentialReader(readPath, "orchestration:read");
+      const readOperate = operatePath ? credentialReader(operatePath, "orchestration:operate") : undefined;
       const adapter = new T3Adapter({
         ...entry, warn,
-        token: async () => {
-          const token = await readT3Token(readPath);
-          if (readPath === localOperatePath || token === await readOperate()) {
+        token: async (base, signal) => {
+          if ([localOperatePath, operatePath].some((path) => path && resolve(path) === resolve(readPath))) {
             throw new CliError("Subscriptions need a separate read-only T3 credential");
           }
-          return token;
+          const credential = await read(base, signal);
+          if (typeof credential === "string" && credential === await readPrivateTokenFile(localOperatePath).catch(() => undefined)) {
+            throw new CliError("Subscriptions need a separate read-only T3 credential");
+          }
+          return credential;
         },
-        operateToken: entry.url ? undefined : () => enabled() && stillEnabled(entry) ? readOperate() : Promise.resolve(undefined),
+        operateToken: readOperate && (async (base, signal) => {
+          if (!enabled() || !stillEnabled(entry)) return undefined;
+          const credential = await readOperate(base, signal).catch(() => undefined);
+          // Explicit URLs use credentials bound to their origin by env pair.
+          return entry.url && typeof credential === "string" ? undefined : credential;
+        }),
         delegatedNamespace: (identity) => {
           const matches = [...active.values()].filter(({ adapter }) => adapter.identity === identity);
           return matches.length === 1 ? matches[0]?.adapter.namespace : undefined;
         },
         onIdentity: refreshLineage,
       });
-      active.set(entry.id, { config: entry, adapter, stop });
+      active.set(entry.id, { config: entry, adapter, stop, operateFile });
       addJob(adapter.run((event) => {
         if (!stop.signal.aborted) publish(entry.id, event);
       }, stop.signal).catch(() => {
@@ -161,10 +174,12 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
     const stopped = controller.signal.aborted ? Promise.resolve() : new Promise<void>((resolve) =>
       controller.signal.addEventListener("abort", () => resolve(), { once: true }));
     watcher = watch(dir, (_event, name) => {
-      if (name === "t3-operate-token") {
-        active.forEach(({ adapter }) => adapter.invalidateOperate());
-        refreshCredentials();
-      }
+      active.forEach(({ adapter, operateFile }) => {
+        if (operateFile && name === operateFile) {
+          adapter.invalidateOperate();
+          adapter.refreshOperate();
+        }
+      });
       if (name !== null && name !== "config.json") return;
       clearTimeout(reloadTimer);
       reloadTimer = setTimeout(reload, 50);

@@ -1,10 +1,14 @@
-import { resolve } from "node:path";
+import { readFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { PROVIDERS, SOURCES } from "../adapters/standalone/events.js";
-import { CliError } from "../config.js";
-import { configPath, readConfig, saveConfig } from "../core/config.js";
+import { allowsCredentials, pairT3, saveCredential } from "../adapters/t3/auth.js";
+import { parseT3Url } from "../adapters/t3/rpc.js";
+import { CliError, prepareConfig, t3TokenPath } from "../config.js";
+import { configPath, readConfig, saveConfig, validateConfig } from "../core/config.js";
 import { record } from "../core/protocol.js";
 import { BridgeUnavailable, controlRequest } from "../device/control.js";
+import { readHiddenLine } from "./secret.js";
 
 export async function configCommand(dir: string, [command, ...args]: string[], print: (value: unknown) => void): Promise<void> {
   const [key, raw, ...extra] = parseArgs({ args, allowPositionals: true }).positionals;
@@ -39,6 +43,10 @@ export async function configCommand(dir: string, [command, ...args]: string[], p
 }
 
 export async function envCommand(dir: string, [command, ...args]: string[], print: (value: unknown) => void): Promise<void> {
+  if (command === "pair") {
+    await pairEnvironment(dir, args);
+    return;
+  }
   const { values, positionals: [id, ...extra] } = parseArgs({
     args, allowPositionals: true, options: { url: { type: "string" }, "token-file": { type: "string" } },
   });
@@ -72,4 +80,53 @@ export async function envCommand(dir: string, [command, ...args]: string[], prin
     config.environments = config.environments.filter((env) => env.id !== id);
     saveConfig(dir, config);
   } else throw new CliError("Use pebble env add <id> --url <url> [--token-file <path>], env remove <id>, or env list");
+}
+
+async function pairEnvironment(dir: string, args: string[]): Promise<void> {
+  const { values, positionals: [id, ...extra] } = parseArgs({ args, allowPositionals: true, options: {
+    url: { type: "string" }, scope: { type: "string" }, name: { type: "string" }, "code-file": { type: "string" },
+  } });
+  const scope = values.scope ?? "read";
+  if (!id || extra.length || !values.url || (scope !== "read" && scope !== "operate")) {
+    throw new CliError("Use pebble env pair <id> --url <url> [--scope read|operate] [--name <name>] [--code-file <path>]");
+  }
+  const base = URL.parse(values.url);
+  if (!base || !allowsCredentials(base) || base.username || base.password || base.pathname !== "/" ||
+      /[\s?#]/u.test(values.url)) {
+    throw new CliError("Use a T3 HTTPS origin or a loopback HTTP origin");
+  }
+  const path = resolve(dir, `${id}${scope === "operate" ? "-operate" : ""}-token`);
+  const updatedConfig = () => {
+    const config = readConfig(dir);
+    const existing = config.environments.find((env) => env.id === id);
+    if (existing && (!existing.url || parseT3Url(existing.url).origin !== base.origin)) {
+      throw new CliError("Environment ID is already configured for a different T3 origin. Use a different ID.");
+    }
+    for (const other of config.environments) {
+      if (other === existing) continue;
+      const read = other.tokenFile ?? (other.url ? join(dir, `${other.id}-token`) : t3TokenPath());
+      const operate = join(dir, `${other.url ? other.id : "t3"}-operate-token`);
+      if (resolve(read) === path || resolve(operate) === path) {
+        throw new CliError("The pairing credential path is already used by another environment. Use a different ID.");
+      }
+    }
+    const entry = { id, name: values.name ?? existing?.name ?? id, kind: "t3" as const, url: base.origin,
+      tokenFile: scope === "operate" ? existing?.tokenFile : undefined };
+    config.environments = existing ? config.environments.map((env) => env.id === id ? entry : env)
+      : [...config.environments, entry];
+    return validateConfig(config);
+  };
+  updatedConfig();
+  const filename = values["code-file"];
+  const input = filename === undefined
+    ? await readHiddenLine("Enter the single-use T3 pairing code:", "Use a terminal or provide --code-file <path>")
+    : await readFile(filename, "utf8").catch(() => { throw new CliError("Could not read the T3 pairing code file"); });
+  const code = input.trim();
+  if (!code || code.length > 4096 || /[\s\p{Cc}]/u.test(code)) throw new CliError("Expected one T3 pairing code");
+  prepareConfig(dir);
+  const credential = await pairT3(base, `orchestration:${scope}`, code);
+  const config = updatedConfig();
+  saveCredential(path, credential);
+  saveConfig(dir, config);
+  process.stdout.write(`Paired ${id} with ${scope} scope.\n`);
 }

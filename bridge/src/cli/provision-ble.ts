@@ -1,5 +1,4 @@
 import { readFile } from "node:fs/promises";
-import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { CliError } from "../config.js";
 import { array, record } from "../core/protocol.js";
@@ -7,24 +6,11 @@ import { DEVICE_ID, type DeviceRegistry } from "../device/registry.js";
 import { establishSecurity1, wifiCommand, wifiResponse } from "./protocomm.js";
 import { connectProvisioningGatt } from "./provision-gatt.js";
 import { checkBridgeAddress, readWifiPassword } from "./provision.js";
-
-function readTerminalPin(): Promise<string> {
-  if (!process.stdin.isTTY) throw new CliError("Use a terminal or provide --pin-file <path> for the device PIN");
-  process.stderr.write("Enter the six-digit PIN shown on the Pebble: ");
-  // Terminal input enables editing and disables echo even with no output stream.
-  const input = createInterface({ input: process.stdin, terminal: true });
-  return new Promise<string>((resolve, reject) => {
-    input.once("line", resolve);
-    input.once("close", () => reject(new CliError("No device PIN entered")));
-    input.once("SIGINT", () => reject(new CliError("BLE provisioning cancelled")));
-  }).finally(() => {
-    input.close();
-    process.stderr.write("\n");
-  });
-}
+import { readHiddenLine } from "./secret.js";
 
 async function readPin(path?: string): Promise<string> {
-  const pin = path === undefined ? await readTerminalPin() : await readFile(path, "utf8")
+  const pin = path === undefined ? await readHiddenLine("Enter the six-digit PIN shown on the Pebble:",
+    "Use a terminal or provide --pin-file <path> for the device PIN") : await readFile(path, "utf8")
     .then((value) => value.replace(/\r?\n$/u, ""))
     .catch(() => { throw new CliError("Could not read the device PIN file"); });
   if (!/^[0-9]{6}$/u.test(pin)) throw new CliError("The device PIN must be six digits");

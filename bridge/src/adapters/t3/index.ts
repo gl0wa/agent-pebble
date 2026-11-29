@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import type { AdapterEvent, OrchestratorAdapter } from "../adapter.js";
 import { opaqueId } from "../../core/notifications.js";
 import { array, integer, nowSeconds, record, string } from "../../core/protocol.js";
@@ -7,15 +8,17 @@ import { CliError } from "../../config.js";
 import type { DeviceResponse, Quota, RespondError } from "../../core/protocol.js";
 import { activeThreadIds, normaliseThreads, readProvider, readSubagent, readThread } from "./normalise.js";
 import type { ProviderUsage, Subagent, ThreadShell } from "./normalise.js";
-import { describeT3, dispatchResponse, resolveT3Url, sessionScopes, subscribeT3, T3ConnectionError, ticketUrl } from "./rpc.js";
+import { allowsCredentials, type T3Credential } from "./auth.js";
+import { describeT3, operateRpc, resolveT3Url, sessionScopes, subscribeT3, T3ConnectionError, ticketUrl } from "./rpc.js";
+import type { OperateRequest, RespondCommand } from "./rpc.js";
 import { ThreadRequests } from "./requests.js";
 
 export interface T3Options {
   id: string;
   name: string;
   url?: string;
-  token: () => Promise<string>;
-  operateToken?: () => Promise<string | undefined>;
+  token: (base: URL, signal: AbortSignal) => Promise<T3Credential>;
+  operateToken?: (base: URL, signal: AbortSignal) => Promise<T3Credential | undefined>;
   delegatedNamespace?: (environmentId: string) => string | undefined;
   onIdentity?: () => void;
   warn?: (message: string) => void;
@@ -24,7 +27,7 @@ export interface T3Options {
 interface OperateSession {
   base: URL;
   signal: AbortSignal;
-  credential?: { token: string };
+  credential?: T3Credential;
   probe?: Promise<void>;
 }
 
@@ -68,12 +71,27 @@ export class T3Adapter implements OrchestratorAdapter {
     this.refresh();
   }
 
-  async respond(input: DeviceResponse, canSend: () => boolean): Promise<RespondError | undefined> {
+  async dispatchOperate(
+    prepare: () => OperateRequest | undefined, cancellation?: AbortSignal, timeout?: number,
+  ): Promise<"disabled" | "expired" | undefined> {
     const operate = this.operate;
     const credential = operate?.credential;
     if (!operate || !credential) return "disabled";
-    const { token } = credential;
-    const authorized = () => this.operate === operate && operate.credential === credential;
+    const { base } = operate;
+    const signal = cancellation ? AbortSignal.any([operate.signal, cancellation]) : operate.signal;
+    const authorized = async () => {
+      const latest = await this.options.operateToken?.(base, signal);
+      return this.operate === operate && operate.credential === credential && latest !== undefined &&
+        isDeepStrictEqual(latest, credential);
+    };
+    if (!await authorized()) return "disabled";
+    const url = await ticketUrl(base, credential, signal);
+    const sent = await operateRpc(url, signal, async () => await authorized() ? prepare() : undefined, timeout);
+    return sent ? undefined : "expired";
+  }
+
+  async respond(input: DeviceResponse, canSend: () => boolean): Promise<RespondError | undefined> {
+    if (!this.operate?.credential) return "disabled";
     const target = this.targets.get(input.task);
     const pending = target?.request;
     if (!target || !pending || opaqueId("r", this.namespace, pending.id) !== input.request) return "expired";
@@ -87,16 +105,14 @@ export class T3Adapter implements OrchestratorAdapter {
     if (!choice) return "invalid option";
     this.responding.add(key);
     try {
-      if (await this.options.operateToken?.() !== token || !authorized()) {
-        return "disabled";
-      }
-      const url = await ticketUrl(operate.base, token, operate.signal);
       const { decision, answers } = choice;
-      const sent = await dispatchResponse(url, {
+      const command: RespondCommand = {
         type: "runtime-request.respond", commandId: randomUUID(), threadId, requestId, decision, answers,
-      }, operate.signal, async () => await this.options.operateToken?.() === token && authorized() && canSend() &&
-        this.targets.get(input.task)?.request?.id === requestId && choices().includes(choice));
-      if (!sent) return "expired";
+      };
+      const error = await this.dispatchOperate(() => canSend() &&
+        this.targets.get(input.task)?.request?.id === requestId && choices().includes(choice)
+        ? { tag: "orchestration.dispatchCommand", payload: command } : undefined);
+      if (error) return error;
       if (this.targets.get(input.task)?.request?.id === requestId) this.answered.add(key);
       this.refresh();
     } catch {
@@ -109,16 +125,20 @@ export class T3Adapter implements OrchestratorAdapter {
   }
 
   private async probeOperate(operate: OperateSession): Promise<void> {
-    let authorized: string | undefined;
+    let authorized: T3Credential | undefined;
     try {
-      const token = await this.options.operateToken?.();
-      if (token && (await sessionScopes(operate.base, token, operate.signal)).includes("orchestration:operate") &&
-        token === await this.options.operateToken?.()) authorized = token;
+      const { base, signal } = operate;
+      const credential = await this.options.operateToken?.(base, signal);
+      if (credential && (await sessionScopes(base, credential, signal)).includes("orchestration:operate")) {
+        const latest = await this.options.operateToken?.(base, signal);
+        if (isDeepStrictEqual(credential, latest)) authorized = latest;
+      }
     } catch {
       // Scope validation fails closed. Read-only activity remains available.
     }
-    if (this.operate !== operate || operate.signal.aborted || operate.credential?.token === authorized) return;
-    operate.credential = authorized ? { token: authorized } : undefined;
+    if (this.operate !== operate || operate.signal.aborted) return;
+    if (isDeepStrictEqual(operate.credential, authorized)) return;
+    operate.credential = authorized;
     this.refresh();
   }
 
@@ -134,6 +154,7 @@ export class T3Adapter implements OrchestratorAdapter {
     while (!signal.aborted) {
       const connection = new AbortController();
       const connectionSignal = AbortSignal.any([signal, connection.signal]);
+      let renewal: NodeJS.Timeout | undefined;
       try {
         const base = await resolveT3Url(this.options.url);
         const identity = await describeT3(base, signal);
@@ -151,12 +172,16 @@ export class T3Adapter implements OrchestratorAdapter {
           this.options.onIdentity?.();
         }
 
-        const readToken = await this.options.token();
+        const readToken = await this.options.token(base, connectionSignal);
         const scopes = await sessionScopes(base, readToken, signal);
         if (scopes.length !== 1 || scopes[0] !== "orchestration:read") {
           throw new T3ConnectionError("Subscriptions require an orchestration:read-only T3 session");
         }
         const url = await ticketUrl(base, readToken, signal);
+        if (typeof readToken !== "string" && readToken.privateKey) {
+          // Renew even while the ticketed WebSocket is healthy so it can outlive the access token.
+          renewal = setInterval(() => { void this.options.token(base, connectionSignal).catch(() => {}); }, 15_000);
+        }
         await subscribeT3({
           url, signal, cursor: this.cursor,
           threadIds: () => this.watched,
@@ -215,8 +240,7 @@ export class T3Adapter implements OrchestratorAdapter {
               if (changed || pruned) this.publish(emit, identity, false, baseline);
             }
             if (synchronized) {
-              if (this.options.operateToken && !this.operate &&
-                  ["127.0.0.1", "[::1]", "localhost"].includes(base.hostname)) {
+              if (this.options.operateToken && !this.operate && allowsCredentials(base)) {
                 this.operate = { base, signal: connectionSignal };
                 this.refreshOperate();
               }
@@ -243,6 +267,7 @@ export class T3Adapter implements OrchestratorAdapter {
         await delay(backoff + Math.floor(Math.random() * 250), undefined, { signal }).catch(() => {});
         backoff = Math.min(backoff * 2, 30_000);
       } finally {
+        clearInterval(renewal);
         connection.abort();
         this.operate = undefined;
         this.requests.clear();
