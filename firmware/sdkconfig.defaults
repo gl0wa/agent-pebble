@@ -20,8 +20,9 @@ CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 # flash encryption here: they burn eFuses.
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
-CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
-CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
+# Crash reports come from an RTC-memory record written by a panic-handler wrapper (main/pebble_crash.c).
+# The ELF core dump to flash is off: it faulted on interrupt-watchdog panics ("Re-entered core dump").
+CONFIG_ESP_COREDUMP_ENABLE_TO_NONE=y
 
 # Tasks / servers
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144

@@ -47,6 +47,7 @@ typedef enum {
     PEBBLE_SOUND_DONE,      /* task completed */
     PEBBLE_SOUND_ATTENTION, /* approval / input needed */
     PEBBLE_SOUND_ERROR,     /* task failed */
+    PEBBLE_SOUND_TICK,      /* v1.1: very short click (hold-to-confirm feedback); may be ignored */
 } pebble_sound_t;
 
 typedef struct pebble_hal {
@@ -77,6 +78,8 @@ typedef struct pebble_hal {
     /* v1.1: if the previous boot ended abnormally, return a complete `crash` frame (JSON,
      * docs/protocol.md) once; the app sends it right after `hello`. Return NULL otherwise. */
     const char *(*crash_report)(void);
+    /* v1.1: speaker volume 0..100 from the bridge `settings` (also persisted as kv "volume"). */
+    void (*set_volume)(uint8_t percent);
 } pebble_hal_t;
 
 #ifdef __cplusplus

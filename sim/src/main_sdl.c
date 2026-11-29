@@ -94,7 +94,66 @@ static void help(void)
     printf("keys: 1 completed  2 approval  3 failed  4 question  5 info toast\n"
            "      a add running task  c complete one  f fail one  p approval on one  r reply (resume)\n"
            "      w no Wi-Fi  s searching  x auth failed  k connected  u OTA update\n"
-           "      b button  left/right page  enter dismiss  h help  q quit\n");
+           "      b button  left/right page  enter dismiss  h help  q quit\n"
+           "      o approval with options (hold a button 1.2 s)  y / n answer it ok / with an error\n"
+           "      m pick-up wake  e ambient on (dim after 5 s)  z quiet hours now  0 settings reset\n");
+}
+
+static void inject_options(void)
+{
+    char b[768];
+    snprintf(b, sizeof(b),
+             "{\"t\":\"task\",\"seq\":%u,\"task\":{\"id\":\"t_opt\",\"env\":\"mac\",\"project\":\"demo-app\","
+             "\"title\":\"Deploy preview build\",\"phase\":\"waiting_approval\",\"provider\":\"claude\","
+             "\"model\":\"Model X\",\"started\":%lld,\"request\":{\"id\":\"r_opt%u\",\"kind\":\"approval\","
+             "\"summary\":\"Run command: make deploy-preview\",\"blocking\":true,\"options\":["
+             "{\"id\":\"accept\",\"label\":\"Approve\"},{\"id\":\"acceptForSession\",\"label\":\"Always\"},"
+             "{\"id\":\"decline\",\"label\":\"Deny\"}]}}}",
+             s_seq++, (long long)sim_now() - 40, s_nid);
+    send_frame(b);
+    snprintf(b, sizeof(b),
+             "{\"t\":\"notify\",\"id\":\"n_sim%u\",\"task\":\"t_opt\",\"level\":\"attention\","
+             "\"kind\":\"needs_approval\",\"title\":\"demo-app\",\"text\":\"Run command: make deploy-preview\"}",
+             s_nid);
+    s_nid++;
+    send_frame(b);
+}
+
+static void answer(bool ok)
+{
+    char b[256];
+    const pa_task_t *t = NULL;
+    const pa_model_t *m = pebble_app_debug_model();
+    for (int i = 0; i < m->n_tasks; i++) {
+        if (strcmp(m->tasks[i].id, "t_opt") == 0) {
+            t = &m->tasks[i];
+        }
+    }
+    if (!t || !t->req_id[0]) {
+        printf("[sim] no pending t_opt request (press o)\n");
+        return;
+    }
+    if (ok) {
+        snprintf(b, sizeof(b), "{\"t\":\"respond.result\",\"request\":\"%s\",\"ok\":true}", t->req_id);
+        send_frame(b);
+        transition_first(0, "running");
+    } else {
+        snprintf(b, sizeof(b), "{\"t\":\"respond.result\",\"request\":\"%s\",\"ok\":false,\"error\":\"Request expired\"}",
+                 t->req_id);
+        send_frame(b);
+    }
+}
+
+static void quiet_now(void)
+{
+    const pa_model_t *m = pebble_app_debug_model();
+    int64_t now = m->synced ? sim_now() : (int64_t)time(NULL);
+    int off = m->have_offset ? m->utc_offset_min : 0;
+    int mnt = (int)((((now + off * 60) % 86400) + 86400) % 86400 / 60);
+    char b[160];
+    snprintf(b, sizeof(b), "{\"t\":\"settings\",\"values\":{\"quiet_start\":%d,\"quiet_end\":%d}}", mnt,
+             (mnt + 60) % 1440);
+    send_frame(b);
 }
 
 static int s_ota = -1;
@@ -125,6 +184,16 @@ static void handle_key(SDL_Keycode k)
     case SDLK_RIGHT: pebble_app_debug_show_page(1); break;
     case SDLK_RETURN: pebble_app_debug_dismiss(); break;
     case SDLK_h: help(); break;
+    case SDLK_o: inject_options(); break;
+    case SDLK_y: answer(true); break;
+    case SDLK_n: answer(false); break;
+    case SDLK_m: pebble_app_on_wake(PEBBLE_WAKE_PICKUP); break;
+    case SDLK_e: send_frame("{\"t\":\"settings\",\"values\":{\"ambient\":true,\"dim_s\":5,\"off_s\":120}}"); break;
+    case SDLK_z: quiet_now(); break;
+    case SDLK_0:
+        send_frame("{\"t\":\"settings\",\"values\":{\"ambient\":false,\"dim_s\":300,\"off_s\":1800,"
+                   "\"quiet_start\":0,\"quiet_end\":0}}");
+        break;
     case SDLK_q: exit(0);
     default: break;
     }

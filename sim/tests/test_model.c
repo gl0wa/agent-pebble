@@ -270,6 +270,137 @@ static void test_encoders(void)
     cJSON_Delete(j);
 }
 
+/* ---- v1.1 -------------------------------------------------------------------------------- */
+
+static void test_v11_clock(void)
+{
+    pa_model_init(&M);
+    CHECK(!M.have_offset);
+    CHECK(rx("{\"t\":\"hello\",\"v\":1,\"now\":1764400000,\"utc_offset\":60}") == PA_RX_OK);
+    CHECK(M.have_offset && M.utc_offset_min == 60);
+    CHECK(rx("{\"t\":\"ping\",\"now\":1764400015,\"utc_offset\":-330}") == PA_RX_OK);
+    CHECK(M.utc_offset_min == -330);
+    CHECK(rx("{\"t\":\"ping\",\"now\":1764400030,\"utc_offset\":5000}") == PA_RX_OK); /* out of range */
+    CHECK(M.utc_offset_min == -330);
+    CHECK(rx("{\"t\":\"ping\",\"now\":1764400045,\"utc_offset\":\"60\"}") == PA_RX_OK); /* wrong type */
+    CHECK(M.utc_offset_min == -330);
+    CHECK(rx("{\"t\":\"ping\",\"now\":1764400060}") == PA_RX_OK); /* v1 ping keeps the offset */
+    CHECK(M.utc_offset_min == -330);
+
+    /* 1764400000 = 2025-11-29 07:06:40 UTC */
+    CHECK(pa_local_minute(1764400000, 0) == 7 * 60 + 6);
+    CHECK(pa_local_minute(1764400000, 60) == 8 * 60 + 6);
+    CHECK(pa_local_minute(1764400000, -480) == 23 * 60 + 6); /* previous local day */
+    CHECK(pa_local_minute(1764400000, 840) == 21 * 60 + 6);
+    CHECK(pa_local_minute(0, 60) == -1);
+
+    CHECK(!pa_quiet_contains(600, 600, 600));     /* equal = none */
+    CHECK(pa_quiet_contains(1320, 420, 1320));    /* wraps: start inclusive */
+    CHECK(pa_quiet_contains(1320, 420, 0));
+    CHECK(pa_quiet_contains(1320, 420, 419));
+    CHECK(!pa_quiet_contains(1320, 420, 420));    /* end exclusive */
+    CHECK(!pa_quiet_contains(1320, 420, 720));
+    CHECK(pa_quiet_contains(60, 300, 120));       /* same-day window */
+    CHECK(!pa_quiet_contains(60, 300, 30));
+    CHECK(!pa_quiet_contains(1320, 420, -1));     /* unknown time */
+}
+
+static void test_v11_settings(void)
+{
+    pa_model_init(&M);
+    pa_settings_t d;
+    pa_settings_defaults(&d);
+    CHECK(M.settings.sound && M.settings.brightness == d.brightness && !M.settings.ambient);
+    CHECK(rx("{\"t\":\"settings\",\"values\":{\"sound\":false,\"volume\":60,\"quiet_start\":1320,"
+             "\"quiet_end\":480,\"brightness\":80,\"dim_s\":300,\"off_s\":1800,\"ambient\":true,"
+             "\"pickup_wake\":true,\"future\":1}}") == PA_RX_OK);
+    CHECK(!M.settings.sound && M.settings.volume == 60 && M.settings.quiet_start == 1320 &&
+          M.settings.quiet_end == 480 && M.settings.ambient && M.settings.pickup_wake);
+    CHECK(M.settings_dirty == (1u << PA_SET_COUNT) - 1);
+    CHECK(pa_model_take_changes(&M, NULL) & PA_CH_SETTINGS);
+    M.settings_dirty = 0;
+    /* Partial update; clamping; wrong types ignored. */
+    CHECK(rx("{\"t\":\"settings\",\"values\":{\"volume\":250,\"brightness\":0,\"dim_s\":-5,"
+             "\"ambient\":\"yes\",\"quiet_end\":99999}}") == PA_RX_OK);
+    CHECK(M.settings.volume == 100 && M.settings.brightness == 1 && M.settings.dim_s == 0);
+    CHECK(M.settings.ambient && !M.settings.sound && M.settings.quiet_end == 1439);
+    CHECK(M.settings_dirty == (PA_SET_VOLUME | PA_SET_BRIGHTNESS | PA_SET_DIM_S | PA_SET_QUIET_END));
+    CHECK(rx("{\"t\":\"settings\",\"values\":{\"sound\":1}}") == PA_RX_OK); /* numbers as bools */
+    CHECK(M.settings.sound);
+    CHECK(rx("{\"t\":\"settings\"}") == PA_RX_OK);
+    CHECK(rx("{\"t\":\"settings\",\"values\":[1,2]}") == PA_RX_OK);
+
+    /* kv round trip */
+    char v[16];
+    for (int b = 0; b < PA_SET_COUNT; b++) {
+        pa_settings_t a = M.settings, c;
+        pa_settings_defaults(&c);
+        pa_settings_get_str(&a, b, v, sizeof(v));
+        CHECK(pa_settings_set_str(&c, b, v));
+        char w[16];
+        pa_settings_get_str(&c, b, w, sizeof(w));
+        CHECK_STR(v, w);
+        CHECK(pa_settings_key(b) != NULL);
+    }
+    CHECK(pa_settings_key(PA_SET_COUNT) == NULL);
+    CHECK(!pa_settings_set_str(&d, 1, "abc"));
+    CHECK(!pa_settings_set_str(&d, 1, "101"));
+    CHECK(!pa_settings_set_str(&d, 1, "5x"));
+    CHECK(!pa_settings_set_str(&d, 99, "1"));
+}
+
+static void test_v11_respond(void)
+{
+    pa_model_init(&M);
+    CHECK(rx("{\"t\":\"task\",\"task\":{\"id\":\"t1\",\"phase\":\"waiting_approval\",\"request\":{\"id\":\"r_1\","
+             "\"kind\":\"approval\",\"summary\":\"Run x\",\"options\":[{\"id\":\"accept\",\"label\":\"Approve\"},"
+             "{\"label\":\"no id\"},7,{\"id\":\"decline\"},{\"id\":\"a3\",\"label\":\"Three\"},"
+             "{\"id\":\"a4\",\"label\":\"A label that is far too long\"},{\"id\":\"a5\",\"label\":\"Five\"}]}}}") ==
+          PA_RX_OK);
+    const pa_task_t *t = &M.tasks[0];
+    CHECK(t->n_options == 4);
+    CHECK_STR(t->options[0].id, "accept");
+    CHECK_STR(t->options[0].label, "Approve");
+    CHECK_STR(t->options[1].id, "decline");
+    CHECK_STR(t->options[1].label, "decline"); /* label falls back to the id */
+    CHECK(strlen(t->options[3].label) <= 16);
+    /* Without a request id nothing can be answered. */
+    CHECK(rx("{\"t\":\"task\",\"task\":{\"id\":\"t2\",\"phase\":\"waiting_input\",\"request\":{\"kind\":\"question\","
+             "\"options\":[{\"id\":\"a\",\"label\":\"A\"}]}}}") == PA_RX_OK);
+    CHECK(M.tasks[1].n_options == 0);
+    /* Ids that would be truncated are never answerable. */
+    CHECK(rx("{\"t\":\"task\",\"task\":{\"id\":\"t4\",\"request\":{\"id\":\"r\",\"kind\":\"approval\",\"options\":["
+             "{\"id\":\"an_option_id_longer_than_24_bytes\",\"label\":\"L\"},{\"id\":\"ok\",\"label\":\"OK\"}]}}}") == PA_RX_OK);
+    CHECK(M.tasks[2].n_options == 1);
+    CHECK(rx("{\"t\":\"task\",\"task\":{\"id\":\"t5\",\"request\":{\"id\":\"r_request_id_longer_than_24\",\"kind\":\"approval\","
+             "\"options\":[{\"id\":\"ok\",\"label\":\"OK\"}]}}}") == PA_RX_OK);
+    CHECK(M.tasks[3].n_options == 0);
+    /* v1 request: read-only */
+    CHECK(rx("{\"t\":\"task\",\"task\":{\"id\":\"t3\",\"request\":{\"id\":\"r\",\"kind\":\"approval\"}}}") == PA_RX_OK);
+    CHECK(M.tasks[4].n_options == 0);
+
+    pa_model_take_changes(&M, NULL);
+    CHECK(rx("{\"t\":\"respond.result\",\"request\":\"r_1\",\"ok\":true}") == PA_RX_OK);
+    CHECK(M.resp.ok && M.resp.count == 1);
+    CHECK_STR(M.resp.request, "r_1");
+    CHECK(pa_model_take_changes(&M, NULL) & PA_CH_RESPOND);
+    CHECK(rx("{\"t\":\"respond.result\",\"request\":\"r_1\",\"ok\":false,\"error\":\"expired\"}") == PA_RX_OK);
+    CHECK(!M.resp.ok && M.resp.count == 2);
+    CHECK_STR(M.resp.error, "expired");
+    CHECK(rx("{\"t\":\"respond.result\",\"ok\":true}") == PA_RX_BAD_FRAME);
+    CHECK(M.resp.count == 2);
+
+    char b[PA_TX_BUF];
+    CHECK(pa_proto_fmt_respond(b, sizeof(b), "t_9f2c", "r_1", "accept") > 0);
+    CHECK_STR(b, "{\"t\":\"respond\",\"task\":\"t_9f2c\",\"request\":\"r_1\",\"option\":\"accept\"}");
+    CHECK(pa_proto_fmt_respond(b, sizeof(b), "t", "r\"x", "o") > 0);
+    cJSON *j = cJSON_Parse(b);
+    CHECK(j != NULL);
+    cJSON_Delete(j);
+    CHECK(pa_proto_fmt_respond(b, sizeof(b), "t", "", "o") == 0);
+    CHECK(pa_proto_fmt_respond(b, sizeof(b), "t", "r", NULL) == 0);
+}
+
 /* ---- fixtures ---------------------------------------------------------------------------- */
 
 typedef void (*line_fn)(const char *frame, size_t len, void *ud);
@@ -455,6 +586,9 @@ int main(void)
     test_quota();
     test_notify();
     test_encoders();
+    test_v11_clock();
+    test_v11_settings();
+    test_v11_respond();
     test_fixtures();
     test_fuzz();
     printf("%d checks, %d failed\n", s_checks, s_fail);

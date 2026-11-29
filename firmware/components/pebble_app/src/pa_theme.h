@@ -49,7 +49,8 @@ typedef struct {
     int16_t ring_r, ring_w, ring_step; /* outermost quota ring radius, stroke, spacing */
     int16_t ring_start, ring_sweep;    /* degrees, LVGL convention (0 = 3 o'clock, clockwise) */
     int16_t top_y, head_y, sub_y, third_y, text_w;
-    int16_t dots_r;                    /* page dots sit on this radius (round) or at h - dots_r (rect) */
+    int16_t dots_r;
+    int16_t hdr_h;                     /* rect: global header bar height (0 on round) */                    /* page dots sit on this radius (round) or at h - dots_r (rect) */
     /* lists */
     int16_t list_top, list_bottom, list_w, row_h;
     const lv_font_t *f_huge, *f_big, *f_head, *f_mid, *f_body, *f_small, *f_tiny;

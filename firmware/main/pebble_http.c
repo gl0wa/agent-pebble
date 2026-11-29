@@ -9,6 +9,7 @@
  *
  * SPDX-License-Identifier: MIT
  */
+#include <stdlib.h>
 #include <string.h>
 #include "esp_app_desc.h"
 #include "esp_app_format.h"
@@ -16,6 +17,7 @@
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_timer.h"
+#include "pebble_board.h"
 #include "pebble_platform.h"
 
 #define OTA_CHUNK 8192
@@ -89,6 +91,7 @@ static esp_err_t ota_fail(httpd_req_t *req, esp_ota_handle_t h, const char *stat
     snprintf(body, sizeof(body), "{\"ok\":false,\"error\":\"%s\"}", msg);
     send_json(req, status, body);
     pebble_net_set_ps(true);
+    pebble_power_hold(false);
     pebble_ui_ota_end();
     s_ota_busy = false;
     return ESP_OK;
@@ -134,6 +137,7 @@ static esp_err_t ota_post(httpd_req_t *req)
     int64_t t0 = esp_timer_get_time();
     ESP_LOGI(TAG, "OTA %u bytes -> %s", (unsigned)total, dst->label);
     pebble_net_set_ps(false);
+    pebble_power_hold(true);
     pebble_ui_ota_begin();
 
     uint8_t *buf = malloc(OTA_CHUNK);
@@ -209,12 +213,118 @@ static esp_err_t ota_post(httpd_req_t *req)
     return ESP_OK;
 }
 
+#if CONFIG_PEBBLE_DEBUG_ENDPOINTS
+/* ---------------------------------------------------- development endpoints */
+
+static bool query(httpd_req_t *req, const char *key, char *out, size_t len)
+{
+    char q[96];
+    return httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK && httpd_query_key_value(q, key, out, len) == ESP_OK;
+}
+
+/* POST /debug/crash?kind=panic|abort|wdt: crash on purpose to test crash reports. */
+static esp_err_t debug_crash_post(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return ESP_OK;
+    }
+    char kind[12] = "panic";
+    query(req, "kind", kind, sizeof(kind));
+    if (!pebble_crash_debug_trigger(kind)) {
+        return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"kind is panic, abort or wdt\"}");
+    }
+    return send_json(req, "200 OK", "{\"ok\":true}");
+}
+
+/* POST /debug/sound?cue=done|attention|error: play a cue through the HAL, as the app would. */
+static esp_err_t debug_sound_post(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return ESP_OK;
+    }
+    static const char *const names[] = {"none", "done", "attention", "error"};
+    char cue[12] = "";
+    query(req, "cue", cue, sizeof(cue));
+    for (int i = 1; i < 4; i++) {
+        if (strcmp(cue, names[i]) == 0) {
+            if (!pebble_hal()->play_sound) {
+                return send_json(req, "501 Not Implemented", "{\"ok\":false,\"error\":\"no speaker\"}");
+            }
+            pebble_hal()->play_sound((pebble_sound_t)i);
+            return send_json(req, "200 OK", "{\"ok\":true}");
+        }
+    }
+    return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"cue is done, attention or error\"}");
+}
+
+/* POST /debug/wake: the same call the IMU makes on a pick-up. */
+static esp_err_t debug_wake_post(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return ESP_OK;
+    }
+    pebble_lvgl_lock();
+    pebble_app_on_wake(PEBBLE_WAKE_PICKUP);
+    pebble_lvgl_unlock();
+    return send_json(req, "200 OK", "{\"ok\":true}");
+}
+
+/* GET /debug/kv?key=k reads one app setting; POST /debug/kv?key=k&value=v writes it. */
+static esp_err_t debug_kv(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return ESP_OK;
+    }
+    char key[16] = "", val[48] = "";
+    if (!query(req, "key", key, sizeof(key)) || !key[0]) {
+        return send_json(req, "400 Bad Request", "{\"ok\":false,\"error\":\"key required\"}");
+    }
+    bool ok;
+    if (req->method == HTTP_POST) {
+        ok = query(req, "value", val, sizeof(val)) && pebble_kv_set(key, val);
+    } else {
+        ok = pebble_kv_get(key, val, sizeof(val));
+    }
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", ok);
+    cJSON_AddStringToObject(o, "key", key);
+    if (ok) {
+        cJSON_AddStringToObject(o, "value", val);
+    }
+    char *json = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    esp_err_t r = send_json(req, ok ? "200 OK" : "404 Not Found", json ? json : "{}");
+    free(json);
+    return r;
+}
+
+/* POST /debug/reg?dev=imu&reg=0x08[&val=0x03]: raw board register access for bring-up. */
+static esp_err_t debug_reg_post(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return ESP_OK;
+    }
+    char dev[8] = "", reg[8] = "", val[8] = "";
+    query(req, "dev", dev, sizeof(dev));
+    query(req, "reg", reg, sizeof(reg));
+    int v = query(req, "val", val, sizeof(val)) ? (int)strtol(val, NULL, 0) : -1;
+    uint8_t out = 0;
+    if (!reg[0] || !pebble_board_debug_reg(dev, (uint8_t)strtol(reg, NULL, 0), v, &out)) {
+        return send_json(req, "400 Bad Request", "{\"ok\":false}");
+    }
+    char body[48];
+    snprintf(body, sizeof(body), "{\"ok\":true,\"value\":\"0x%02x\"}", out);
+    return send_json(req, "200 OK", body);
+}
+#endif
+
 void pebble_http_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 8192;
     cfg.recv_wait_timeout = 10;
     cfg.lru_purge_enable = true;
+    cfg.max_uri_handlers = 12;
     httpd_handle_t srv = NULL;
     if (httpd_start(&srv, &cfg) != ESP_OK) {
         ESP_LOGE(TAG, "httpd start failed");
@@ -225,6 +335,14 @@ void pebble_http_start(void)
         {.uri = "/ota", .method = HTTP_POST, .handler = ota_post},
         {.uri = "/reboot", .method = HTTP_POST, .handler = reboot_post},
         {.uri = "/bench", .method = HTTP_GET, .handler = bench_get},
+#if CONFIG_PEBBLE_DEBUG_ENDPOINTS
+        {.uri = "/debug/crash", .method = HTTP_POST, .handler = debug_crash_post},
+        {.uri = "/debug/sound", .method = HTTP_POST, .handler = debug_sound_post},
+        {.uri = "/debug/wake", .method = HTTP_POST, .handler = debug_wake_post},
+        {.uri = "/debug/kv", .method = HTTP_GET, .handler = debug_kv},
+        {.uri = "/debug/kv", .method = HTTP_POST, .handler = debug_kv},
+        {.uri = "/debug/reg", .method = HTTP_POST, .handler = debug_reg_post},
+#endif
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
         httpd_register_uri_handler(srv, &uris[i]);

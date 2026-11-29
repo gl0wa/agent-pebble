@@ -1,0 +1,405 @@
+/*
+ * App-level behaviour tests: the real pebble_app + LVGL, headless, on a fake clock, with the sim
+ * HAL (in-memory kv, counted sounds/haptics, recorded tx) and a scripted touch pointer.
+ * Covers v1.1: settings persistence, clock/quiet hours, ambient power states, hold-to-confirm
+ * respond, crash report, subagent navigation. SPDX-License-Identifier: MIT
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "hal_sim.h"
+#include "lvgl.h"
+#include "pa_ui.h"
+#include "pebble_app.h"
+#include "pebble_app_debug.h"
+
+static int s_fail, s_checks;
+
+#define CHECK(c)                                                                  \
+    do {                                                                          \
+        s_checks++;                                                               \
+        if (!(c)) {                                                               \
+            s_fail++;                                                             \
+            fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #c); \
+        }                                                                         \
+    } while (0)
+
+#define NOW "1764400000" /* 07:06:40 UTC */
+
+static uint16_t *s_fb;
+static uint32_t s_t;
+static struct {
+    int32_t x, y;
+    uint32_t from, to;
+} s_touch;
+
+static uint32_t tick(void) { return sim_clock_get(); }
+
+static void flush(lv_display_t *d, const lv_area_t *a, uint8_t *px)
+{
+    (void)a;
+    (void)px;
+    lv_display_flush_ready(d);
+}
+
+static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    (void)indev;
+    uint32_t t = sim_clock_get();
+    data->point.x = s_touch.x;
+    data->point.y = s_touch.y;
+    data->state = (t >= s_touch.from && t < s_touch.to) ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+
+static void run(uint32_t ms)
+{
+    for (uint32_t end = s_t + ms; s_t < end;) {
+        s_t += 5;
+        sim_clock_set(s_t);
+        lv_timer_handler();
+    }
+}
+
+static void rx(const char *json)
+{
+    pebble_app_on_message(json, strlen(json));
+    run(10);
+}
+
+/* Boot the app; the kv store is kept across boots unless `wipe`. Connects unless `connect` is false. */
+static void boot(const char *board, bool wipe, bool connect)
+{
+    if (wipe) {
+        hal_sim_kv_reset();
+    }
+    lv_init();
+    s_t = 0;
+    sim_clock_set(0);
+    lv_tick_set_cb(tick);
+    const sim_board_t *b = sim_board_find(board);
+    const pebble_hal_t *hal = hal_sim_init(b, true, true);
+    s_fb = calloc(1, (size_t)b->w * b->h * 2);
+    lv_display_t *disp = lv_display_create(b->w, b->h);
+    lv_display_set_color_format(disp, LV_COLOR_FORMAT_RGB565);
+    lv_display_set_buffers(disp, s_fb, NULL, (uint32_t)b->w * b->h * 2, LV_DISPLAY_RENDER_MODE_DIRECT);
+    lv_display_set_flush_cb(disp, flush);
+    memset(&s_touch, 0, sizeof(s_touch));
+    lv_indev_t *ti = lv_indev_create();
+    lv_indev_set_type(ti, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(ti, touch_read);
+    lv_indev_set_display(ti, disp);
+    pebble_app_init(disp, hal);
+    if (connect) {
+        pebble_app_on_connection(PEBBLE_CONN_CONNECTED, NULL);
+    }
+    run(50);
+}
+
+static void shutdown(void)
+{
+    lv_deinit();
+    free(s_fb);
+    s_fb = NULL;
+}
+
+static bool kv_is(const char *key, const char *want)
+{
+    char v[32];
+    return hal_sim_kv_lookup(key, v, sizeof(v)) && strcmp(v, want) == 0;
+}
+
+static bool sent(const char *needle)
+{
+    return strstr(hal_sim_tx_log(), needle) != NULL;
+}
+
+/* Press at the centre of option button `i` for `ms`, then let it settle. */
+static bool hold_option(int i, uint32_t ms)
+{
+    int32_t x, y;
+    if (!pebble_app_debug_option_center(i, &x, &y)) {
+        return false;
+    }
+    s_touch.x = x;
+    s_touch.y = y;
+    s_touch.from = s_t + 10;
+    s_touch.to = s_t + 10 + ms;
+    run(ms + 120);
+    return true;
+}
+
+/* ---- tests -------------------------------------------------------------------------------- */
+
+static void test_settings_persist(void)
+{
+    hal_sim_kv_reset();
+    hal_sim_kv_preset("bright", "55"); /* legacy M1 key */
+    boot("round466", false, true);
+    CHECK(pebble_app_debug_model()->settings.brightness == 55);
+    CHECK(hal_sim_brightness() == 55);
+    rx("{\"t\":\"hello\",\"v\":1,\"now\":" NOW ",\"utc_offset\":60}");
+    CHECK(kv_is("utc_offset", "60"));
+    rx("{\"t\":\"settings\",\"values\":{\"volume\":45,\"ambient\":true,\"quiet_start\":1320,\"quiet_end\":420,"
+       "\"brightness\":70}}");
+    CHECK(kv_is("volume", "45") && kv_is("ambient", "1") && kv_is("quiet_start", "1320") && kv_is("brightness", "70"));
+    CHECK(hal_sim_volume() == 45);
+    CHECK(hal_sim_brightness() == 70);
+    uint32_t w = hal_sim_kv_writes();
+    rx("{\"t\":\"settings\",\"values\":{\"volume\":45}}"); /* unchanged: no flash write */
+    CHECK(hal_sim_kv_writes() == w);
+    rx("{\"t\":\"settings\",\"values\":{\"sound\":false}}"); /* partial */
+    CHECK(kv_is("sound", "0") && kv_is("volume", "45"));
+    CHECK(hal_sim_volume() == 0); /* sound off mutes */
+    shutdown();
+
+    boot("round466", false, false); /* reboot: everything comes back from kv */
+    const pa_settings_t *s = &pebble_app_debug_model()->settings;
+    CHECK(!s->sound && s->volume == 45 && s->ambient && s->quiet_start == 1320 && s->quiet_end == 420);
+    CHECK(s->brightness == 70); /* the new key wins over the legacy one */
+    CHECK(pebble_app_debug_model()->have_offset && pebble_app_debug_model()->utc_offset_min == 60);
+    shutdown();
+}
+
+static void test_clock_and_quiet(void)
+{
+    boot("round466", true, true);
+    char clk[8];
+    CHECK(!pa_clock_text(clk, sizeof(clk))); /* unknown time: no clock */
+    rx("{\"t\":\"hello\",\"v\":1,\"now\":" NOW ",\"utc_offset\":60}");
+    CHECK(pa_clock_text(clk, sizeof(clk)) && strcmp(clk, "08:06") == 0);
+    run(60000);
+    CHECK(pa_clock_text(clk, sizeof(clk)) && strcmp(clk, "08:07") == 0);
+    CHECK(!g_pa.quiet);
+
+    /* Outside quiet hours: attention cue plays. */
+    uint32_t snd = hal_sim_sound_count();
+    rx("{\"t\":\"notify\",\"id\":\"n1\",\"level\":\"attention\",\"kind\":\"needs_approval\",\"title\":\"p\",\"text\":\"x\"}");
+    CHECK(hal_sim_sound_count() == snd + 1);
+    pebble_app_debug_dismiss();
+
+    /* Quiet window 22:00-07:00 and a host at UTC-8 (23:07 local). */
+    rx("{\"t\":\"settings\",\"values\":{\"quiet_start\":1320,\"quiet_end\":420,\"brightness\":90}}");
+    rx("{\"t\":\"ping\",\"now\":1764400060,\"utc_offset\":-480}");
+    CHECK(g_pa.quiet);
+    CHECK(hal_sim_brightness() <= PEBBLE_CFG_QUIET_BRIGHTNESS);
+    snd = hal_sim_sound_count();
+    uint32_t hap = hal_sim_haptic_count();
+    hal_sim_tx_log_clear();
+    rx("{\"t\":\"notify\",\"id\":\"n2\",\"level\":\"info\",\"kind\":\"completed\",\"title\":\"p\",\"text\":\"done\"}");
+    CHECK(!g_pa.ov.shown);     /* info toast: not shown at night */
+    CHECK(sent("\"id\":\"n2\"")); /* but acknowledged */
+    rx("{\"t\":\"notify\",\"id\":\"n3\",\"level\":\"error\",\"kind\":\"failed\",\"title\":\"p\",\"text\":\"boom\"}");
+    CHECK(g_pa.ov.shown);      /* errors still show */
+    CHECK(hal_sim_sound_count() == snd && hal_sim_haptic_count() == hap); /* silently */
+    CHECK(hal_sim_brightness() <= PEBBLE_CFG_QUIET_BRIGHTNESS);
+    pebble_app_debug_dismiss();
+
+    /* Leaving the window (07:00 local) restores brightness. */
+    rx("{\"t\":\"ping\",\"now\":1764428400,\"utc_offset\":-480}"); /* 15:00 UTC = 07:00 local */
+    CHECK(!g_pa.quiet);
+    CHECK(hal_sim_brightness() == 90);
+    shutdown();
+}
+
+static void test_ambient(void)
+{
+    boot("round466", true, true);
+    rx("{\"t\":\"hello\",\"v\":1,\"now\":" NOW ",\"utc_offset\":60}");
+    rx("{\"t\":\"state\",\"seq\":1,\"tasks\":[{\"id\":\"a\",\"title\":\"A\",\"phase\":\"waiting_input\","
+       "\"request\":{\"id\":\"r\",\"kind\":\"question\",\"summary\":\"?\"}}]}");
+    rx("{\"t\":\"settings\",\"values\":{\"ambient\":true,\"dim_s\":5,\"off_s\":20,\"pickup_wake\":true}}");
+    run(3000);
+    CHECK(pebble_app_debug_power() == PA_PWR_ACTIVE);
+    run(3000);
+    CHECK(pebble_app_debug_power() == PA_PWR_AMBIENT);
+    CHECK(hal_sim_brightness() == PEBBLE_CFG_DIM_BRIGHTNESS);
+    CHECK(!lv_obj_has_flag(g_pa.amb.root, LV_OBJ_FLAG_HIDDEN));
+    CHECK(strcmp(lv_label_get_text(g_pa.amb.clock), "08:06") == 0);
+    run(20000);
+    CHECK(pebble_app_debug_power() == PA_PWR_AMBIENT); /* someone needs you: never off */
+
+    pebble_app_on_wake(PEBBLE_WAKE_PICKUP);
+    run(50);
+    CHECK(pebble_app_debug_power() == PA_PWR_ACTIVE);
+    CHECK(lv_obj_has_flag(g_pa.amb.root, LV_OBJ_FLAG_HIDDEN));
+
+    /* Nothing pending: ambient, then off. A notification brings the full UI back. */
+    rx("{\"t\":\"task\",\"task\":{\"id\":\"a\",\"title\":\"A\",\"phase\":\"completed\"}}");
+    run(6000);
+    CHECK(pebble_app_debug_power() == PA_PWR_AMBIENT);
+    run(16000);
+    CHECK(pebble_app_debug_power() == PA_PWR_OFF);
+    CHECK(hal_sim_brightness() == 0);
+    rx("{\"t\":\"notify\",\"id\":\"n9\",\"level\":\"info\",\"kind\":\"completed\",\"title\":\"p\",\"text\":\"done\"}");
+    CHECK(pebble_app_debug_power() == PA_PWR_ACTIVE);
+
+    /* pickup_wake off: the IMU no longer wakes it. */
+    rx("{\"t\":\"settings\",\"values\":{\"pickup_wake\":false}}");
+    pebble_app_debug_dismiss();
+    run(7000);
+    CHECK(pebble_app_debug_power() == PA_PWR_AMBIENT);
+    pebble_app_on_wake(PEBBLE_WAKE_PICKUP);
+    run(50);
+    CHECK(pebble_app_debug_power() == PA_PWR_AMBIENT);
+    pebble_app_on_button();
+    run(50);
+    CHECK(pebble_app_debug_power() == PA_PWR_ACTIVE);
+
+    /* ambient off: plain dim */
+    rx("{\"t\":\"settings\",\"values\":{\"ambient\":false}}");
+    run(6000);
+    CHECK(pebble_app_debug_power() == PA_PWR_DIM);
+    shutdown();
+}
+
+#define TASK_OPTS                                                                                         \
+    "{\"t\":\"state\",\"seq\":1,\"tasks\":[{\"id\":\"t_r01\",\"title\":\"Flash\",\"phase\":\"waiting_approval\"," \
+    "\"request\":{\"id\":\"r_o1\",\"kind\":\"approval\",\"summary\":\"Run x\",\"options\":["                     \
+    "{\"id\":\"accept\",\"label\":\"Approve\"},{\"id\":\"decline\",\"label\":\"Deny\"}]}}]}"
+
+static void test_respond(const char *board)
+{
+    boot(board, true, true);
+    rx("{\"t\":\"hello\",\"v\":1,\"now\":" NOW ",\"utc_offset\":60}");
+    rx(TASK_OPTS);
+    CHECK(pebble_app_debug_open_detail("t_r01"));
+    run(300);
+    hal_sim_tx_log_clear();
+
+    /* A tap, and a hold released early, never respond. */
+    CHECK(hold_option(0, 80));
+    CHECK(!sent("\"respond\""));
+    CHECK(hold_option(0, 800));
+    CHECK(!sent("\"respond\""));
+    CHECK(g_pa.resp.state == PA_RESP_IDLE);
+    CHECK(g_pa.detail.open); /* the tap did not bubble to "tap to go back" */
+
+    /* Holding past 1.2 s sends exactly one respond. */
+    uint32_t hap = hal_sim_haptic_count();
+    CHECK(hold_option(1, 1400));
+    CHECK(sent("{\"t\":\"respond\",\"task\":\"t_r01\",\"request\":\"r_o1\",\"option\":\"decline\"}"));
+    CHECK(strstr(strstr(hal_sim_tx_log(), "\"respond\"") + 1, "\"respond\"") == NULL);
+    CHECK(hal_sim_haptic_count() >= hap + 2); /* tick at press + confirm */
+    CHECK(g_pa.resp.state == PA_RESP_PENDING);
+    CHECK(lv_obj_has_flag(g_pa.detail.resp.row, LV_OBJ_FLAG_HIDDEN)); /* buttons replaced by the spinner */
+
+    /* Failure: error text, buttons back. */
+    rx("{\"t\":\"respond.result\",\"request\":\"r_o1\",\"ok\":false,\"error\":\"Request expired\"}");
+    CHECK(g_pa.resp.state == PA_RESP_ERR);
+    CHECK(strcmp(lv_label_get_text(g_pa.detail.resp.st_lbl), "Request expired") == 0);
+    CHECK(!lv_obj_has_flag(g_pa.detail.resp.row, LV_OBJ_FLAG_HIDDEN));
+
+    /* Retry -> success; the request clears with the next task update. */
+    hal_sim_tx_log_clear();
+    CHECK(hold_option(0, 1400));
+    CHECK(sent("\"option\":\"accept\""));
+    rx("{\"t\":\"respond.result\",\"request\":\"r_o1\",\"ok\":true}");
+    CHECK(g_pa.resp.state == PA_RESP_OK);
+    rx("{\"t\":\"task\",\"task\":{\"id\":\"t_r01\",\"title\":\"Flash\",\"phase\":\"running\"}}");
+    CHECK(!lv_obj_has_flag(g_pa.detail.resp.root, LV_OBJ_FLAG_HIDDEN)); /* check stays briefly */
+    run(5000);
+    CHECK(g_pa.resp.state == PA_RESP_IDLE);
+    CHECK(lv_obj_has_flag(g_pa.detail.resp.root, LV_OBJ_FLAG_HIDDEN));
+
+    /* Stale results are ignored; no answer within the timeout is an error. */
+    rx("{\"t\":\"respond.result\",\"request\":\"r_zz\",\"ok\":true}");
+    CHECK(g_pa.resp.state == PA_RESP_IDLE);
+    rx(TASK_OPTS);
+    CHECK(hold_option(0, 1400));
+    CHECK(g_pa.resp.state == PA_RESP_PENDING);
+    run(PEBBLE_CFG_RESPOND_TIMEOUT_MS + 1200);
+    CHECK(g_pa.resp.state == PA_RESP_ERR);
+    shutdown();
+
+    /* From the notification card; without options the card is read-only. */
+    boot(board, true, true);
+    rx("{\"t\":\"hello\",\"v\":1,\"now\":" NOW ",\"utc_offset\":60}");
+    rx(TASK_OPTS);
+    rx("{\"t\":\"notify\",\"id\":\"n_o1\",\"task\":\"t_r01\",\"level\":\"attention\",\"kind\":\"needs_approval\","
+       "\"title\":\"p\",\"text\":\"Run x\"}");
+    run(400);
+    CHECK(g_pa.ov.shown);
+    hal_sim_tx_log_clear();
+    CHECK(hold_option(0, 1400));
+    CHECK(sent("\"option\":\"accept\""));
+    CHECK(g_pa.ov.shown); /* tap-to-dismiss did not fire */
+    rx("{\"t\":\"respond.result\",\"request\":\"r_o1\",\"ok\":true}");
+    run(2000);
+    CHECK(!g_pa.ov.shown); /* dismissed after the check */
+    CHECK(sent("{\"t\":\"ack\",\"id\":\"n_o1\"}"));
+    rx("{\"t\":\"task\",\"task\":{\"id\":\"t_b\",\"title\":\"B\",\"phase\":\"waiting_approval\","
+       "\"request\":{\"id\":\"r_b\",\"kind\":\"approval\",\"summary\":\"Run y\"}}}");
+    rx("{\"t\":\"notify\",\"id\":\"n_b\",\"task\":\"t_b\",\"level\":\"attention\",\"kind\":\"needs_approval\","
+       "\"title\":\"p\",\"text\":\"Run y\"}");
+    run(300);
+    int32_t x, y;
+    CHECK(!pebble_app_debug_option_center(0, &x, &y));
+    CHECK(!lv_obj_has_flag(g_pa.ov.ro_hint, LV_OBJ_FLAG_HIDDEN)); /* "Respond on your computer" */
+    shutdown();
+}
+
+static void test_crash(void)
+{
+    boot("round466", true, false);
+    hal_sim_set_crash("{\"t\":\"crash\",\"reason\":\"panic\",\"fw\":\"0.1.1\",\"pc\":\"0x42001234\"}");
+    pebble_app_on_connection(PEBBLE_CONN_CONNECTED, NULL);
+    const char *log = hal_sim_tx_log();
+    const char *nl = strchr(log, '\n');
+    CHECK(strncmp(log, "{\"t\":\"hello\"", 12) == 0);
+    CHECK(nl && strncmp(nl + 1, "{\"t\":\"crash\"", 12) == 0); /* right after hello */
+    pebble_app_on_connection(PEBBLE_CONN_SEARCHING, NULL);
+    hal_sim_tx_log_clear();
+    pebble_app_on_connection(PEBBLE_CONN_CONNECTED, NULL);
+    CHECK(!sent("\"crash\"")); /* once */
+    shutdown();
+}
+
+static void test_subagents(void)
+{
+    boot("round466", true, true);
+    rx("{\"t\":\"state\",\"seq\":1,\"tasks\":[{\"id\":\"p\",\"title\":\"Parent\",\"phase\":\"running\",\"children\":3},"
+       "{\"id\":\"k1\",\"parent\":\"p\",\"title\":\"Kid one\",\"phase\":\"completed\"},"
+       "{\"id\":\"k2\",\"parent\":\"p\",\"title\":\"Kid two\",\"phase\":\"running\",\"progress\":{\"done\":1,\"total\":4}},"
+       "{\"id\":\"g1\",\"parent\":\"k2\",\"title\":\"Grandkid\",\"phase\":\"running\"}]}");
+    CHECK(pebble_app_debug_open_detail("p"));
+    run(300);
+    CHECK(strcmp(lv_label_get_text(g_pa.detail.kids_hdr), "3 SUBAGENTS") == 0);
+    CHECK(!lv_obj_has_flag(g_pa.detail.kid[1], LV_OBJ_FLAG_HIDDEN));
+    CHECK(lv_obj_has_flag(g_pa.detail.kid[2], LV_OBJ_FLAG_HIDDEN));
+    CHECK(strcmp(g_pa.detail.kid_id[0], "k2") == 0); /* active first */
+    CHECK(strcmp(lv_label_get_text(g_pa.detail.kids_more), "+1 not listed") == 0);
+    hal_sim_tx_log_clear();
+    int32_t x, y;
+    CHECK(pebble_app_debug_child_center(0, &x, &y));
+    s_touch.x = x;
+    s_touch.y = y;
+    s_touch.from = s_t + 10;
+    s_touch.to = s_t + 80;
+    run(300);
+    CHECK(pebble_app_debug_detail_task() && strcmp(pebble_app_debug_detail_task(), "k2") == 0);
+    CHECK(sent("{\"t\":\"focus\",\"task\":\"k2\"}"));
+    CHECK(!lv_obj_has_flag(g_pa.detail.parent, LV_OBJ_FLAG_HIDDEN)); /* "^ Parent" */
+    CHECK(pebble_app_debug_child_center(0, &x, &y));                 /* grandchild row */
+    pebble_app_on_button();
+    run(50);
+    CHECK(strcmp(pebble_app_debug_detail_task(), "p") == 0);
+    pebble_app_on_button();
+    run(50);
+    CHECK(pebble_app_debug_detail_task() == NULL);
+    CHECK(sent("{\"t\":\"focus\",\"task\":null}"));
+    shutdown();
+}
+
+int main(void)
+{
+    test_settings_persist();
+    test_clock_and_quiet();
+    test_ambient();
+    test_respond("round466");
+    test_respond("rect320x240");
+    test_crash();
+    test_subagents();
+    printf("%d checks, %d failed\n", s_checks, s_fail);
+    return s_fail ? 1 : 0;
+}

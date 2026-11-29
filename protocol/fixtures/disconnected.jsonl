@@ -3,7 +3,7 @@
 {"after_ms":2500,"sim":{"conn":"connecting","detail":"bridge.local:8787"}}
 {"after_ms":1500,"sim":{"conn":"auth_failed"}}
 {"after_ms":2500,"sim":{"conn":"connected"}}
-{"after_ms":10,"frame":{"t":"hello","v":1,"bridge":"0.1.0","now":1764400000,"envs":[{"id":"mac","name":"Studio Mac","kind":"t3","online":true},{"id":"box","name":"devbox","kind":"t3","online":true}]}}
+{"after_ms":10,"frame":{"t":"hello","v":1,"bridge":"0.1.0","now":1764400000,"utc_offset":60,"envs":[{"id":"mac","name":"Studio Mac","kind":"t3","online":true},{"id":"box","name":"devbox","kind":"t3","online":true}]}}
 {"after_ms":50,"frame":{"t":"state","seq":60,"tasks":[{"id":"t_b01","env":"mac","project":"pebble-ui","title":"Implement quota ring animation","phase":"running","provider":"claude","model":"Opus 5.5","started":1764399246,"children":2,"progress":{"done":3,"total":7,"label":"Steps"}},{"id":"t_b02","env":"mac","project":"pebble-ui","title":"Explore LVGL arc caching","phase":"running","provider":"claude","model":"Haiku 5","started":1764399700,"parent":"t_b01"}],"quotas":[{"provider":"claude","label":"Claude","status":"ok","checked":1764399880,"windows":[{"kind":"session","label":"5h","used":62,"resets":1764408040},{"kind":"weekly","label":"Week","used":31,"resets":1764666400}]},{"provider":"codex","label":"Codex","status":"ok","checked":1764399880,"windows":[{"kind":"session","label":"5h","used":24,"resets":1764403300},{"kind":"weekly","label":"Week","used":48,"resets":1764832000}]}],"envs":[{"id":"mac","name":"Studio Mac","kind":"t3","online":true},{"id":"box","name":"devbox","kind":"t3","online":true}]}}
 {"after_ms":2500,"sim":{"conn":"updating","detail":"Updating to 0.2.0"}}
 {"after_ms":10,"sim":{"ota":10}}

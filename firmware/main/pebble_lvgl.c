@@ -69,6 +69,8 @@ void pebble_lvgl_unlock(void)
 
 static void on_button(void)
 {
+    static const char frame[] = "{\"t\":\"log\",\"lvl\":\"I\",\"tag\":\"button\",\"msg\":\"PWR short press\"}";
+    pebble_bridge_send(frame, sizeof(frame) - 1);
     pebble_app_on_button();
 }
 

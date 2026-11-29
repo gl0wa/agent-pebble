@@ -40,6 +40,8 @@ typedef enum {
     PA_FRAME_NOTIFY,
     PA_FRAME_PING,
     PA_FRAME_OTA,
+    PA_FRAME_SETTINGS,
+    PA_FRAME_RESPOND_RESULT,
 } pa_frame_t;
 
 /* Decode one frame and apply it to `m`. `kind` (optional) receives the frame type.
@@ -57,6 +59,8 @@ size_t pa_proto_fmt_hello(char *buf, size_t n, const pebble_board_info_t *info, 
 size_t pa_proto_fmt_pong(char *buf, size_t n);
 size_t pa_proto_fmt_ack(char *buf, size_t n, const char *notify_id);
 size_t pa_proto_fmt_focus(char *buf, size_t n, const char *task_id_or_null);
+/* v1.1 `respond` (only for a request that carried `options`). */
+size_t pa_proto_fmt_respond(char *buf, size_t n, const char *task_id, const char *request_id, const char *option_id);
 size_t pa_proto_fmt_status(char *buf, size_t n, int batt, bool charging, int rssi, uint32_t uptime_s);
 
 #ifdef __cplusplus

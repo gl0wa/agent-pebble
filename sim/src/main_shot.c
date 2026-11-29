@@ -4,6 +4,7 @@
  *
  *   pebble_shot --scenario protocol/fixtures/busy.jsonl --t 4000 --out busy.png [--board rect320x240]
  *               [--page 1] [--detail first|<task id>] [--dismiss]
+ *   shots.txt options: page=N detail=ID dismiss button act=MS hold=OPT:MS kid=N wake
  *   pebble_shot --shots sim/shots.txt [--check | --update] [--out-dir DIR] [--sheet sheet.png] [--only NAME]
  *   pebble_shot --lint-fixtures protocol/fixtures
  *
@@ -40,7 +41,28 @@ typedef struct {
     char detail[32];     /* "" = none, "first" or a task id */
     bool dismiss;
     bool button;
+    int32_t act_ms;      /* -1 = t_ms - 700 */
+    int hold_opt;        /* -1 = none: press option button N for hold_ms */
+    uint32_t hold_ms;
+    int kid;             /* -1 = none: tap subagent row N in detail */
+    bool wake;           /* pebble_app_on_wake(PICKUP) at act time */
 } shot_t;
+
+/* Scripted touch: pressed at (x, y) while from <= t < to. */
+static struct {
+    int32_t x, y;
+    uint32_t from, to;
+} s_touch;
+
+static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    (void)indev;
+    uint32_t t = sim_clock_get();
+    bool on = t >= s_touch.from && t < s_touch.to;
+    data->point.x = s_touch.x;
+    data->point.y = s_touch.y;
+    data->state = on ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
 
 static uint16_t *s_fb;
 
@@ -97,6 +119,9 @@ static void census_cb(lv_event_t *e)
         return;
     }
     s_tt_n[ty]++;
+    if (getenv("PEBBLE_CENSUS_LABELS") && lv_obj_check_type(lv_event_get_current_target(e), &lv_label_class)) {
+        fprintf(stderr, "label @%u: %s\n", (unsigned)sim_clock_get(), lv_label_get_text(lv_event_get_current_target(e)));
+    }
     s_tt_px[ty] += (uint64_t)lv_area_get_size(&clip);
     if (lv_area_get_size(&t->area) > 8 * lv_area_get_size(&clip) && lv_area_get_size(&t->area) > 40000) {
         s_tt_big[ty]++;
@@ -159,12 +184,18 @@ static int render(const shot_t *s, img_t *out, bool quiet)
         lv_display_set_buffers(disp, s_fb, NULL, (uint32_t)bytes, LV_DISPLAY_RENDER_MODE_DIRECT);
     }
     lv_display_set_flush_cb(disp, flush_cb);
+    memset(&s_touch, 0, sizeof(s_touch));
+    lv_indev_t *touch = lv_indev_create();
+    lv_indev_set_type(touch, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(touch, touch_read);
+    lv_indev_set_display(touch, disp);
 
+    hal_sim_kv_reset(); /* every shot boots with empty flash */
     pebble_app_init(disp, hal);
     scenario_start(&sc);
 
     /* UI actions happen shortly before the capture so their transitions have settled. */
-    uint32_t act_at = s->t_ms > 700 ? s->t_ms - 700 : 0;
+    uint32_t act_at = s->act_ms >= 0 ? (uint32_t)s->act_ms : s->t_ms > 700 ? s->t_ms - 700 : 0;
     bool acted = false;
     for (uint32_t t = 0;; t += STEP_MS) {
         if (t > s->t_ms) {
@@ -185,6 +216,31 @@ static int render(const shot_t *s, img_t *out, bool quiet)
 
             if (s->button) {
                 pebble_app_on_button();
+            }
+            if (s->wake) {
+                pebble_app_on_wake(PEBBLE_WAKE_PICKUP);
+            }
+            lv_timer_handler();
+            int32_t x, y;
+            if (s->hold_opt >= 0) {
+                if (pebble_app_debug_option_center(s->hold_opt, &x, &y)) {
+                    s_touch.x = x;
+                    s_touch.y = y;
+                    s_touch.from = t + 40;
+                    s_touch.to = t + 40 + s->hold_ms;
+                } else {
+                    fprintf(stderr, "%s: no option button %d\n", s->name, s->hold_opt);
+                }
+            }
+            if (s->kid >= 0) {
+                if (pebble_app_debug_child_center(s->kid, &x, &y)) {
+                    s_touch.x = x;
+                    s_touch.y = y;
+                    s_touch.from = t + 40;
+                    s_touch.to = t + 120;
+                } else {
+                    fprintf(stderr, "%s: no subagent row %d\n", s->name, s->kid);
+                }
             }
         }
         if (acted && s->dismiss) {
@@ -248,10 +304,18 @@ static void mkdirs(const char *path)
     mkdir(tmp, 0755);
 }
 
-static bool parse_shot_line(char *line, shot_t *s)
+static void shot_defaults(shot_t *s)
 {
     memset(s, 0, sizeof(*s));
     s->page = -1;
+    s->act_ms = -1;
+    s->hold_opt = -1;
+    s->kid = -1;
+}
+
+static bool parse_shot_line(char *line, shot_t *s)
+{
+    shot_defaults(s);
     char *tok[16];
     int n = 0;
     for (char *p = strtok(line, " \t\r\n"); p && n < 16; p = strtok(NULL, " \t\r\n")) {
@@ -273,6 +337,18 @@ static bool parse_shot_line(char *line, shot_t *s)
             s->dismiss = true;
         } else if (strcmp(tok[i], "button") == 0) {
             s->button = true;
+        } else if (strncmp(tok[i], "act=", 4) == 0) {
+            s->act_ms = atoi(tok[i] + 4);
+        } else if (strncmp(tok[i], "hold=", 5) == 0) { /* hold=OPTION:MS */
+            s->hold_opt = atoi(tok[i] + 5);
+            const char *c = strchr(tok[i], ':');
+            s->hold_ms = c ? (uint32_t)strtoul(c + 1, NULL, 10) : 1500;
+        } else if (strncmp(tok[i], "kid=", 4) == 0) {
+            s->kid = atoi(tok[i] + 4);
+        } else if (strcmp(tok[i], "wake") == 0) {
+            s->wake = true;
+        } else {
+            fprintf(stderr, "unknown shot option %s\n", tok[i]);
         }
     }
     return true;
@@ -392,7 +468,9 @@ static int lint_fixtures(const char *dir)
         /* Replay end-to-end on both boards: must not crash, must not trip sanitizers. */
         static const char *const boards[] = {"round466", "rect320x240"};
         for (int b = 0; b < 2; b++) {
-            shot_t s = {.page = -1, .t_ms = dur + 1500};
+            shot_t s;
+            shot_defaults(&s);
+            s.t_ms = dur + 1500;
             snprintf(s.name, sizeof(s.name), "%s", e->d_name);
             snprintf(s.board, sizeof(s.board), "%s", boards[b]);
             snprintf(s.scenario, sizeof(s.scenario), "%s", path);
@@ -422,7 +500,8 @@ static void usage(void)
 
 int main(int argc, char **argv)
 {
-    shot_t s = {.page = -1};
+    shot_t s;
+    shot_defaults(&s);
     snprintf(s.board, sizeof(s.board), "round466");
     snprintf(s.name, sizeof(s.name), "shot");
     const char *out = NULL, *shots = NULL, *out_dir = "sim/build/shots", *sheet = NULL, *only = NULL, *lint = NULL;

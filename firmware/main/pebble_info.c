@@ -6,6 +6,7 @@
 #include "esp_heap_caps.h"
 #include "esp_ota_ops.h"
 #include "esp_timer.h"
+#include "pebble_board.h"
 #include "pebble_platform.h"
 
 char *pebble_info_json(bool extended)
@@ -57,6 +58,22 @@ char *pebble_info_json(bool extended)
             cJSON_AddBoolToObject(pw, "charging", p.charging);
             cJSON_AddBoolToObject(pw, "usb", p.usb_powered);
         }
+        cJSON *hm = cJSON_AddArrayToObject(o, "heap_boot");
+        for (int i = 0; i < 4; i++) {
+            cJSON_AddItemToArray(hm, cJSON_CreateNumber(pebble_heap_mark(i)));
+        }
+        cJSON_AddStringToObject(o, "coredump", pebble_crash_coredump_status());
+        bool sent;
+        const char *crash = pebble_crash_last(&sent);
+        if (crash) {
+            cJSON *c = cJSON_Parse(crash);
+            if (c) {
+                cJSON_AddBoolToObject(c, "sent", sent);
+                cJSON_AddItemToObject(o, "crash", c);
+            }
+        }
+        pebble_power_json(o);
+        pebble_board_info_json(o);
     }
     char *s = cJSON_PrintUnformatted(o);
     cJSON_Delete(o);

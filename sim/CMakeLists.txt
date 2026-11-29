@@ -117,6 +117,12 @@ if(PEBBLE_SANITIZE)
 endif()
 add_test(NAME model COMMAND test_model)
 
+# App-level behaviour (settings, quiet hours, ambient, respond, crash, subagents) on the real UI.
+add_executable(test_ui tests/test_ui.c)
+target_link_libraries(test_ui PRIVATE pebble_simcore)
+target_compile_options(test_ui PRIVATE ${PEBBLE_WARNINGS})
+add_test(NAME ui COMMAND test_ui)
+
 # Golden screenshots: render every entry of shots.txt and compare with sim/ref/<board>/<name>.png.
 add_test(NAME screenshots
     COMMAND pebble_shot --shots "${CMAKE_CURRENT_SOURCE_DIR}/shots.txt" --check)

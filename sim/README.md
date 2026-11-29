@@ -6,7 +6,7 @@ SDL2 comes from the system (`brew install sdl2 cmake ninja`).
 
 ```sh
 cmake -S sim -B sim/build -G Ninja && cmake --build sim/build
-ctest --test-dir sim/build              # model + fuzz (also under ASan/UBSan), fixtures, golden screenshots
+ctest --test-dir sim/build              # model + fuzz (also under ASan/UBSan), app behaviour, fixtures, golden screenshots
 ```
 
 ## Interactive: `pebble_sim`
@@ -26,6 +26,11 @@ Keys: `1` completed, `2` approval, `3` failed, `4` question, `5` info toast. `a`
 auth failed or connected, and `u` simulates an OTA. `b` is the hardware button, left/right change
 page, enter dismisses, `h` prints help.
 
+v1.1: `o` adds an approval with options (hold a button for 1.2 s; the `respond` frame is printed),
+then `y`/`n` answers it with `respond.result` ok / "Request expired". `m` is an IMU pick-up wake,
+`e` turns ambient on (dim after 5 s), `z` starts a one-hour quiet window now, `0` resets those
+settings. The sim HAL keeps `kv_set` values in memory (printed as `[hal] kv …`).
+
 ## Headless: `pebble_shot`
 
 A fake clock drives LVGL ticks and the app's uptime, so a scenario at time *t* renders the same pixels
@@ -41,13 +46,36 @@ sim/build/pebble_shot --lint-fixtures protocol/fixtures
 sim/build/pebble_shot --shots sim/shots.txt --only home_busy --bench 3000 --partial   # perf census
 ```
 
+`shots.txt` options after `name board fixture t_ms`: `page=N`, `detail=ID|first`, `dismiss`, `button`,
+`act=MS` (when actions happen; default `t_ms - 700`), `hold=OPT:MS` (press answer button OPT of the
+visible card/detail for MS through a scripted touch pointer), `kid=N` (tap subagent row N), `wake`
+(IMU pick-up). Every shot boots with an empty kv store.
+
 `--bench MS` keeps running for MS more simulated milliseconds and reports:
 - redrawn pixels per frame, to catch full-screen redraws;
 - CPU time per frame;
 - a census of draw tasks by type, including tasks whose bounding box is much larger than their clip
   (big shapes redrawn for a sliver).
 
-`--partial` uses device-like 48-line partial buffers.
+`--partial` uses device-like 48-line partial buffers. With `PEBBLE_CENSUS_LABELS=1` the bench also
+prints every label it redraws (find what invalidates a static screen); `PEBBLE_CENSUS_DEBUG=1` names
+objects with oversized draw tasks.
+
+Bench (`--bench 3000 --partial`, sim fake clock; device fps is bounded by the panel, see the
+pebble_app README):
+
+| Shot | Frames/s | Redrawn per frame |
+|---|---|---|
+| `ambient` (900 ms, before the wake) | 4.4 | 100 px (0.0 %) |
+| `rect_ambient` (900 ms) | 4.4 | 64 px (0.1 %) |
+| `detail_subagents` (comet) | 29.7 | 1.0 k (0.4 %) |
+| `detail_busy` | 29.3 | 0.9 k (0.4 %) |
+| `respond_hold` (ring filling) | 50 | 1.4 k (0.6 %) |
+| `respond_pending` (spinner, then the result) | 23.3 | 12.6 k (5.8 %) |
+| `detail_options`, `notify_options` (idle) | ~0 | nothing between events |
+| `rect_home_busy` | 29 | 7.9 k (10.2 %) |
+| `rect_detail_subagents` | 29.7 | 0.5 k (0.6 %) |
+| `home_busy` (unchanged path) | 29 | 25 k (11.6 %) |
 
 Run these from the repo root. `sim/shots.txt` lists the golden shots, which are stored in
 `sim/ref/<board>/<name>.png`. Renders go to `sim/build/shots/`, and failing comparisons also write a
@@ -58,8 +86,9 @@ absorb float trig differences between compilers.
 
 | File | Role |
 |---|---|
-| `src/hal_sim.c` | `pebble_hal_t` for the desktop. `send` prints the frame, and the clock is real or fake |
+| `src/hal_sim.c` | `pebble_hal_t` for the desktop. `send` prints and records frames, the clock is real or fake, kv is in memory, sounds/haptics are counted, `crash_report` returns a scripted crash once |
 | `src/scenario.c` | JSONL fixture replay (see `protocol/fixtures/README.md`) |
 | `src/main_sdl.c` | `pebble_sim` |
 | `src/main_shot.c`, `src/png_util.c` | `pebble_shot`, PNG I/O, compare and contact sheet |
-| `tests/test_model.c` | protocol/model unit tests and a deterministic mutation fuzzer over all fixtures |
+| `tests/test_model.c` | protocol/model unit tests (incl. v1.1 decode/encode) and a deterministic mutation fuzzer over all fixtures |
+| `tests/test_ui.c` | app behaviour on the real UI, headless: settings persistence, clock, quiet hours, ambient/off/wake, hold-to-confirm respond (round and rect), crash report, subagent navigation |

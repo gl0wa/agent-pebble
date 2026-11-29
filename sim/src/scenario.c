@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "cJSON.h"
+#include "hal_sim.h"
 #include "pebble_app.h"
 
 static const char *const k_conn_names[] = {"no_wifi", "searching", "connecting", "connected", "auth_failed", "updating"};
@@ -58,6 +59,8 @@ static void parse_line(scenario_t *s, const char *line, uint32_t *t)
         const cJSON *c = cJSON_GetObjectItemCaseSensitive(sim, "conn");
         const cJSON *o = cJSON_GetObjectItemCaseSensitive(sim, "ota");
         const cJSON *b = cJSON_GetObjectItemCaseSensitive(sim, "button");
+        const cJSON *wk = cJSON_GetObjectItemCaseSensitive(sim, "wake");
+        const cJSON *cr = cJSON_GetObjectItemCaseSensitive(sim, "crash");
         if (cJSON_IsString(c)) {
             scen_event_t *e = push(s);
             e->at_ms = *t;
@@ -90,6 +93,19 @@ static void parse_line(scenario_t *s, const char *line, uint32_t *t)
             scen_event_t *e = push(s);
             e->at_ms = *t;
             e->kind = SCEN_BUTTON;
+        } else if (cJSON_IsString(wk)) {
+            scen_event_t *e = push(s);
+            e->at_ms = *t;
+            e->kind = SCEN_WAKE;
+        } else if (cJSON_IsObject(cr)) {
+            scen_event_t *e = push(s);
+            e->at_ms = *t;
+            e->kind = SCEN_CRASH;
+            e->json = cJSON_PrintUnformatted(cr);
+            e->len = e->json ? strlen(e->json) : 0;
+        } else {
+            fprintf(stderr, "%s: unknown sim line\n", s->path);
+            s->bad_lines++;
         }
     } else {
         fprintf(stderr, "%s: line has neither frame nor sim\n", s->path);
@@ -161,6 +177,12 @@ size_t scenario_step(scenario_t *s, uint32_t rel_ms)
             break;
         case SCEN_BUTTON:
             pebble_app_on_button();
+            break;
+        case SCEN_WAKE:
+            pebble_app_on_wake(PEBBLE_WAKE_PICKUP);
+            break;
+        case SCEN_CRASH:
+            hal_sim_set_crash(e->json);
             break;
         }
         n++;

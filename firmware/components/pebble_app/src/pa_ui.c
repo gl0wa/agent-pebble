@@ -1,7 +1,9 @@
-/* Root UI: tileview navigation, page dots, status pill, timers, dimming and burn-in shift.
+/* Root UI: tileview navigation, page dots, status pill / rect header, timers, power states
+ * (active, dim, ambient, off), quiet hours and burn-in shift.
  * SPDX-License-Identifier: MIT */
 #include "pa_ui.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "pa_proto.h"
@@ -33,7 +35,7 @@ lv_obj_t *pa_circle(lv_obj_t *parent, int32_t d, lv_color_t c)
     lv_obj_t *o = pa_box(parent);
     lv_obj_set_size(o, d, d);
     lv_obj_set_style_radius(o, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(o, c, 0);
+    pa_bg_color(o, c, 0);
     lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
     return o;
 }
@@ -42,7 +44,7 @@ lv_obj_t *pa_label(lv_obj_t *parent, const lv_font_t *font, uint32_t color)
 {
     lv_obj_t *l = lv_label_create(parent);
     lv_obj_set_style_text_font(l, font, 0);
-    lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
+    pa_text_color(l, lv_color_hex(color), 0);
     lv_obj_add_flag(l, LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_label_set_text_static(l, "");
     return l;
@@ -79,11 +81,88 @@ void pa_label_set(lv_obj_t *lbl, const char *utf8)
 {
     char buf[200];
     pa_text_for_font(buf, sizeof(buf), utf8, lv_obj_get_style_text_font(lbl, 0));
-    const char *cur = lv_label_get_text(lbl);
-    if (cur && strcmp(cur, buf) == 0) {
-        return; /* avoid needless invalidation */
+    /* Avoid needless invalidation. The label's own text cannot be compared: LONG_MODE_DOTS rewrites
+     * it ("Flash firmware to the be..."), so a hash of what was last set lives in user_data. */
+    uint32_t h = 2166136261u;
+    for (const char *p = buf; *p; p++) {
+        h = (h ^ (uint8_t)*p) * 16777619u;
     }
+    h |= 1u; /* never 0 (= unset) */
+    if ((uint32_t)(uintptr_t)lv_obj_get_user_data(lbl) == h) {
+        return;
+    }
+    lv_obj_set_user_data(lbl, (void *)(uintptr_t)h);
     lv_label_set_text(lbl, buf);
+}
+
+/* Style setters that skip no-op writes: every lv_obj_set_style_* invalidates, even when unchanged,
+ * and the 1 Hz refreshes would otherwise repaint whatever sits on top of those objects. */
+void pa_text_color(lv_obj_t *o, lv_color_t c, lv_style_selector_t part)
+{
+    if (!lv_color_eq(lv_obj_get_style_text_color(o, part), c)) {
+        lv_obj_set_style_text_color(o, c, part);
+    }
+}
+
+void pa_bg_color(lv_obj_t *o, lv_color_t c, lv_style_selector_t part)
+{
+    if (!lv_color_eq(lv_obj_get_style_bg_color(o, part), c)) {
+        lv_obj_set_style_bg_color(o, c, part);
+    }
+}
+
+void pa_show(lv_obj_t *o, bool on)
+{
+    if (on == lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) {
+        if (on) {
+            lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+}
+
+void pa_moon_create(pa_moon_t *mo, lv_obj_t *parent, int32_t d, uint32_t color)
+{
+    mo->root = pa_circle(parent, d, lv_color_hex(color));
+    lv_obj_set_style_clip_corner(mo->root, false, 0);
+    mo->cut = pa_circle(mo->root, d * 80 / 100, lv_color_black());
+    lv_obj_set_pos(mo->cut, d * 38 / 100, -d * 14 / 100);
+    lv_obj_add_flag(mo->cut, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+    lv_obj_add_flag(mo->root, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+    lv_obj_add_flag(mo->root, LV_OBJ_FLAG_HIDDEN);
+}
+
+bool pa_clock_text(char *buf, size_t n)
+{
+    const pa_model_t *m = &g_pa.model;
+    int64_t now = pa_now();
+    int mnt = m->have_offset ? pa_local_minute(now, m->utc_offset_min) : -1;
+    if (mnt < 0) {
+        if (n) {
+            buf[0] = 0;
+        }
+        return false;
+    }
+    snprintf(buf, n, "%02d:%02d", mnt / 60, mnt % 60);
+    return true;
+}
+
+bool pa_ui_quiet_now(void)
+{
+    const pa_model_t *m = &g_pa.model;
+    if (!m->have_offset) {
+        return false;
+    }
+    return pa_quiet_contains(m->settings.quiet_start, m->settings.quiet_end,
+                             pa_local_minute(pa_now(), m->utc_offset_min));
+}
+
+void pa_haptic(uint16_t ms)
+{
+    if (!g_pa.quiet && g_pa.cfg.haptic && g_pa.hal->haptic) {
+        g_pa.hal->haptic(ms);
+    }
 }
 
 void pa_send(const char *json, size_t len)
@@ -103,7 +182,7 @@ static void place_dots(void)
         lv_obj_t *d = g_pa.dots[i];
         int32_t w = on ? 18 : 8;
         lv_obj_set_size(d, w, 8);
-        lv_obj_set_style_bg_color(d, lv_color_hex(on ? PA_C_TEXT : PA_C_TEXT3), 0);
+        pa_bg_color(d, lv_color_hex(on ? PA_C_TEXT : PA_C_TEXT3), 0);
         int32_t x, y;
         if (L->round) {
             /* Follow the bottom edge of the circle: 9 degrees apart around 6 o'clock. */
@@ -139,6 +218,7 @@ void pa_ui_show_page(uint8_t page, bool anim)
     lv_tileview_set_tile_by_index(g_pa.tv, page, 0, anim ? LV_ANIM_ON : LV_ANIM_OFF);
     g_pa.page = page;
     place_dots();
+    pa_ui_refresh_chrome();
 }
 
 /* ---- status pill (connection) ----------------------------------------------------------- */
@@ -147,14 +227,14 @@ static void status_refresh(void)
 {
     const pa_model_t *m = &g_pa.model;
     static const char *const names[] = {"No Wi-Fi", "Searching", "Connecting", "", "Re-pair", "Updating"};
-    bool show = m->conn != PA_CONN_CONNECTED && g_pa.page != PA_PAGE_HOME;
+    bool show = m->conn != PA_CONN_CONNECTED && g_pa.page != PA_PAGE_HOME && g_pa.L.round;
     if (!show) {
         lv_obj_add_flag(g_pa.status, LV_OBJ_FLAG_HIDDEN);
         return;
     }
     lv_obj_remove_flag(g_pa.status, LV_OBJ_FLAG_HIDDEN);
     uint32_t c = m->conn == PA_CONN_AUTH_FAILED ? PA_C_ERR : PA_C_ATT;
-    lv_obj_set_style_bg_color(g_pa.status_dot, lv_color_hex(c), 0);
+    pa_bg_color(g_pa.status_dot, lv_color_hex(c), 0);
     pa_label_set(g_pa.status_lbl, names[(unsigned)m->conn < 6 ? m->conn : 0]);
 }
 
@@ -163,7 +243,7 @@ static void status_create(lv_obj_t *parent)
     const pa_layout_t *L = &g_pa.L;
     g_pa.status = pa_box(parent);
     lv_obj_set_size(g_pa.status, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_style_bg_color(g_pa.status, lv_color_hex(PA_C_SURFACE2), 0);
+    pa_bg_color(g_pa.status, lv_color_hex(PA_C_SURFACE2), 0);
     lv_obj_set_style_bg_opa(g_pa.status, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(g_pa.status, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_pad_hor(g_pa.status, 10, 0);
@@ -190,35 +270,158 @@ static void set_anim_running(bool on)
 
 static void apply_brightness(void)
 {
-    if (g_pa.hal && g_pa.hal->set_brightness) {
-        g_pa.hal->set_brightness(g_pa.off ? 0 : g_pa.dimmed ? g_pa.cfg.dim : g_pa.cfg.bright);
+    if (!g_pa.hal || !g_pa.hal->set_brightness) {
+        return;
     }
+    const pa_config_t *c = &g_pa.cfg;
+    uint8_t b = g_pa.model.settings.brightness;
+    if (g_pa.pwr == PA_PWR_OFF) {
+        b = 0;
+    } else if (g_pa.pwr != PA_PWR_ACTIVE) {
+        b = LV_MIN(c->dim, b);
+    }
+    if (g_pa.quiet && b > c->quiet_bright) {
+        b = c->quiet_bright; /* quiet hours: the screen stays dim */
+    }
+    g_pa.hal->set_brightness(b);
+}
+
+static void set_power(pa_pwr_t p)
+{
+    if (p == g_pa.pwr) {
+        return;
+    }
+    pa_pwr_t was = g_pa.pwr;
+    g_pa.pwr = p;
+    if (was == PA_PWR_AMBIENT) {
+        pa_ambient_leave();
+    }
+    if (p == PA_PWR_AMBIENT) {
+        pa_ambient_enter();
+    }
+    apply_brightness();
+    /* Full-UI animations run only while active. Ambient uses the same timer, slowed down, for the
+     * attention breathing alone; dim and off draw nothing at all. */
+    lv_timer_set_period(g_pa.anim_timer, p == PA_PWR_AMBIENT ? 100 : PEBBLE_CFG_ANIM_PERIOD_MS);
+    set_anim_running(p == PA_PWR_ACTIVE || p == PA_PWR_AMBIENT);
 }
 
 void pa_ui_wake(void)
 {
     lv_display_trigger_activity(g_pa.disp);
-    if (g_pa.dimmed || g_pa.off) {
-        g_pa.dimmed = g_pa.off = false;
-        apply_brightness();
-        set_anim_running(true);
-    }
+    set_power(PA_PWR_ACTIVE);
 }
 
 static void power_policy(void)
 {
-    const pa_config_t *c = &g_pa.cfg;
+    const pa_settings_t *s = &g_pa.model.settings;
     uint32_t idle_s = lv_display_get_inactive_time(g_pa.disp) / 1000;
     bool needs_user = g_pa.home.attention > 0 || (g_pa.ov.shown && g_pa.ov.sticky);
-    bool off = c->off_after_s && idle_s >= c->off_after_s && !needs_user;
-    bool dim = !off && c->dim_after_s && idle_s >= c->dim_after_s;
-    if (off != g_pa.off || dim != g_pa.dimmed) {
-        g_pa.off = off;
-        g_pa.dimmed = dim;
+    bool off = s->off_s && idle_s >= s->off_s && !needs_user;
+    bool low = !off && s->dim_s && idle_s >= s->dim_s;
+    set_power(off ? PA_PWR_OFF : low ? (s->ambient ? PA_PWR_AMBIENT : PA_PWR_DIM) : PA_PWR_ACTIVE);
+}
+
+static void quiet_refresh(void)
+{
+    bool q = pa_ui_quiet_now();
+    if (q != g_pa.quiet) {
+        g_pa.quiet = q;
         apply_brightness();
-        /* Ambient animations stop while dimmed or off: no redraws, no bus traffic. */
-        set_anim_running(!off && !dim);
+        g_pa.model.changed |= PA_CH_CLOCK; /* moon glyphs */
     }
+}
+
+void pa_ui_apply_settings(void)
+{
+    if (g_pa.hal->set_volume) {
+        g_pa.hal->set_volume(g_pa.model.settings.sound ? g_pa.model.settings.volume : 0);
+    }
+    g_pa.quiet = pa_ui_quiet_now();
+    apply_brightness();
+    power_policy();
+}
+
+/* ---- rect header: clock, page title, status ------------------------------------------------ */
+
+static void hdr_create(void)
+{
+    const pa_layout_t *L = &g_pa.L;
+    if (L->round) {
+        return;
+    }
+    g_pa.hdr = pa_box(lv_layer_top());
+    lv_obj_set_size(g_pa.hdr, L->w, L->hdr_h);
+    pa_bg_color(g_pa.hdr, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(g_pa.hdr, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_side(g_pa.hdr, LV_BORDER_SIDE_BOTTOM, 0);
+    lv_obj_set_style_border_width(g_pa.hdr, 1, 0);
+    lv_obj_set_style_border_color(g_pa.hdr, lv_color_hex(PA_C_SURFACE2), 0);
+    lv_obj_remove_flag(g_pa.hdr, LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
+    g_pa.hdr_clock = pa_label(g_pa.hdr, L->f_body, PA_C_TEXT);
+    lv_obj_align(g_pa.hdr_clock, LV_ALIGN_LEFT_MID, 10, 0);
+    pa_moon_create(&g_pa.hdr_moon, g_pa.hdr, 12, PA_C_TEXT2);
+    g_pa.hdr_title = pa_label(g_pa.hdr, L->f_tiny, PA_C_TEXT2);
+    lv_obj_set_style_text_letter_space(g_pa.hdr_title, 1, 0);
+    lv_obj_align(g_pa.hdr_title, LV_ALIGN_CENTER, 0, 0);
+    g_pa.hdr_status = pa_label(g_pa.hdr, L->f_tiny, PA_C_TEXT3);
+    lv_label_set_long_mode(g_pa.hdr_status, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_style_max_width(g_pa.hdr_status, 96, 0);
+    lv_obj_align(g_pa.hdr_status, LV_ALIGN_RIGHT_MID, -10, 0);
+    g_pa.hdr_dot = pa_circle(g_pa.hdr, 8, lv_color_hex(PA_C_OK));
+}
+
+static void hdr_refresh(void)
+{
+    if (!g_pa.hdr) {
+        return;
+    }
+    const pa_model_t *m = &g_pa.model;
+    char clk[8];
+    pa_clock_text(clk, sizeof(clk));
+    pa_label_set(g_pa.hdr_clock, clk);
+    lv_obj_update_layout(g_pa.hdr_clock);
+    pa_show(g_pa.hdr_moon.root, g_pa.quiet);
+    lv_obj_align_to(g_pa.hdr_moon.root, g_pa.hdr_clock, LV_ALIGN_OUT_RIGHT_MID, clk[0] ? 8 : 0, 0);
+
+    const char *title = "";
+    if (g_pa.detail.open && !lv_obj_has_flag(g_pa.detail.resp.row, LV_OBJ_FLAG_HIDDEN) &&
+        !lv_obj_has_flag(g_pa.detail.resp.root, LV_OBJ_FLAG_HIDDEN)) {
+        title = "HOLD TO ANSWER";
+    } else if (g_pa.detail.open) {
+        title = g_pa.detail.depth ? LV_SYMBOL_LEFT " SUBAGENT" : LV_SYMBOL_LEFT " TASK";
+    } else if (g_pa.page == PA_PAGE_TASKS) {
+        title = lv_label_get_text(g_pa.tasks.header);
+    } else if (g_pa.page == PA_PAGE_QUOTAS) {
+        title = "QUOTA";
+    }
+    pa_label_set(g_pa.hdr_title, title);
+
+    static const char *const names[] = {"No Wi-Fi", "Searching", "Connecting", "", "Re-pair", "Updating"};
+    char st[64] = "";
+    uint32_t dc = PA_C_OK;
+    if (m->conn != PA_CONN_CONNECTED) {
+        snprintf(st, sizeof(st), "%s", names[(unsigned)m->conn < 6 ? m->conn : 0]);
+        dc = m->conn == PA_CONN_AUTH_FAILED ? PA_C_ERR : PA_C_ATT;
+    } else if (m->n_envs) {
+        int on = 0;
+        for (int i = 0; i < m->n_envs; i++) {
+            on += m->envs[i].online;
+        }
+        if (m->n_envs == 1) {
+            snprintf(st, sizeof(st), "%s", m->envs[0].name);
+        } else {
+            snprintf(st, sizeof(st), "%d/%d hosts", on, m->n_envs);
+        }
+        dc = on == m->n_envs ? PA_C_OK : PA_C_ATT;
+    }
+    if (g_pa.detail.open && m->conn == PA_CONN_CONNECTED) {
+        st[0] = 0; /* detail: the title needs the room; the dot alone says "connected" */
+    }
+    pa_label_set(g_pa.hdr_status, st);
+    pa_bg_color(g_pa.hdr_dot, lv_color_hex(dc), 0);
+    lv_obj_update_layout(g_pa.hdr_status);
+    lv_obj_align_to(g_pa.hdr_dot, g_pa.hdr_status, LV_ALIGN_OUT_LEFT_MID, st[0] ? -6 : 0, 0);
 }
 
 static void burn_in_shift(uint32_t now)
@@ -257,11 +460,18 @@ static void sec_timer_cb(lv_timer_t *t)
 {
     (void)t;
     uint32_t now = pa_ms();
+    quiet_refresh();
     power_policy();
     burn_in_shift(now);
     send_status(now);
-    if (!g_pa.off) {
-        pa_home_tick();
+    pa_respond_tick();
+    if (g_pa.pwr == PA_PWR_AMBIENT) {
+        pa_ambient_tick();
+    } else if (g_pa.pwr != PA_PWR_OFF) {
+        hdr_refresh();
+        if (!g_pa.detail.open && !g_pa.ov.shown) {
+            pa_home_tick(); /* covered: refreshed on the next sync instead */
+        }
         if (g_pa.page == PA_PAGE_TASKS) {
             pa_tasks_tick();
         }
@@ -278,6 +488,10 @@ static void anim_timer_cb(lv_timer_t *t)
 {
     (void)t;
     uint32_t ms = pa_ms();
+    if (g_pa.pwr == PA_PWR_AMBIENT) {
+        pa_ambient_anim(ms);
+        return;
+    }
     /* Home is fully hidden under the detail view and notification cards: don't animate it there. */
     if (g_pa.page == PA_PAGE_HOME && !g_pa.detail.open && !g_pa.ov.shown) {
         pa_home_anim(ms);
@@ -294,11 +508,25 @@ void pa_ui_sync(void)
 {
     pa_transitions_t tr;
     uint32_t ch = pa_model_take_changes(&g_pa.model, &tr);
-    if (tr.attention || tr.failed || (ch & (PA_CH_NOTIFY | PA_CH_OTA))) {
+    if (ch & (PA_CH_SETTINGS | PA_CH_CLOCK)) {
+        pa_app_persist();
+    }
+    if (ch & PA_CH_SETTINGS) {
+        pa_ui_apply_settings();
+    }
+    if (ch & PA_CH_CLOCK) {
+        quiet_refresh();
+        ch |= g_pa.model.changed; /* moon glyphs */
+        g_pa.model.changed = 0;
+    }
+    if (tr.attention || tr.failed || (ch & PA_CH_OTA)) {
         pa_ui_wake();
     }
+    if (ch & PA_CH_RESPOND) {
+        pa_respond_result();
+    }
     pa_home_refresh(ch, &tr);
-    if (ch & (PA_CH_TASKS | PA_CH_CLOCK | PA_CH_CONN)) {
+    if (ch & (PA_CH_TASKS | PA_CH_CLOCK | PA_CH_CONN | PA_CH_RESPOND)) {
         pa_tasks_refresh();
         if (g_pa.detail.open) {
             pa_detail_refresh();
@@ -308,12 +536,24 @@ void pa_ui_sync(void)
         pa_quotas_refresh();
     }
     if (ch & PA_CH_NOTIFY) {
-        pa_overlay_refresh();
+        pa_overlay_refresh(); /* wakes the screen itself when it shows a card */
+    } else if (ch & (PA_CH_TASKS | PA_CH_RESPOND)) {
+        pa_overlay_tasks_changed();
     }
     if (ch & (PA_CH_CONN | PA_CH_OTA)) {
         pa_overlay_conn();
     }
+    if (g_pa.pwr == PA_PWR_AMBIENT) {
+        pa_ambient_tick();
+    }
     status_refresh();
+    hdr_refresh();
+}
+
+void pa_ui_refresh_chrome(void)
+{
+    status_refresh();
+    hdr_refresh();
 }
 
 static void scr_gesture(lv_event_t *e)
@@ -328,9 +568,9 @@ void pa_ui_create(void)
     g_pa.scr = lv_display_get_screen_active(g_pa.disp);
     lv_obj_t *scr = g_pa.scr;
     lv_obj_clean(scr);
-    lv_obj_set_style_bg_color(scr, lv_color_black(), 0);
+    pa_bg_color(scr, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
-    lv_obj_set_style_text_color(scr, lv_color_hex(PA_C_TEXT), 0);
+    pa_text_color(scr, lv_color_hex(PA_C_TEXT), 0);
     lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(scr, scr_gesture, LV_EVENT_PRESSED, NULL);
 
@@ -360,11 +600,13 @@ void pa_ui_create(void)
     }
     status_create(g_pa.root);
     pa_detail_create(g_pa.root);
+    hdr_create();
     pa_overlay_create();
+    pa_ambient_create();
     place_dots();
 
     g_pa.anim_timer = lv_timer_create(anim_timer_cb, PEBBLE_CFG_ANIM_PERIOD_MS, NULL);
     g_pa.sec_timer = lv_timer_create(sec_timer_cb, 1000, NULL);
-    apply_brightness();
+    pa_ui_apply_settings();
     pa_ui_sync();
 }

@@ -65,7 +65,21 @@ bool pebble_bridge_connected(void);
 /* ---- device HTTP API ---- */
 void pebble_http_start(void);
 
+/* ---- crash reports (pebble_crash.c) ---- */
+void pebble_crash_init(void);             /* early in app_main: read and clear the RTC record */
+const char *pebble_crash_report(void);    /* hal->crash_report */
+const char *pebble_crash_last(bool *sent); /* this boot's crash frame or NULL (diagnostics) */
+const char *pebble_crash_coredump_status(void);
+bool pebble_crash_debug_trigger(const char *kind); /* "panic" | "abort" | "wdt" (debug builds) */
+
+/* ---- power (pebble_power.c) ---- */
+void pebble_power_init(void);
+void pebble_power_panel(bool on);         /* panel on: full speed, no light sleep */
+void pebble_power_hold(bool hold);        /* e.g. during OTA */
+void pebble_power_json(cJSON *o);
+
 /* ---- misc ---- */
+size_t pebble_heap_mark(int i);           /* internal free at boot stages 0..3 (diagnostics) */
 const pebble_hal_t *pebble_hal(void);
 char *pebble_info_json(bool extended);    /* malloc'd, caller frees */
 void pebble_mark_app_valid(const char *reason);

@@ -75,7 +75,7 @@ static void place_text(lv_obj_t *o, int32_t y)
     if (L->round) {
         lv_obj_align(o, LV_ALIGN_TOP_MID, 0, y);
     } else {
-        lv_obj_align(o, LV_ALIGN_TOP_LEFT, L->orb_cx + L->ring_r + 12, y);
+        lv_obj_align(o, LV_ALIGN_TOP_LEFT, L->orb_cx + L->orb_r + 18, y);
     }
 }
 
@@ -89,6 +89,165 @@ static lv_obj_t *text_label(lv_obj_t *parent, const lv_font_t *f, uint32_t color
     return l;
 }
 
+static const pa_window_t *session_window(const pa_quota_t *q);
+
+/* ---- rect profile: compact task rows + quota bars ------------------------------------------ */
+
+#define ROW_Y0  104
+#define ROW_H   26
+#define BAR_H   15
+#define BARS_Y1 226 /* bottom of the bar block (page dots sit below) */
+
+static void create_rect_lists(lv_obj_t *tile)
+{
+    const pa_layout_t *L = &g_pa.L;
+    int32_t w = L->w - 16;
+    for (int i = 0; i < PA_HOME_ROWS; i++) {
+        lv_obj_t *r = pa_box(tile);
+        H.rows[i] = r;
+        lv_obj_set_size(r, w, ROW_H - 2);
+        lv_obj_set_pos(r, 8, ROW_Y0 + i * ROW_H);
+        lv_obj_set_style_radius(r, 8, 0);
+        pa_bg_color(r, lv_color_hex(PA_C_SURFACE), 0);
+        lv_obj_set_style_bg_opa(r, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_side(r, LV_BORDER_SIDE_LEFT, 0);
+        H.row_dot[i] = pa_circle(r, 7, lv_color_hex(PA_C_RUN));
+        lv_obj_align(H.row_dot[i], LV_ALIGN_LEFT_MID, 9, 0);
+        H.row_title[i] = pa_label(r, L->f_small, PA_C_TEXT);
+        pa_label_oneline(H.row_title[i], w - 24 - 82);
+        lv_obj_align(H.row_title[i], LV_ALIGN_LEFT_MID, 22, 0);
+        H.row_meta[i] = pa_label(r, L->f_tiny, PA_C_TEXT2);
+        pa_label_oneline(H.row_meta[i], 76);
+        lv_obj_set_style_text_align(H.row_meta[i], LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_align(H.row_meta[i], LV_ALIGN_RIGHT_MID, -8, 0);
+        lv_obj_add_flag(r, LV_OBJ_FLAG_HIDDEN);
+    }
+    H.more = pa_label(tile, L->f_tiny, PA_C_TEXT3);
+    for (int i = 0; i < PA_HOME_BARS; i++) {
+        H.bar_name[i] = pa_label(tile, L->f_tiny, PA_C_TEXT2);
+        pa_label_oneline(H.bar_name[i], 70);
+        H.bar[i] = lv_bar_create(tile);
+        lv_obj_remove_flag(H.bar[i], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(H.bar[i], LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
+        lv_obj_set_size(H.bar[i], L->w - 16 - 70 - 64, 6);
+        pa_bg_color(H.bar[i], lv_color_hex(PA_C_TRACK), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(H.bar[i], LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_set_style_radius(H.bar[i], 3, LV_PART_MAIN);
+        lv_obj_set_style_radius(H.bar[i], 3, LV_PART_INDICATOR);
+        lv_bar_set_range(H.bar[i], 0, 100);
+        H.bar_pct[i] = pa_label(tile, L->f_tiny, PA_C_TEXT);
+        pa_label_oneline(H.bar_pct[i], 56);
+        lv_obj_set_style_text_align(H.bar_pct[i], LV_TEXT_ALIGN_RIGHT, 0);
+    }
+}
+
+static int rect_rank(const pa_task_t *t)
+{
+    if (pa_task_needs_user(t)) {
+        return 0;
+    }
+    if (pa_phase_is_active(t->phase)) {
+        return t->phase == PA_PHASE_QUEUED ? 2 : 1;
+    }
+    return t->phase == PA_PHASE_LIMITED ? 3 : t->phase == PA_PHASE_FAILED ? 4 : 5;
+}
+
+static void refresh_rect_lists(int64_t now)
+{
+    const pa_model_t *m = &g_pa.model;
+    const pa_layout_t *L = &g_pa.L;
+    /* Quota bars: worst window per provider (session first), bottom-up. */
+    int nb = LV_MIN((int)m->n_quotas, PA_HOME_BARS);
+    int bars_top = BARS_Y1 - nb * BAR_H;
+    for (int i = 0; i < PA_HOME_BARS; i++) {
+        bool on = i < nb;
+        pa_show(H.bar_name[i], on);
+        pa_show(H.bar[i], on);
+        pa_show(H.bar_pct[i], on);
+        if (!on) {
+            continue;
+        }
+        const pa_quota_t *q = &m->quotas[i];
+        const pa_window_t *w = session_window(q);
+        int used = (w && w->used >= 0) ? w->used : 0;
+        int y = bars_top + i * BAR_H;
+        lv_obj_set_pos(H.bar_name[i], 12, y);
+        lv_obj_set_pos(H.bar[i], 12 + 70, y + 5);
+        lv_obj_set_pos(H.bar_pct[i], L->w - 12 - 56, y);
+        pa_label_set(H.bar_name[i], q->label);
+        pa_text_color(H.bar_name[i], pa_provider_color(q->provider), 0);
+        lv_bar_set_value(H.bar[i], q->status == PA_QSTAT_UNAVAILABLE ? 0 : used, LV_ANIM_OFF);
+        pa_bg_color(H.bar[i], pa_usage_color(q->provider, used), LV_PART_INDICATOR);
+        lv_obj_set_style_bg_opa(H.bar[i], q->status == PA_QSTAT_OK ? LV_OPA_COVER : LV_OPA_40, LV_PART_INDICATOR);
+        char p[24];
+        if (q->status == PA_QSTAT_UNAVAILABLE || !w || w->used < 0) {
+            snprintf(p, sizeof(p), "--");
+        } else {
+            snprintf(p, sizeof(p), "%s %d%%", w->label, w->used);
+        }
+        pa_label_set(H.bar_pct[i], p);
+        pa_text_color(H.bar_pct[i], lv_color_hex(used >= 75 ? (used >= 90 ? PA_C_ERR : PA_C_ATT)
+                                                                            : PA_C_TEXT2), 0);
+    }
+
+    /* Task rows: top-level tasks, needs-you first, as many as fit above the bars. */
+    int fit = LV_MIN(PA_HOME_ROWS, (bars_top - 4 - ROW_Y0) / ROW_H);
+    uint8_t idx[PA_MAX_TASKS];
+    int n = 0;
+    for (int rk = 0; rk <= 5; rk++) {
+        for (int i = 0; i < m->n_tasks; i++) {
+            const pa_task_t *t = &m->tasks[i];
+            bool child = t->parent[0] && pa_model_task_index(m, t->parent) >= 0;
+            if (!child && rect_rank(t) == rk) {
+                idx[n++] = (uint8_t)i;
+            }
+        }
+    }
+    for (int i = 0; i < PA_HOME_ROWS; i++) {
+        bool on = i < n && i < fit;
+        pa_show(H.rows[i], on);
+        if (!on) {
+            continue;
+        }
+        const pa_task_t *t = &m->tasks[idx[i]];
+        bool att = pa_task_needs_user(t);
+        lv_color_t pc = pa_phase_color(att ? PA_PHASE_WAITING_APPROVAL : t->phase);
+        pa_bg_color(H.row_dot[i], pc, 0);
+        lv_obj_set_style_border_width(H.rows[i], att ? 3 : 0, 0);
+        lv_obj_set_style_border_color(H.rows[i], pc, 0);
+        pa_label_set(H.row_title[i], t->title[0] ? t->title : t->project);
+        pa_text_color(H.row_title[i],
+                                    lv_color_hex(pa_phase_is_settled(t->phase) ? PA_C_TEXT2 : PA_C_TEXT), 0);
+        char mt[32];
+        if (att) {
+            snprintf(mt, sizeof(mt), "%s", t->req_kind == PA_REQ_QUESTION || t->phase == PA_PHASE_WAITING_INPUT
+                                               ? "INPUT" : "APPROVE");
+        } else if (pa_phase_is_active(t->phase) && t->started && now > 0) {
+            char d[16];
+            pa_fmt_duration(d, sizeof(d), now - t->started);
+            snprintf(mt, sizeof(mt), "%s%s", t->children > 0 ? "+sub  " : "", d);
+        } else if (t->phase == PA_PHASE_LIMITED && t->limit_reset && now > 0) {
+            char d[16];
+            pa_fmt_duration_short(d, sizeof(d), t->limit_reset - now);
+            snprintf(mt, sizeof(mt), "resets %s", d);
+        } else {
+            snprintf(mt, sizeof(mt), "%s", pa_phase_label(t->phase));
+        }
+        pa_label_set(H.row_meta[i], mt);
+        pa_text_color(H.row_meta[i], pa_phase_is_active(t->phase) && !att ? lv_color_hex(PA_C_TEXT2) : pc,
+                                    0);
+    }
+    char more[24] = "";
+    int shown = LV_MIN(n, fit);
+    if (n > shown) {
+        snprintf(more, sizeof(more), "+%d more", n - shown);
+    }
+    pa_label_set(H.more, more);
+    lv_obj_align(H.more, LV_ALIGN_TOP_RIGHT, -10, L->sub_y + 1);
+    /* the sub line makes room for "+N more" */
+    pa_label_oneline(H.sub, L->text_w - (more[0] ? 56 : 0));
+}
+
 void pa_home_create(lv_obj_t *tile)
 {
     const pa_layout_t *L = &g_pa.L;
@@ -98,7 +257,9 @@ void pa_home_create(lv_obj_t *tile)
     /* Always full-screen at (0,0): a smaller RGB565 canvas rendered garbage after a few seconds
      * in optimised builds (LVGL 9.5, rect layout); the full-screen one is also what round uses. */
     int32_t bw = L->w, bh = L->h;
-    H.bezel_buf = lv_draw_buf_create((uint32_t)bw, (uint32_t)bh, LV_COLOR_FORMAT_RGB565, LV_STRIDE_AUTO);
+    /* Rect shows quota bars instead of rings: no bezel canvas (saves w*h*2 bytes). */
+    H.bezel_buf = L->round ? lv_draw_buf_create((uint32_t)bw, (uint32_t)bh, LV_COLOR_FORMAT_RGB565, LV_STRIDE_AUTO)
+                           : NULL;
     H.bezel = lv_canvas_create(tile);
     lv_obj_add_flag(H.bezel, LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
     if (H.bezel_buf) {
@@ -110,6 +271,15 @@ void pa_home_create(lv_obj_t *tile)
     lv_obj_add_flag(H.bezel, LV_OBJ_FLAG_HIDDEN);
 
     H.top = text_label(tile, L->f_small, PA_C_TEXT3, L->top_y);
+    if (L->round) {
+        /* Local time: small and quiet at 12 o'clock, inside the quota rings. */
+        H.clock = pa_label(tile, L->f_mid, PA_C_TEXT2);
+        lv_obj_set_style_text_letter_space(H.clock, 1, 0);
+        lv_obj_align(H.clock, LV_ALIGN_TOP_MID, 0, L->h * 36 / 466);
+        pa_moon_create(&H.moon, tile, L->h * 15 / 466, PA_C_TEXT2);
+    } else {
+        lv_obj_add_flag(H.top, LV_OBJ_FLAG_HIDDEN); /* the header shows hosts and the clock */
+    }
 
     int32_t B = box_size();
     H.orb_box = pa_box(tile);
@@ -137,7 +307,7 @@ void pa_home_create(lv_obj_t *tile)
     for (int i = 0; i < 2; i++) {
         H.eye[i] = pa_box(H.orb);
         lv_obj_set_style_radius(H.eye[i], LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(H.eye[i], lv_color_hex(0x07080A), 0);
+        pa_bg_color(H.eye[i], lv_color_hex(0x07080A), 0);
         lv_obj_set_style_bg_opa(H.eye[i], 235, 0);
 
         H.smile[i] = plain_arc(H.orb, r * 36 / 100, LV_MAX(3, r / 13));
@@ -180,11 +350,14 @@ void pa_home_create(lv_obj_t *tile)
     lv_obj_set_style_pad_bottom(H.head_word, L->round ? 5 : 3, 0);
     place_text(H.head_row, L->head_y - (L->round ? 30 : 20));
 
-    H.sub = text_label(tile, L->f_body, PA_C_TEXT2, L->sub_y);
+    H.sub = text_label(tile, L->round ? L->f_body : L->f_small, PA_C_TEXT2, L->sub_y);
     H.third = text_label(tile, L->f_small, PA_C_TEXT3, L->third_y);
     if (L->round) {
         pa_label_oneline(H.third, L->text_w * 84 / 100); /* the circle narrows here */
         place_text(H.third, L->third_y);
+    } else {
+        lv_obj_add_flag(H.third, LV_OBJ_FLAG_HIDDEN);
+        create_rect_lists(tile);
     }
 
     H.mood = PA_MOOD_IDLE;
@@ -226,6 +399,9 @@ static void refresh_rings(void)
 {
     const pa_model_t *m = &g_pa.model;
     const pa_layout_t *L = &g_pa.L;
+    if (!L->round) {
+        return;
+    }
     if (!H.bezel_buf || m->n_quotas == 0) {
         lv_obj_add_flag(H.bezel, LV_OBJ_FLAG_HIDDEN);
         return;
@@ -298,7 +474,7 @@ static void refresh_sats(const pa_summary_t *s)
     H.n_sats = n;
     for (int i = 0; i < PA_MAX_SATS; i++) {
         if (i < n) {
-            lv_obj_set_style_bg_color(H.sats[i], pa_provider_color(H.sat_provider[i]), 0);
+            pa_bg_color(H.sats[i], pa_provider_color(H.sat_provider[i]), 0);
             lv_obj_remove_flag(H.sats[i], LV_OBJ_FLAG_HIDDEN);
         } else {
             lv_obj_add_flag(H.sats[i], LV_OBJ_FLAG_HIDDEN);
@@ -343,7 +519,7 @@ static void set_headline(const char *num, const char *word, uint32_t num_color)
     if (num && num[0]) {
         lv_obj_remove_flag(H.head_num, LV_OBJ_FLAG_HIDDEN);
         pa_label_set(H.head_num, num);
-        lv_obj_set_style_text_color(H.head_num, lv_color_hex(num_color), 0);
+        pa_text_color(H.head_num, lv_color_hex(num_color), 0);
         lv_obj_set_style_text_font(H.head_word, L->f_head, 0);
         lv_obj_set_style_pad_bottom(H.head_word, L->round ? 5 : 3, 0);
     } else {
@@ -391,6 +567,7 @@ static void task_line(char *buf, size_t n, const pa_task_t *t)
 void pa_home_refresh(uint32_t changes, const pa_transitions_t *tr)
 {
     const pa_model_t *m = &g_pa.model;
+    const pa_layout_t *L = &g_pa.L;
     int64_t now = pa_now();
     pa_summary_t s;
     pa_model_summarize(m, now, g_pa.cfg.recent_s, &s);
@@ -520,13 +697,31 @@ void pa_home_refresh(uint32_t changes, const pa_transitions_t *tr)
         }
     }
 
+    if (!L->round) {
+        /* The rows below already list the tasks: the line under the headline adds what they don't. */
+        if (!s.attention && m->conn == PA_CONN_CONNECTED && (third[0] || s.running)) {
+            snprintf(sub, sizeof(sub), "%s", third);
+            sub_col = third_col;
+        }
+        refresh_rect_lists(now);
+    } else {
+        char clk[8];
+        pa_clock_text(clk, sizeof(clk));
+        pa_label_set(H.clock, clk);
+        pa_show(H.moon.root, g_pa.quiet && clk[0]);
+        if (g_pa.quiet && clk[0]) {
+            lv_obj_update_layout(H.clock);
+            lv_obj_align_to(H.moon.root, H.clock, LV_ALIGN_OUT_LEFT_MID, -8, 0);
+        }
+    }
+
     set_headline(num, word, num_col);
     pa_label_set(H.sub, sub);
-    lv_obj_set_style_text_color(H.sub, lv_color_hex(sub_col), 0);
+    pa_text_color(H.sub, lv_color_hex(sub_col), 0);
     pa_label_set(H.third, third);
-    lv_obj_set_style_text_color(H.third, lv_color_hex(third_col), 0);
+    pa_text_color(H.third, lv_color_hex(third_col), 0);
     pa_label_set(H.top, top);
-    lv_obj_set_style_text_color(H.top, lv_color_hex(top_col), 0);
+    pa_text_color(H.top, lv_color_hex(top_col), 0);
 
     if (s.attention) {
         char b[8];
@@ -612,7 +807,7 @@ void pa_home_anim(uint32_t ms)
     set_opa_if(H.halo[1], (lv_opa_t)echo_opa);
 
     /* Ripples (completion / failure / attention). */
-    int32_t maxd = (L->round ? L->ring_r - 34 : L->ring_r) * 2;
+    int32_t maxd = (L->round ? L->ring_r - 34 : L->ring_r + 14) * 2;
     if (maxd > box_size()) {
         maxd = box_size();
     }

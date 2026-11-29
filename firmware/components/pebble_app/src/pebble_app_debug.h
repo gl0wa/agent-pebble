@@ -6,6 +6,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #include "pa_model.h"
 
@@ -18,6 +19,12 @@ bool pebble_app_debug_open_detail(const char *task_id); /* NULL = first task in 
 void pebble_app_debug_dismiss(void); /* dismiss (and ack) every queued notification */
 const pa_model_t *pebble_app_debug_model(void);
 bool pebble_app_debug_is_dimmed(void);
+int pebble_app_debug_power(void); /* 0 active, 1 dim, 2 ambient, 3 off */
+/* Screen centre of option button i in the visible respond panel (notification first, else detail). */
+bool pebble_app_debug_option_center(int i, int32_t *x, int32_t *y);
+/* Screen centre of subagent row i in task detail (scrolls it into view). */
+bool pebble_app_debug_child_center(int i, int32_t *x, int32_t *y);
+const char *pebble_app_debug_detail_task(void); /* NULL when detail is closed */
 
 #ifdef __cplusplus
 }
