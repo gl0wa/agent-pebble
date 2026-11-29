@@ -135,8 +135,14 @@ void pebble_app_on_connection(pebble_conn_state_t state, const char *detail)
         if (!g_pa.hal->kv_get || !g_pa.hal->kv_get("device_id", id, sizeof(id)) || !id[0]) {
             strcpy(id, "pebble");
         }
+        /* Transport v2: the enrolled identity (read-only platform keys; absent on v1/sim). */
+        char uid[40] = "", gen[12] = "";
+        if (g_pa.hal->kv_get) {
+            g_pa.hal->kv_get("dev_uid", uid, sizeof(uid));
+            g_pa.hal->kv_get("enroll_gen", gen, sizeof(gen));
+        }
         char buf[PA_TX_BUF];
-        pa_send(buf, pa_proto_fmt_hello(buf, sizeof(buf), &g_pa.hal->info, id));
+        pa_send(buf, pa_proto_fmt_hello(buf, sizeof(buf), &g_pa.hal->info, id, uid, (uint32_t)strtoul(gen, NULL, 10)));
         /* v1.1: report how the previous boot ended, once, right after hello. */
         const char *crash = g_pa.hal->crash_report ? g_pa.hal->crash_report() : NULL;
         if (crash && crash[0]) {

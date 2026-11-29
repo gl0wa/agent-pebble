@@ -20,7 +20,7 @@ extern "C" {
 
 #define PA_PROTO_VERSION   1
 #define PA_MAX_FRAME_BYTES (16 * 1024) /* protocol.md: bridge MUST keep frames <= 16 KiB */
-#define PA_TX_BUF          256         /* every device -> bridge frame fits in this */
+#define PA_TX_BUF          320         /* every device -> bridge frame fits in this */
 
 typedef enum {
     PA_RX_OK = 0,      /* handled */
@@ -62,17 +62,22 @@ pa_vintent_t pa_proto_vintent(const char *s);
 const char *pa_proto_vintent_name(pa_vintent_t i); /* "auto" for PA_VI_NONE */
 
 /* Device → bridge encoders. Return length written (excluding NUL) or 0 if it did not fit. */
-size_t pa_proto_fmt_hello(char *buf, size_t n, const pebble_board_info_t *info, const char *device_id);
+/* `uid`/`gen`: transport v2 enrollment (32 hex device_id, generation); NULL or invalid = v1 hello. */
+size_t pa_proto_fmt_hello(char *buf, size_t n, const pebble_board_info_t *info, const char *device_id,
+                          const char *uid, uint32_t gen);
 size_t pa_proto_fmt_pong(char *buf, size_t n);
 size_t pa_proto_fmt_ack(char *buf, size_t n, const char *notify_id);
 size_t pa_proto_fmt_focus(char *buf, size_t n, const char *task_id_or_null);
-/* v1.1 `respond` (only for a request that carried `options`). */
-size_t pa_proto_fmt_respond(char *buf, size_t n, const char *task_id, const char *request_id, const char *option_id);
+/* `respond` (only for a request that carried `options` and an `offer`, which it echoes). */
+size_t pa_proto_fmt_respond(char *buf, size_t n, const char *task_id, const char *request_id, const char *option_id,
+                            const char *offer);
 size_t pa_proto_fmt_status(char *buf, size_t n, int batt, bool charging, int rssi, uint32_t uptime_s);
 /* v1.2 voice. `mode` is an intent or PA_VI_NONE for "auto"; task and project may be NULL. */
 size_t pa_proto_fmt_voice_start(char *buf, size_t n, const char *id, pa_vintent_t mode, const char *task);
 size_t pa_proto_fmt_voice_end(char *buf, size_t n, const char *id, bool cancel);
-size_t pa_proto_fmt_voice_confirm(char *buf, size_t n, const char *id, const char *action, const char *project);
+/* `offer` (optional) echoes the transcript's single-use offer. */
+size_t pa_proto_fmt_voice_confirm(char *buf, size_t n, const char *id, const char *action, const char *project,
+                                  const char *offer);
 
 #ifdef __cplusplus
 }

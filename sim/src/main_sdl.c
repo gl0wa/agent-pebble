@@ -107,10 +107,10 @@ static void inject_options(void)
              "{\"t\":\"task\",\"seq\":%u,\"task\":{\"id\":\"t_opt\",\"env\":\"mac\",\"project\":\"demo-app\","
              "\"title\":\"Deploy preview build\",\"phase\":\"waiting_approval\",\"provider\":\"claude\","
              "\"model\":\"Model X\",\"started\":%lld,\"request\":{\"id\":\"r_opt%u\",\"kind\":\"approval\","
-             "\"summary\":\"Run command: make deploy-preview\",\"blocking\":true,\"options\":["
-             "{\"id\":\"accept\",\"label\":\"Approve\"},{\"id\":\"acceptForSession\",\"label\":\"Always\"},"
-             "{\"id\":\"decline\",\"label\":\"Deny\"}]}}}",
-             s_seq++, (long long)sim_now() - 40, s_nid);
+             "\"summary\":\"Run: make deploy-preview\",\"detail\":\"Builds the site and uploads it to the preview "
+             "bucket. Directory: web\",\"blocking\":true,\"offer\":\"%032x\",\"options\":["
+             "{\"id\":\"accept\",\"label\":\"Approve\"},{\"id\":\"decline\",\"label\":\"Deny\"}]}}}",
+             s_seq++, (long long)sim_now() - 40, s_nid, s_nid);
     send_frame(b);
     snprintf(b, sizeof(b),
              "{\"t\":\"notify\",\"id\":\"n_sim%u\",\"task\":\"t_opt\",\"level\":\"attention\","

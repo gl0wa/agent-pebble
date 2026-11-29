@@ -423,7 +423,7 @@ static void on_confirm(int option)
         return;
     }
     char buf[PA_TX_BUF];
-    size_t n = pa_proto_fmt_voice_confirm(buf, sizeof(buf), V.id, v->actions_v[option].id, proj);
+    size_t n = pa_proto_fmt_voice_confirm(buf, sizeof(buf), V.id, v->actions_v[option].id, proj, v->offer);
     if (!n || !can_send() || !g_pa.hal->send(buf, n)) {
         pa_resp_ui_message(&V.resp, false, false, "Not connected");
         set_state(PA_V_ERR);

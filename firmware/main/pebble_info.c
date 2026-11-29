@@ -17,7 +17,8 @@ char *pebble_info_json(bool extended)
     bool provisioned = pebble_config_provisioned();
 
     cJSON *o = cJSON_CreateObject();
-    cJSON_AddStringToObject(o, "device", pebble_device_id());
+    cJSON_AddStringToObject(o, "device", pebble_device_id()); /* label, also as "label" (v2) */
+    cJSON_AddStringToObject(o, "label", pebble_device_id());
     cJSON_AddStringToObject(o, "board", hal->info.board_id ? hal->info.board_id : "?");
     cJSON_AddStringToObject(o, "fw", hal->info.fw_version ? hal->info.fw_version : "?");
     cJSON_AddStringToObject(o, "wifi", pebble_net_wifi_state());
@@ -32,6 +33,14 @@ char *pebble_info_json(bool extended)
     cJSON_AddBoolToObject(o, "bridge_connected", pebble_bridge_connected());
     cJSON_AddBoolToObject(o, "provisioned", provisioned);
     memset(&cfg, 0, sizeof(cfg));
+    char dev[33];
+    pebble_config_ids(dev, NULL);
+    cJSON_AddBoolToObject(o, "enrolled", dev[0] != 0);
+    if (dev[0]) {
+        cJSON_AddStringToObject(o, "device_id", dev); /* sent in clear as the PSK identity anyway */
+        cJSON_AddNumberToObject(o, "gen", pebble_config_gen());
+    }
+    cJSON_AddNumberToObject(o, "tv", 2);
 
     if (extended) {
         const esp_partition_t *running = esp_ota_get_running_partition();
@@ -73,6 +82,7 @@ char *pebble_info_json(bool extended)
             }
         }
         pebble_bridge_json(o);
+        pebble_ota_json(o);
         pebble_ble_prov_json(o);
         pebble_power_json(o);
         pebble_board_info_json(o);

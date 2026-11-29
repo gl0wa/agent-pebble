@@ -263,8 +263,9 @@ pebble.enroll {"v":2,"gen":3,"bridge_id":"…","device_id":"…","k_link":"…",
 
 ### OTA (review #8–#10)
 - The device verifies the full streamed length and the digest, then `esp_ota_end` (RSA-PSS-3072 signature against the
-  running app's key), then the board id and version from the signed custom app descriptor `pebble_app_desc_t`
-  `{magic "PBDS", ver 1, board_id[24], seq u32}`. Only after all of that does it call `esp_ota_set_boot_partition`.
+  running app's key), then the board id and version from the signed custom app descriptor `pebble_app_desc_t`:
+  36 bytes, little-endian, at image offset 288. Fields: `magic "PBDS"`, `ver u32 = 1`, `board_id char[24]` (NUL-padded) and `seq u32`
+  (derived from `firmware/version.txt` as major·10000 + minor·1000 + patch, so 0.3.0 → 3000). Only after all of that does it call `esp_ota_set_boot_partition`.
 - Version floor: `seq` must be at least `max(running seq, NVS floor)` unless `allow-downgrade` is set (developer builds only).
 - The image is marked valid after 30 s of sustained local health **and** either a completed v2 session or a local confirmation.
   It rolls back at 120 s if it is still unhealthy.
@@ -276,5 +277,6 @@ pebble.enroll {"v":2,"gen":3,"bridge_id":"…","device_id":"…","k_link":"…",
   - `detail`: ≤ 280 bytes, redacted. Secrets, home paths, tokens and URLs with credentials are masked before projection.
 - `options` is present only when the device has the `respond` grant **and** the context is complete. Otherwise the
   request is shown read-only.
+- `voice.transcript` may carry an `offer`, which `voice.confirm` echoes. Voice mutations follow the same single-use rules.
 - `respond` adds `"offer"`. The bridge consumes the offer atomically before dispatching. Session-wide and always-allow
   options are never offered to devices.

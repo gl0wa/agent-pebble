@@ -129,3 +129,24 @@ add_test(NAME screenshots
 set_tests_properties(screenshots PROPERTIES WORKING_DIRECTORY "${REPO_ROOT}")
 # Every fixture must replay cleanly (no malformed frames) on both boards.
 add_test(NAME fixtures COMMAND pebble_shot --lint-fixtures "${REPO_ROOT}/protocol/fixtures")
+
+# Transport v2 device record rules (pebble_enroll.c) and HTTP MACs (pebble_http_auth.c) against the vectors shared with the bridge
+# (protocol/vectors/http-v2.json). Needs mbedTLS 3 on the host (macOS: brew install mbedtls@3).
+find_path(PEBBLE_MBEDTLS_INC mbedtls/md.h HINTS /opt/homebrew/opt/mbedtls@3/include /usr/local/opt/mbedtls@3/include)
+find_library(PEBBLE_MBEDCRYPTO mbedcrypto HINTS /opt/homebrew/opt/mbedtls@3/lib /usr/local/opt/mbedtls@3/lib)
+if(PEBBLE_MBEDTLS_INC AND PEBBLE_MBEDCRYPTO)
+    add_executable(test_http_auth tests/test_http_auth.c "${REPO_ROOT}/firmware/main/pebble_http_auth.c")
+    target_include_directories(test_http_auth PRIVATE "${REPO_ROOT}/firmware/main" "${PEBBLE_MBEDTLS_INC}")
+    target_link_libraries(test_http_auth PRIVATE cjson "${PEBBLE_MBEDCRYPTO}")
+    target_compile_options(test_http_auth PRIVATE ${PEBBLE_WARNINGS})
+    target_compile_definitions(test_http_auth PRIVATE PEBBLE_REPO_ROOT="${REPO_ROOT}")
+    add_test(NAME http_auth COMMAND test_http_auth)
+    add_executable(test_enroll tests/test_enroll.c "${REPO_ROOT}/firmware/main/pebble_enroll.c"
+        "${REPO_ROOT}/firmware/main/pebble_http_auth.c")
+    target_include_directories(test_enroll PRIVATE "${REPO_ROOT}/firmware/main" "${PEBBLE_MBEDTLS_INC}")
+    target_link_libraries(test_enroll PRIVATE cjson "${PEBBLE_MBEDCRYPTO}" m)
+    target_compile_options(test_enroll PRIVATE ${PEBBLE_WARNINGS})
+    add_test(NAME enroll COMMAND test_enroll)
+else()
+    message(WARNING "mbedTLS 3 not found: skipping the http_auth vector test")
+endif()

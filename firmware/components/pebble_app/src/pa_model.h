@@ -17,6 +17,17 @@
 extern "C" {
 #endif
 
+/* Large static state (the model, decode scratch) lives in PSRAM on the device when the build allows
+ * it: internal RAM is the scarce resource there. sdkconfig.h is plain macros, not a platform API. */
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
+#if defined(CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY) && CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
+#define PA_EXT_BSS __attribute__((section(".ext_ram.bss")))
+#else
+#define PA_EXT_BSS
+#endif
+
 #define PA_MAX_TASKS   24
 #define PA_MAX_QUOTAS  8
 #define PA_MAX_WINDOWS 4
@@ -33,6 +44,8 @@ extern "C" {
 #define PA_MODEL_SZ    25
 #define PA_LABEL_SZ    25
 #define PA_SUMMARY_SZ  97
+#define PA_RDETAIL_SZ  281 /* request.detail (transport v2) */
+#define PA_OFFER_SZ    33  /* request.offer / voice offer: 32 lowercase hex */
 #define PA_NTEXT_SZ    129
 #define PA_DETAIL_SZ   48
 #define PA_MAX_OPTIONS 4   /* request.options (v1.1) */
@@ -83,7 +96,9 @@ typedef struct {
     bool req_blocking;
     char req_id[PA_ID_SZ];
     char req_summary[PA_SUMMARY_SZ];
-    uint8_t n_options; /* v1.1: > 0 only when the device may `respond` */
+    char req_detail[PA_RDETAIL_SZ]; /* v2: redacted context, may be empty */
+    char req_offer[PA_OFFER_SZ];    /* v2: single-use offer, echoed in `respond` */
+    uint8_t n_options; /* > 0 only when the device may `respond`: options plus a valid offer */
     pa_option_t options[PA_MAX_OPTIONS];
     int16_t children; /* -1 = unknown */
 } pa_task_t;
@@ -236,6 +251,7 @@ typedef struct {
     pa_option_t actions_v[PA_VOICE_ACTIONS];
     uint8_t n_projects;
     pa_vproject_t projects[PA_VOICE_PROJECTS];
+    char offer[PA_OFFER_SZ]; /* optional; echoed in voice.confirm when present */
     bool ok;
     char error[PA_ERR_SZ];
     uint32_t count; /* bumps on every voice.* frame */

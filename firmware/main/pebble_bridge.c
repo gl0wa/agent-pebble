@@ -1,7 +1,13 @@
 /*
  * Bridge WebSocket client (docs/protocol.md): resolve the bridge (mDNS _agentpebble._tcp or a
- * configured host:port), connect to ws://host:port/device with a bearer token, reassemble large
- * frames and hand them to the app core under the LVGL lock. The app core produces hello, pong,
+ * configured host:port), connect to wss://host:port/device over TLS-PSK (transport v2), reassemble
+ * large frames and hand them to the app core under the LVGL lock.
+ *
+ * Transport v2 (docs/research/tls-psk-spike.md): TLS 1.2 only, ECDHE-PSK-CHACHA20-POLY1305 only, no
+ * certificate, no resumption. PSK identity = device_id hex, PSK = k_link. esp_websocket_client has no
+ * PSK option, so we build our own SSL + WS transports and pass them as ext_transport. Nothing from
+ * the bridge reaches the app core until its hello carries the enrolled bridge_id; a mismatch closes
+ * the session. Three consecutive failed handshakes with an unchanged config report "re-pair". The app core produces hello, pong,
  * status, ack and focus itself (hal->send); the platform only adds rate-limited `log` frames.
  *
  * One manager task owns the client. Sends from other tasks (the UI, the log hook, the microphone)
@@ -23,8 +29,14 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_tls.h"
+#include "esp_transport.h"
+#include "esp_transport_ssl.h"
+#include "esp_transport_ws.h"
 #include "esp_websocket_client.h"
+#include "mbedtls/ssl.h"
 #include "mdns.h"
+#include "pebble_http_auth.h"
 #include "lvgl.h"
 #include "pebble_board.h"
 #include "pebble_platform.h"
@@ -37,12 +49,14 @@
 #define LOG_TOKENS_MAX     5      /* log frames: burst of 5 ... */
 #define LOG_TOKEN_EVERY_MS 2000   /* ... then one per 2 s */
 #define AUTH_RETRY_S       60
+#define AUTH_FAIL_LIMIT    3      /* consecutive failed handshakes before "re-pair" */
 
 #define EV_CONNECTED    BIT0
 #define EV_DISCONNECTED BIT1
 #define EV_AUTH_FAILED  BIT2
 #define EV_RESTART      BIT3
 #define EV_TX           BIT4 /* a frame was queued for sending */
+#define EV_BAD_BRIDGE   BIT5 /* hello from a bridge other than the enrolled one */
 
 static const char *TAG = "bridge";
 
@@ -56,6 +70,11 @@ static EventGroupHandle_t s_ev;
 static QueueHandle_t s_txq;
 static esp_websocket_client_handle_t s_client;
 static volatile bool s_connected;
+static volatile bool s_hello_ok;     /* this session's bridge hello carried the enrolled bridge_id */
+static volatile bool s_hs_failed;    /* this session failed in the TLS handshake or WS upgrade */
+static bool s_v2_seen;
+static char s_bridge_id[33];         /* enrolled bridge_id hex for the current session */
+static const int k_suites[] = {MBEDTLS_TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256, 0};
 static volatile int64_t s_last_rx_us;
 static vprintf_like_t s_orig_vprintf;
 static struct {
@@ -114,6 +133,7 @@ bool pebble_bridge_send(const char *json, size_t len)
     return s_connected && enqueue(json, len);
 }
 
+
 bool pebble_bridge_send_bin(const void *data, size_t len)
 {
     bool ok = s_connected && len <= TX_BIN_MAX && enqueue_msg(data, len, true);
@@ -132,6 +152,13 @@ void pebble_bridge_json(cJSON *o)
     cJSON_AddNumberToObject(b, "rx_frames", s_bin.rx_frames);
     cJSON_AddNumberToObject(b, "rx_bytes", s_bin.rx_bytes);
     cJSON_AddNumberToObject(b, "txq_free", s_txq ? uxQueueSpacesAvailable(s_txq) : 0);
+    cJSON_AddStringToObject(o, "transport", "tls-psk");
+    cJSON_AddBoolToObject(o, "bridge_verified", s_hello_ok);
+}
+
+bool pebble_bridge_v2_session_seen(void)
+{
+    return s_v2_seen;
 }
 
 bool pebble_bridge_connected(void)
@@ -151,35 +178,49 @@ static void send_json(cJSON *obj)
 
 /* ---------------------------------------------------------------- receiving */
 
-/* Platform-level look at a frame before the app sees it: clock and rollback handshake.
- * The app core itself answers ping and sends hello/status/ack/focus through hal->send. */
-static void inspect_frame(const char *json, size_t len)
+/* Platform-level look at a frame before the app sees it: the bridge identity check and the clock.
+ * Returns false if the frame must not reach the app core. The app core itself answers ping and
+ * sends hello/status/ack/focus through hal->send. */
+static bool inspect_frame(const char *json, size_t len)
 {
-    if (len > 1024) {
-        return; /* state frames: nothing for the platform */
+    if (s_hello_ok && len > 1024) {
+        return true; /* state frames: nothing for the platform */
     }
     cJSON *o = cJSON_ParseWithLength(json, len);
-    if (!o) {
-        return;
-    }
     const cJSON *t = cJSON_GetObjectItemCaseSensitive(o, "t");
-    const cJSON *now = cJSON_GetObjectItemCaseSensitive(o, "now");
-    if (cJSON_IsNumber(now)) {
-        pebble_set_time_from_bridge((int64_t)now->valuedouble);
-    }
-    if (cJSON_IsString(t)) {
-        if (strcmp(t->valuestring, "hello") == 0) {
-            ESP_LOGI(TAG, "bridge hello");
-            pebble_mark_app_valid("bridge handshake");
+    bool is_hello = cJSON_IsString(t) && strcmp(t->valuestring, "hello") == 0;
+    bool pass = s_hello_ok;
+    if (is_hello) {
+        const cJSON *bid = cJSON_GetObjectItemCaseSensitive(o, "bridge_id");
+        bool match = cJSON_IsString(bid) && pebble_is_lhex(bid->valuestring, 32) &&
+                     pebble_ct_eq(bid->valuestring, s_bridge_id, 32);
+        if (match) {
+            if (!s_hello_ok) {
+                ESP_LOGI(TAG, "bridge hello verified (transport v2)");
+            }
+            s_hello_ok = pass = true;
+            s_v2_seen = true;
+            pebble_ota_session_ok();
+        } else {
+            ESP_LOGW(TAG, "hello from a bridge that is not the enrolled one: closing");
+            s_hello_ok = pass = false;
+            xEventGroupSetBits(s_ev, EV_BAD_BRIDGE);
         }
     }
+    const cJSON *now = cJSON_GetObjectItemCaseSensitive(o, "now");
+    if (pass && cJSON_IsNumber(now)) {
+        pebble_set_time_from_bridge((int64_t)now->valuedouble);
+    }
     cJSON_Delete(o);
+    return pass;
 }
 
 static void deliver(const char *json, size_t len)
 {
     s_last_rx_us = esp_timer_get_time();
-    inspect_frame(json, len);
+    if (!inspect_frame(json, len)) {
+        return;
+    }
     pebble_lvgl_lock();
     pebble_app_on_message(json, len);
     pebble_lvgl_unlock();
@@ -223,7 +264,7 @@ static void on_data(const esp_websocket_event_data_t *d)
     }
     if (in_bin) {
         /* Pieces of any size (and odd lengths) are fine: the player buffers bytes. */
-        if (d->data_len > 0) {
+        if (d->data_len > 0 && s_hello_ok) {
             s_bin.rx_bytes += d->data_len;
             pebble_board_audio_rx((const uint8_t *)d->data_ptr, d->data_len);
         }
@@ -271,10 +312,17 @@ static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *event_d
         xEventGroupSetBits(s_ev, EV_DISCONNECTED);
         break;
     case WEBSOCKET_EVENT_ERROR:
-        if (d && d->error_handle.esp_ws_handshake_status_code == 401) {
-            xEventGroupSetBits(s_ev, EV_AUTH_FAILED);
-        } else if (d && d->error_handle.esp_ws_handshake_status_code) {
-            ESP_LOGW(TAG, "handshake HTTP %d", d->error_handle.esp_ws_handshake_status_code);
+        /* A wrong or unknown PSK shows up as a TLS alert or a reset during the handshake; a refused
+         * WS upgrade as an HTTP status. A plain TCP connect failure (bridge down) does not count. */
+        if (d && !s_connected) {
+            const esp_websocket_error_codes_t *e = &d->error_handle;
+            bool tls = e->error_type == WEBSOCKET_ERROR_TYPE_TCP_TRANSPORT &&
+                       (e->esp_tls_last_esp_err == ESP_ERR_MBEDTLS_SSL_HANDSHAKE_FAILED || e->esp_tls_stack_err != 0);
+            if (tls || e->esp_ws_handshake_status_code) {
+                ESP_LOGW(TAG, "handshake failed (tls 0x%x/-0x%x, http %d)", e->esp_tls_last_esp_err,
+                         -e->esp_tls_stack_err, e->esp_ws_handshake_status_code);
+                s_hs_failed = true;
+            }
         }
         s_connected = false;
         xEventGroupSetBits(s_ev, EV_DISCONNECTED);
@@ -415,50 +463,64 @@ static void wait_restart_or(uint32_t seconds)
     xEventGroupWaitBits(s_ev, EV_RESTART, pdTRUE, pdFALSE, pdMS_TO_TICKS(seconds * 1000));
 }
 
-static void run_session(const target_t *t, const char *token, bool *auth_failed)
-{
-    char uri[128];
-    snprintf(uri, sizeof(uri), "ws://%s:%u%s", t->host, t->port, t->path);
-    char headers[100];
-    snprintf(headers, sizeof(headers), "Authorization: Bearer %s\r\n", token);
+typedef enum { SESSION_OTHER = 0, SESSION_VERIFIED, SESSION_AUTH_FAILED } session_res_t;
 
+/* One connection attempt and session. AUTH_FAILED (TLS/upgrade refused, or a foreign bridge_id)
+ * counts toward "re-pair"; VERIFIED means the bridge hello carried the enrolled bridge_id. */
+static session_res_t run_session(const target_t *t, const pebble_rec_t *rec)
+{
+    char uri[128], dev_hex[33];
+    snprintf(uri, sizeof(uri), "wss://%s:%u%s", t->host, t->port, t->path);
+    pebble_hex(rec->device_id, 16, dev_hex);
+    pebble_hex(rec->bridge_id, 16, s_bridge_id);
+    uint8_t key[32];
+    memcpy(key, rec->k_link, sizeof(key));
+    psk_hint_key_t psk = {.key = key, .key_size = sizeof(key), .hint = dev_hex};
+
+    esp_transport_handle_t ssl = esp_transport_ssl_init();
+    esp_transport_handle_t ws = ssl ? esp_transport_ws_init(ssl) : NULL;
     esp_websocket_client_config_t cfg = {
         .uri = uri,
-        .headers = headers,
+        .ext_transport = ws, /* no Authorization header: the PSK authenticates both ends */
         .buffer_size = WS_BUFFER,
-        .task_stack = 6144,
+        .task_stack = 6144, /* TLS 1.2: about 2.9 KB left at peak (spike) */
         .disable_auto_reconnect = true,
         .network_timeout_ms = 10000,
         .ping_interval_sec = 20,
         .pingpong_timeout_sec = 45,
     };
-    xEventGroupClearBits(s_ev, EV_CONNECTED | EV_DISCONNECTED | EV_AUTH_FAILED);
-    s_client = esp_websocket_client_init(&cfg);
-    memset(headers, 0, sizeof(headers));
-    if (!s_client) {
-        return;
+    xEventGroupClearBits(s_ev, EV_CONNECTED | EV_DISCONNECTED | EV_AUTH_FAILED | EV_BAD_BRIDGE);
+    s_hello_ok = false;
+    s_hs_failed = false;
+    if (ws) {
+        esp_transport_ssl_set_psk_key_hint(ssl, &psk);
+        esp_transport_ssl_set_tls_version(ssl, ESP_TLS_VER_TLS_1_2);
+        esp_transport_ssl_set_ciphersuites_list(ssl, k_suites);
+        esp_transport_set_default_port(ws, t->port);
+        const esp_transport_ws_config_t wcfg = {.ws_path = t->path, .propagate_control_frames = true};
+        esp_transport_ws_set_config(ws, &wcfg);
+        s_client = esp_websocket_client_init(&cfg);
     }
-    esp_websocket_register_events(s_client, WEBSOCKET_EVENT_ANY, ws_event, NULL);
-    esp_websocket_client_start(s_client);
+    if (s_client) {
+        esp_websocket_register_events(s_client, WEBSOCKET_EVENT_ANY, ws_event, NULL);
+        esp_websocket_client_start(s_client);
+    }
 
     bool announced = false;
-    for (;;) {
+    for (; s_client;) {
         /* EV_CONNECTED stays set for the whole session, so wait on it only until it has been seen:
          * waiting on a bit that is already set returns at once and turned this loop into a busy spin
          * at priority 5, starving the LVGL task (2-7 s per frame while a bridge was connected). */
-        EventBits_t wait = EV_DISCONNECTED | EV_AUTH_FAILED | EV_RESTART | EV_TX | (announced ? 0 : EV_CONNECTED);
+        EventBits_t wait = EV_DISCONNECTED | EV_AUTH_FAILED | EV_RESTART | EV_TX | EV_BAD_BRIDGE |
+                           (announced ? 0 : EV_CONNECTED);
         EventBits_t b = xEventGroupWaitBits(s_ev, wait, pdFALSE, pdFALSE, pdMS_TO_TICKS(100));
         xEventGroupClearBits(s_ev, EV_TX);
-        if (b & EV_AUTH_FAILED) {
-            *auth_failed = true;
-            break;
-        }
-        if (b & (EV_DISCONNECTED | EV_RESTART)) {
+        if (b & (EV_DISCONNECTED | EV_RESTART | EV_AUTH_FAILED | EV_BAD_BRIDGE)) {
             break;
         }
         if ((b & EV_CONNECTED) && !announced) {
             announced = true;
-            ESP_LOGI(TAG, "connected to %s:%u", t->host, t->port);
+            ESP_LOGI(TAG, "connected to %s:%u (TLS-PSK)", t->host, t->port);
             set_detail(PEBBLE_CONN_CONNECTED, "%s", t->host);
         }
         drain_tx();
@@ -469,54 +531,97 @@ static void run_session(const target_t *t, const char *token, bool *auth_failed)
         }
     }
     s_connected = false;
-    esp_websocket_client_destroy(s_client);
-    s_client = NULL;
+    bool failed = s_hs_failed && !announced;
+    bool verified = s_hello_ok;
+    s_hello_ok = false;
+    if (s_client) {
+        esp_websocket_client_destroy(s_client);
+        s_client = NULL;
+    }
+    /* The client never destroys an ext_transport. */
+    if (ws) {
+        esp_transport_destroy(ws);
+    }
+    if (ssl) {
+        esp_transport_destroy(ssl);
+    }
+    memset(key, 0, sizeof(key));
+    memset(&psk, 0, sizeof(psk));
     drain_tx(); /* free anything queued for the dead connection */
+    if (verified) {
+        return SESSION_VERIFIED;
+    }
+    bool foreign = xEventGroupGetBits(s_ev) & EV_BAD_BRIDGE;
+    return (failed || foreign) ? SESSION_AUTH_FAILED : SESSION_OTHER;
 }
 
 static void bridge_task(void *arg)
 {
-    uint32_t backoff = 0;
+    uint32_t backoff = 0, fails = 0, fail_gen = 0;
     for (;;) {
+        if (xEventGroupGetBits(s_ev) & EV_RESTART) {
+            fails = 0; /* the config changed: count failures afresh */
+        }
         xEventGroupClearBits(s_ev, EV_RESTART);
-        pebble_cfg_t cfg;
-        pebble_config_get(&cfg);
-        memset(cfg.pass, 0, sizeof(cfg.pass));
+        pebble_rec_t rec;
+        pebble_config_record(&rec);
+        memset(rec.pass, 0, sizeof(rec.pass));
+        if (rec.gen != fail_gen) {
+            fails = 0;
+            fail_gen = rec.gen;
+        }
 
         if (pebble_ble_prov_active()) { /* BLE provisioning owns Wi-Fi and the RAM; it restarts us */
-            memset(&cfg, 0, sizeof(cfg));
+            memset(&rec, 0, sizeof(rec));
             wait_restart_or(5);
             continue;
         }
-        if (!cfg.ssid[0] || !cfg.token[0]) {
+        if (!rec.ssid[0]) {
+            memset(&rec, 0, sizeof(rec));
             pebble_ui_connection(PEBBLE_CONN_NO_WIFI, "not provisioned");
             wait_restart_or(3600);
             continue;
         }
+        if (!rec.gen) {
+            memset(&rec, 0, sizeof(rec));
+            pebble_ui_connection(PEBBLE_CONN_AUTH_FAILED, "pair over USB");
+            wait_restart_or(3600);
+            continue;
+        }
         if (!pebble_net_has_ip()) {
-            pebble_ui_connection(PEBBLE_CONN_NO_WIFI, cfg.ssid);
+            pebble_ui_connection(PEBBLE_CONN_NO_WIFI, rec.ssid);
+            memset(&rec, 0, sizeof(rec));
             pebble_net_wait_ip(1000);
             continue;
         }
 
         target_t t;
+        pebble_cfg_t cfg;
+        strlcpy(cfg.bridge, rec.bridge, sizeof(cfg.bridge));
         bool is_auto = strcmp(cfg.bridge, "auto") == 0;
-        pebble_ui_connection(PEBBLE_CONN_SEARCHING, is_auto ? "mDNS" : cfg.bridge);
-        bool auth_failed = false;
+        if (fails < AUTH_FAIL_LIMIT) {
+            pebble_ui_connection(PEBBLE_CONN_SEARCHING, is_auto ? "mDNS" : cfg.bridge);
+        }
+        session_res_t res = SESSION_OTHER;
         if (resolve(&cfg, &t)) {
-            set_detail(PEBBLE_CONN_CONNECTING, "%s:%u", t.host, t.port);
+            if (fails < AUTH_FAIL_LIMIT) {
+                set_detail(PEBBLE_CONN_CONNECTING, "%s:%u", t.host, t.port);
+            }
             int64_t started = esp_timer_get_time();
-            run_session(&t, cfg.token, &auth_failed);
+            res = run_session(&t, &rec);
             if (esp_timer_get_time() - started > 60 * 1000000LL) {
                 backoff = 0; /* it was a real session, not a failing connect */
+            }
+            if (res == SESSION_VERIFIED) {
+                fails = 0;
             }
         } else {
             ESP_LOGI(TAG, "no bridge found (%s)", is_auto ? "mDNS" : cfg.bridge);
         }
-        memset(&cfg, 0, sizeof(cfg));
+        memset(&rec, 0, sizeof(rec));
 
-        if (auth_failed) {
-            ESP_LOGW(TAG, "bridge rejected the token (401)");
+        if (res == SESSION_AUTH_FAILED && ++fails >= AUTH_FAIL_LIMIT) {
+            ESP_LOGW(TAG, "%" PRIu32 " failed handshakes in a row: re-pair needed", fails);
             pebble_ui_connection(PEBBLE_CONN_AUTH_FAILED, "re-pair");
             wait_restart_or(AUTH_RETRY_S);
             continue;

@@ -34,6 +34,7 @@ static void ota_progress_timer_cb(lv_timer_t *t);
 
 /* Render statistics for GET /info: frames rendered and time spent rendering + flushing. */
 static volatile uint32_t s_frames;
+static volatile int64_t s_loop_us; /* last pass of the LVGL loop (OTA validity health) */
 static volatile uint64_t s_render_us;
 static int64_t s_render_t0;
 
@@ -45,6 +46,11 @@ static void render_stats_cb(lv_event_t *e)
         s_frames++;
         s_render_us += esp_timer_get_time() - s_render_t0;
     }
+}
+
+int64_t pebble_lvgl_last_loop_us(void)
+{
+    return s_loop_us;
 }
 
 void pebble_lvgl_stats(uint32_t *frames, uint32_t *render_ms)
@@ -98,6 +104,7 @@ static void lvgl_task(void *arg)
 
     for (;;) {
         uint32_t next = lv_timer_handler(); /* takes lv_lock internally */
+        s_loop_us = esp_timer_get_time();
         if (next == LV_NO_TIMER_READY || next > 30) {
             next = 30;
         } else if (next < 2) {

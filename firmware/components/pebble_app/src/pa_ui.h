@@ -28,7 +28,7 @@ typedef struct {
     lv_obj_t *root, *row, *btn[PA_MAX_OPTIONS], *ring[PA_MAX_OPTIONS], *disc[PA_MAX_OPTIONS],
         *icon[PA_MAX_OPTIONS], *lbl[PA_MAX_OPTIONS];
     lv_obj_t *status, *spin, *st_icon, *st_lbl, *hint;
-    char task[PA_ID_SZ], req[PA_ID_SZ];
+    char task[PA_ID_SZ], req[PA_ID_SZ], offer[PA_OFFER_SZ];
     char opt[PA_MAX_OPTIONS][PA_OPT_ID_SZ];
     char opt_label[PA_MAX_OPTIONS][PA_OPT_LABEL_SZ];
     uint8_t n;
@@ -47,7 +47,7 @@ typedef enum { PA_RESP_IDLE = 0, PA_RESP_PENDING, PA_RESP_OK, PA_RESP_ERR } pa_r
 
 typedef struct {
     pa_resp_state_t state;
-    char task[PA_ID_SZ], req[PA_ID_SZ], option[PA_OPT_ID_SZ], label[PA_OPT_LABEL_SZ];
+    char task[PA_ID_SZ], req[PA_ID_SZ], option[PA_OPT_ID_SZ], label[PA_OPT_LABEL_SZ], offer[PA_OFFER_SZ];
     char error[PA_ERR_SZ];
     uint32_t t0; /* when `state` was entered */
 } pa_respond_t;
@@ -151,7 +151,7 @@ typedef struct {
 
 typedef struct {
     lv_obj_t *root, *body, *ring, *ring_lbl, *hero, *col, *parent, *chip, *chip_lbl, *title, *meta, *elapsed,
-        *elapsed_cap, *progress, *req_box, *req_lbl, *ro_hint, *kids_hdr, *kids_more, *hint;
+        *elapsed_cap, *progress, *req_box, *req_lbl, *req_det, *ro_hint, *kids_hdr, *kids_more, *hint;
     lv_obj_t *kid[PA_MAX_KIDS], *kid_dot[PA_MAX_KIDS], *kid_title[PA_MAX_KIDS], *kid_meta[PA_MAX_KIDS];
     char kid_id[PA_MAX_KIDS][PA_ID_SZ];
     lv_obj_t *comet[3]; /* head + tail dots circling the ring while running (small redraws) */
@@ -175,7 +175,7 @@ typedef struct {
 } pa_quotas_t;
 
 typedef struct {
-    lv_obj_t *root, *card, *ring, *wrap, *disc, *pulse, *icon, *kind, *title, *text, *ro_hint, *hint;
+    lv_obj_t *root, *card, *ring, *wrap, *disc, *pulse, *icon, *kind, *title, *text, *det, *ro_hint, *hint;
     pa_resp_ui_t resp;
     bool shown;
     bool sticky;

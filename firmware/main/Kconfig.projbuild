@@ -1,13 +1,22 @@
 menu "AgentPebble"
 
     config PEBBLE_DEBUG_ENDPOINTS
-        bool "Development HTTP endpoints under /debug/"
-        default y
+        bool "Development endpoint POST /debug (developer profile only)"
+        default n
         help
-            Adds authenticated development endpoints to the device HTTP API: POST /debug/crash
-            (deliberate panic, abort or watchdog to test crash reports), POST /debug/sound,
-            POST /debug/wake, GET/POST /debug/kv and GET /debug/board. Every request still needs
-            the device bearer token. Turn this off for release builds.
+            Adds POST /debug with a signed JSON body {"op":"crash|sound|wake|kv|ptt|bridge|bench",...}
+            to the transport v2 management API: deliberate crashes, sounds, wake, app settings,
+            push-to-talk, pointing the device at another bridge, and the redraw benchmark. Requests
+            are still authenticated with k_admin, but these are destructive or diagnostic: keep this
+            off in release builds. sdkconfig.defaults.dev (-DPEBBLE_PROFILE=dev) turns it on.
+
+    config PEBBLE_ALLOW_DOWNGRADE
+        bool "Accept signed OTA images below the version floor when asked (developer profile only)"
+        default n
+        help
+            Honours the signed X-Pebble-Flags value "allow-downgrade" on POST /ota, so a developer
+            can install an older or same-sequence build. Signature and board checks still apply.
+            Release builds refuse the flag; use USB recovery to downgrade them.
 
     config PEBBLE_LIGHT_SLEEP
         bool "Automatic light sleep while the panel is off"

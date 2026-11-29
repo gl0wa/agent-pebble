@@ -8,7 +8,7 @@
 
 #include "pa_proto.h"
 
-pa_app_t g_pa;
+PA_EXT_BSS pa_app_t g_pa;
 
 uint32_t pa_ms(void)
 {
@@ -79,7 +79,7 @@ void pa_fade_list(lv_obj_t *list)
 
 void pa_label_set(lv_obj_t *lbl, const char *utf8)
 {
-    char buf[200];
+    char buf[320]; /* request.detail is up to 280 bytes */
     pa_text_for_font(buf, sizeof(buf), utf8, lv_obj_get_style_text_font(lbl, 0));
     /* Avoid needless invalidation. The label's own text cannot be compared: LONG_MODE_DOTS rewrites
      * it ("Flash firmware to the be..."), so a hash of what was last set lives in user_data. */

@@ -255,7 +255,8 @@ static void test_ambient(void)
 
 #define TASK_OPTS                                                                                         \
     "{\"t\":\"state\",\"seq\":1,\"tasks\":[{\"id\":\"t_r01\",\"title\":\"Flash\",\"phase\":\"waiting_approval\"," \
-    "\"request\":{\"id\":\"r_o1\",\"kind\":\"approval\",\"summary\":\"Run x\",\"options\":["                     \
+    "\"request\":{\"id\":\"r_o1\",\"kind\":\"approval\",\"summary\":\"Run x\",\"detail\":\"x in repo\","     \
+    "\"offer\":\"a1b2c3d4e5f60718293a4b5c6d7e8f90\",\"options\":["                                                       \
     "{\"id\":\"accept\",\"label\":\"Approve\"},{\"id\":\"decline\",\"label\":\"Deny\"}]}}]}"
 
 static void test_respond(const char *board)
@@ -278,7 +279,8 @@ static void test_respond(const char *board)
     /* Holding past 1.2 s sends exactly one respond. */
     uint32_t hap = hal_sim_haptic_count();
     CHECK(hold_option(1, 1400));
-    CHECK(sent("{\"t\":\"respond\",\"task\":\"t_r01\",\"request\":\"r_o1\",\"option\":\"decline\"}"));
+    CHECK(sent("{\"t\":\"respond\",\"task\":\"t_r01\",\"request\":\"r_o1\",\"option\":\"decline\","
+               "\"offer\":\"a1b2c3d4e5f60718293a4b5c6d7e8f90\"}"));
     CHECK(strstr(strstr(hal_sim_tx_log(), "\"respond\"") + 1, "\"respond\"") == NULL);
     CHECK(hal_sim_haptic_count() >= hap + 2); /* tick at press + confirm */
     CHECK(g_pa.resp.state == PA_RESP_PENDING);
@@ -336,6 +338,20 @@ static void test_respond(const char *board)
     int32_t x, y;
     CHECK(!pebble_app_debug_option_center(0, &x, &y));
     CHECK(!lv_obj_has_flag(g_pa.ov.ro_hint, LV_OBJ_FLAG_HIDDEN)); /* "Respond on your computer" */
+    /* v2: options without a single-use offer stay read-only; the card shows summary and detail. */
+    pebble_app_debug_dismiss();
+    rx("{\"t\":\"task\",\"task\":{\"id\":\"t_c\",\"title\":\"C\",\"phase\":\"waiting_approval\","
+       "\"request\":{\"id\":\"r_c\",\"kind\":\"approval\",\"summary\":\"Edit: src/app.ts\",\"detail\":\"Adds a "
+       "retry\",\"options\":[{\"id\":\"accept\",\"label\":\"OK\"}]}}}");
+    rx("{\"t\":\"notify\",\"id\":\"n_c\",\"task\":\"t_c\",\"level\":\"attention\",\"kind\":\"needs_approval\","
+       "\"title\":\"p\",\"text\":\"toast text\"}");
+    run(300);
+    CHECK(strcmp(g_pa.ov.cur.id, "n_c") == 0);
+    CHECK(!pebble_app_debug_option_center(0, &x, &y));
+    CHECK(!lv_obj_has_flag(g_pa.ov.ro_hint, LV_OBJ_FLAG_HIDDEN));
+    CHECK(strcmp(lv_label_get_text(g_pa.ov.text), "Edit: src/app.ts") == 0);
+    CHECK(!lv_obj_has_flag(g_pa.ov.det, LV_OBJ_FLAG_HIDDEN));
+    CHECK(strcmp(lv_label_get_text(g_pa.ov.det), "Adds a retry") == 0);
     shutdown();
 }
 
@@ -595,7 +611,7 @@ static void test_voice(const char *board)
     CHECK(pebble_app_debug_voice_state() == PA_V_ERR);
     /* Answer buttons on the task: no mic there. */
     rx("{\"t\":\"task\",\"task\":{\"id\":\"t_v1\",\"phase\":\"waiting_approval\",\"request\":{\"id\":\"r_1\","
-       "\"kind\":\"approval\",\"summary\":\"Run x\",\"options\":[{\"id\":\"accept\",\"label\":\"OK\"}]}}}");
+       "\"kind\":\"approval\",\"summary\":\"Run x\",\"offer\":\"a1b2c3d4e5f60718293a4b5c6d7e8f90\",\"options\":[{\"id\":\"accept\",\"label\":\"OK\"}]}}}");
     CHECK(!mic_xy(1, &x, &y));
     shutdown();
 
