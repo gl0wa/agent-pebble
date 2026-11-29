@@ -102,3 +102,12 @@ it("decodes only display fields and maps usage-limit status and timestamps", () 
       windows: [{ kind: "session", label: "5h", used: 43.1, resets: 1735707600 }] },
   });
 });
+
+describe("providerId", () => {
+  it("maps T3 driver kinds to stable protocol ids", async () => {
+    const { providerId } = await import("../src/adapters/t3/normalise.js");
+    expect(providerId("claudeAgent")).toBe("claude");
+    expect(providerId("codex")).toBe("codex");
+    expect(providerId("OpenCode")).toBe("opencode");
+  });
+});

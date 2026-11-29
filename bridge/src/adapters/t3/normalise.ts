@@ -142,9 +142,17 @@ export interface ProviderUsage {
   quota?: Quota;
 }
 
+// T3 driver kinds → stable protocol provider ids (docs/protocol.md: lowercase, drives icon/colour).
+const driverAliases: Record<string, string> = { claudeagent: "claude", claudecode: "claude" };
+
+export function providerId(driver: string): string {
+  const id = driver.toLowerCase();
+  return driverAliases[id] ?? id;
+}
+
 export function readProvider(value: unknown): ProviderUsage | undefined {
   const provider = record(value);
-  const driver = string(provider.driver).toLowerCase();
+  const driver = providerId(string(provider.driver));
   const instance = string(provider.instanceId);
   if (!driver || !instance) return;
   const usage = record(provider.usageLimits);
@@ -228,7 +236,7 @@ export function normaliseThreads(input: {
       title: thread.title,
       parent,
       phase,
-      provider: input.providers.get(thread.providerInstanceId)?.driver ?? (thread.providerInstanceId || "unknown"),
+      provider: input.providers.get(thread.providerInstanceId)?.driver ?? (thread.providerInstanceId ? providerId(thread.providerInstanceId) : "unknown"),
       model: modelLabel(thread.model),
       started: thread.activityRunStartedAt ?? thread.latestRunStartedAt ?? thread.latestRunRequestedAt,
       ended,
