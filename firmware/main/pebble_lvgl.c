@@ -135,7 +135,7 @@ void pebble_ui_provisioning(const char *detail)
     strlcpy(s_prov_detail, detail ? detail : "", sizeof(s_prov_detail));
     if (!s_ota) {
         if (s_prov_detail[0]) {
-            pebble_app_on_connection(PEBBLE_CONN_NO_WIFI, s_prov_detail);
+            pebble_app_on_connection(PEBBLE_CONN_PROVISIONING, s_prov_detail);
         } else {
             pebble_app_on_connection(s_conn, s_has_detail ? s_conn_detail : NULL);
         }
@@ -175,7 +175,7 @@ void pebble_ui_ota_end(void)
     lv_lock();
     s_ota = false;
     if (s_prov_detail[0]) {
-        pebble_app_on_connection(PEBBLE_CONN_NO_WIFI, s_prov_detail);
+        pebble_app_on_connection(PEBBLE_CONN_PROVISIONING, s_prov_detail);
     } else {
         pebble_app_on_connection(s_conn, s_has_detail ? s_conn_detail : NULL);
     }

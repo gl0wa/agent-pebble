@@ -110,6 +110,12 @@ const char *pebble_ble_prov_request(void)
     return "rebooting";
 }
 
+/* hal->start_provisioning: called by the app on a deliberate user gesture. */
+void pebble_ble_prov_start_from_app(void)
+{
+    pebble_ble_prov_request();
+}
+
 /* Save the credentials in our own config once they work (the phone may retry with others). */
 static void store_pending(void)
 {
@@ -174,20 +180,17 @@ static void run_session(void)
         EventBits_t bits = xEventGroupWaitBits(s_ev, EV_ALL, pdTRUE, pdFALSE, deadline - now);
         if (bits & EV_CRED_RECV) {
             ESP_LOGI(TAG, "Wi-Fi credentials received, connecting");
-            pebble_ui_provisioning("Connecting to Wi-Fi");
         }
         if (bits & EV_CRED_FAIL) {
             ESP_LOGW(TAG, "Wi-Fi failed, waiting for new credentials");
             memset(&s_pending, 0, sizeof(s_pending));
             s_have_pending = false;
             network_prov_mgr_reset_wifi_sm_state_on_failure();
-            pebble_ui_provisioning("Wi-Fi failed: retry");
         }
         if (bits & EV_CRED_OK) {
             ESP_LOGI(TAG, "Wi-Fi connected");
             store_pending();
             s_wifi_ok = true;
-            pebble_ui_provisioning("Wi-Fi connected");
         }
         if (bits & EV_END) {
             strlcpy(s_result, s_wifi_ok ? "wifi connected" : "stopped", sizeof(s_result));
@@ -252,16 +255,6 @@ static esp_err_t token_handler(uint32_t session_id, const uint8_t *in, ssize_t i
     return ESP_OK;
 }
 
-/* Remove the copy of the credentials the manager wrote to the Wi-Fi driver's NVS: our config in
- * namespace "pebble" is the only store, so pebble.forget keeps erasing everything. */
-static void wipe_driver_wifi_nvs(void)
-{
-    wifi_config_t empty = {0};
-    esp_wifi_set_storage(WIFI_STORAGE_FLASH);
-    esp_wifi_set_config(WIFI_IF_STA, &empty);
-    esp_wifi_set_storage(WIFI_STORAGE_RAM);
-}
-
 #define CHECK_STEP(step, call)                                                     \
     do {                                                                           \
         esp_err_t e_ = (call);                                                     \
@@ -308,7 +301,7 @@ static void prov_task(void *arg)
         pebble_net_reconfigure();
         s_heap[1] = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
         ESP_LOGI(TAG, "advertising as %s, internal free %u -> %u", name, (unsigned)s_heap[0], (unsigned)s_heap[1]);
-        snprintf(detail, sizeof(detail), "BLE %s PIN %s", name, s_pop);
+        snprintf(detail, sizeof(detail), "%s %s", name, s_pop);
         pebble_ui_provisioning(detail);
         strlcpy(s_result, "running", sizeof(s_result));
         run_session();
@@ -321,7 +314,7 @@ static void prov_task(void *arg)
     memset(s_pop, 0, sizeof(s_pop));
     memset(&s_pending, 0, sizeof(s_pending));
     s_have_pending = false;
-    wipe_driver_wifi_nvs();
+    pebble_net_wipe_driver_store();
     s_heap[2] = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
     s_heap[3] = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     s_active = false;

@@ -152,6 +152,7 @@ void app_main(void)
     s_hal.kv_set = pebble_kv_set;
     s_hal.kv_get = pebble_kv_get;
     s_hal.crash_report = pebble_crash_report;
+    s_hal.start_provisioning = pebble_ble_prov_start_from_app;
     pebble_power_init();
     log_boot_info();
     s_heap_marks[1] = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);

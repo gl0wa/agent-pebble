@@ -158,11 +158,24 @@ python $IDF_PATH/tools/esp_prov/esp_prov.py --transport ble --service_name PROV_
     --sec_ver 1                                       # prompts for the PIN; scans, then prompts for SSID and password
 ```
 
-`esp_prov.py` only knows the standard endpoints, plus `custom-data`. To call `pebble-token`, import its
-modules (`esp_prov.get_transport`, `get_security`, `establish_session`) and send
-`sec.encrypt_data(json).decode('latin-1')` to the `pebble-token` endpoint. Decrypt the reply with
-`sec.decrypt_data(reply.encode('latin-1'))`. The Espressif **ESP BLE Provisioning** app (iOS and Android)
-works too: choose BLE, pick `PROV_pebble-xxxx`, and enter the PIN. It sets Wi-Fi only.
+`esp_prov.py` only knows the standard endpoints, plus `custom-data`. `tools/ble_prov.py` reuses its modules
+and also calls `pebble-token`. It reads the PIN from `GET /info`, so it needs the device token, and it takes all
+secrets from files. Run it from the repo root:
+
+```sh
+export IDF_PATH=~/esp/esp-idf PEBBLE_DEV=<device ip> PEBBLE_TOKEN_FILE=/path/outside/repo/device-token
+python firmware/tools/ble_prov.py --trigger --checks       # session + pebble-token (resends the same token and bridge)
+PEBBLE_WIFI_ENV=/path/outside/repo/wifi.env \
+    python firmware/tools/ble_prov.py --trigger --wifi     # also Wi-Fi (WIFI_SSID=/WIFI_PASS= lines), then waits for the bridge
+```
+
+Without `--wifi`, the session stays open until the 10-minute timeout. The Espressif **ESP BLE Provisioning** app
+(iOS and Android) works too: choose BLE, pick `PROV_pebble-xxxx`, and enter the PIN. It sets Wi-Fi only.
+
+The screen shows provisioning as the app state `PEBBLE_CONN_PROVISIONING`, with the detail
+`"PROV_pebble-xxxx 123456"`. `hal->start_provisioning` (for example, a long-press gesture in the app) takes the
+same on-demand path as `POST /provision/ble`. At boot and after every session, the firmware erases the copy of
+the credentials that the provisioning manager writes into the Wi-Fi driver's own NVS.
 
 ## Development endpoints (`CONFIG_PEBBLE_DEBUG_ENDPOINTS`)
 

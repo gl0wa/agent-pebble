@@ -35,13 +35,15 @@ works: the **ESP BLE Provisioning** app (iOS, Android) or `esp_prov.py` from ESP
   during provisioning, so `GET /info` keeps working. The bridge WebSocket pauses until provisioning ends.
 - **Advertised name:** `PROV_pebble-xxxx` (the ESP app filters on the `PROV_` prefix).
 - **Security:** version 1 (X25519 key exchange, AES-CTR) with a **random 6-digit proof of possession (PIN)**,
-  new every session. The screen shows it in the "No Wi-Fi" state as `BLE PROV_pebble-xxxx PIN 123456`.
+  new every session. The screen shows it in the provisioning state (`PEBBLE_CONN_PROVISIONING`, detail
+  `PROV_pebble-xxxx 123456`).
   `GET /info` also returns it as `ble.pin` while provisioning runs, so a host that already holds the device
   token can drive the session.
 - **Wi-Fi:** the standard `prov-scan` and `prov-config` endpoints. The device stores the credentials in its own
   config (NVS namespace `pebble`) only after it has joined the network. Wrong credentials are reported to the
   client, which can send new ones. The copy the provisioning manager writes to the Wi-Fi driver's NVS is erased
-  when provisioning ends, so `pebble.forget` still erases everything.
+  when provisioning ends and again at every boot (in case a session crashed), so `pebble.forget` still erases
+  everything.
 - **`proto-ver`** reports `{"pebble":{"ver":"1","cap":["pebble-token"]},"prov":{…}}`.
 
 ### Custom endpoint `pebble-token`
@@ -56,7 +58,7 @@ the session, as for `prov-config` (in `esp_prov.py`, `security.encrypt_data()`).
 
 Send `pebble-token` before `prov-config`. The ESP phone app sets Wi-Fi only, because it cannot call custom
 endpoints, so the token still has to come from a host: over USB (`pebble provision`), or over BLE with an
-`esp_prov`-based client (see `firmware/README.md`). The bridge CLI has no BLE command yet.
+`esp_prov`-based client such as `firmware/tools/ble_prov.py` (see `firmware/README.md`). The bridge CLI has no BLE command yet.
 
 `GET /info` reports `ble`: `state` (`active` or `off`), `pin` (only while active), `last` (the outcome of the
 last session: `running`, `wifi connected`, `timeout`, `stopped`, or the failing step and its error) and `heap`

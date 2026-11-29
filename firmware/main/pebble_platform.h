@@ -40,7 +40,8 @@ void pebble_lvgl_lock(void);
 void pebble_lvgl_unlock(void);
 /* Thread-safe wrappers around the app core (they take the LVGL lock). */
 void pebble_ui_connection(pebble_conn_state_t state, const char *detail);
-/* While detail is non-empty, show it as the "No Wi-Fi" detail (BLE PIN) over the real state. */
+/* While detail ("<adv name> <PIN>") is non-empty, report PEBBLE_CONN_PROVISIONING over the real state;
+ * NULL restores the real state. */
 void pebble_ui_provisioning(const char *detail);
 void pebble_ui_ota_begin(void);
 void pebble_ui_ota_progress(uint8_t percent);
@@ -57,6 +58,7 @@ void pebble_net_ip_str(char *out, size_t len);
 const char *pebble_net_wifi_state(void);  /* unconfigured|connecting|connected */
 int8_t pebble_net_rssi(void);
 void pebble_net_set_ps(bool power_save);
+void pebble_net_wipe_driver_store(void); /* erase the driver's own NVS copy of credentials */
 void pebble_net_pause(bool pause);        /* BLE provisioning drives Wi-Fi: no own retries */
 
 /* ---- bridge WebSocket client ---- */
@@ -73,6 +75,7 @@ void pebble_ble_prov_json(cJSON *o);      /* GET /info "ble": state, pin while a
 /* On demand (HTTP, console): returns "active" if already running, else "rebooting" (it reboots into
  * provisioning, because normal boots give the BLE controller's RAM back to the heap). */
 const char *pebble_ble_prov_request(void);
+void pebble_ble_prov_start_from_app(void); /* hal->start_provisioning */
 
 /* ---- device HTTP API ---- */
 void pebble_http_start(void);
