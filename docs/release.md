@@ -107,17 +107,26 @@ overwrites provisioning even if you leave the full-chip erase option unchecked. 
 installation finishes, close the browser's serial session and run `pebble provision` over USB.
 See the [bridge commands](../bridge/README.md#commands).
 
-## Planned signing
+## Release signing
 
-The release workflow currently produces unsigned images. Checksums identify the artifacts and
-detect corruption. For signed OTA, configure ESP-IDF's signed-app verification without secure
-boot (`CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT` and
-`CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT`) after verifying the signing configuration
-on these targets. The release build will carry the public verification material, and a
-restricted release job will use an app signing key from a GitHub Actions environment secret.
-The factory and app-only OTA images will contain the same signed application. Protect the
-signing environment and tag permissions. Never put the private key in the repository, logs,
-cache or artifacts.
+ESP32-S3 release images (`ws_amoled_175c`, `m5_cores3`) are signed using ESP-IDF's update-only signed-app
+verification with RSA-PSS-3072 (`CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT` and
+`CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT`). No eFuses are burned. A device running a release image
+accepts OTA updates only when they are signed with the same key. Moving a device between release and
+developer keys, or recovering from a lost key, needs one USB flash.
 
-Keep secure boot, flash encryption and eFuse-based anti-rollback disabled. The eventual
-signature check covers OTA. USB reflashing remains available for development and recovery.
+- **Release key.** The key is the GitHub Actions secret `PEBBLE_RELEASE_SIGNING_KEY`. It is used only by the
+  firmware build when `release: true`, and it never appears in the repository, logs, caches or artifacts.
+- **Public key fingerprint.** SHA-256 of the DER SubjectPublicKeyInfo:
+  `8b9c03802c890841feb3c3a6dc494829df987e30cb82890a03757ac03ffcbf72`. To verify a release image, run
+  `espsecure.py signature_info_v2 <image>.bin`, which must show exactly one valid signature block, and compare the
+  digest of its embedded public key with the fingerprint above.
+- **Ordinary CI builds** sign with a throwaway key generated in each run. Those images can't be installed over OTA
+  on devices running a release-signed or developer-signed app.
+- **Developers** sign with a local key from `bridge/bin/pebble keys init`.
+- **Key rotation or compromise:** generate a new key, update the secret and this fingerprint, publish a release,
+  and reflash devices over USB.
+- **The original ESP32** (`m5_core2*`) has no update-only RSA profile yet, so those images are unsigned.
+
+Keep secure boot, flash encryption and eFuse-based anti-rollback disabled. USB reflashing remains
+available for development and recovery.
