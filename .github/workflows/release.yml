@@ -32,6 +32,8 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       release: true
+    secrets:
+      PEBBLE_RELEASE_SIGNING_KEY: ${{ secrets.PEBBLE_RELEASE_SIGNING_KEY }}
 
   package:
     needs: ci

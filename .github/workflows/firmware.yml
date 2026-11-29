@@ -6,6 +6,10 @@ on:
       release:
         type: boolean
         default: false
+    secrets:
+      PEBBLE_RELEASE_SIGNING_KEY:
+        description: RSA-3072 PEM that signs release app images (ESP32-S3 boards).
+        required: false
 
 permissions:
   contents: read
@@ -49,9 +53,23 @@ jobs:
       - name: Build app, bootloader and partitions
         env:
           RELEASE: ${{ inputs.release }}
+          RELEASE_KEY: ${{ secrets.PEBBLE_RELEASE_SIGNING_KEY }}
         run: |
           source /opt/esp/idf/export.sh
           args=("-DPEBBLE_BOARD=$BOARD")
+          key="$RUNNER_TEMP/pebble-signing.pem"
+          umask 077
+          if [[ "$RELEASE" == true ]]; then
+            if [[ -z "$RELEASE_KEY" ]]; then
+              echo "::error::PEBBLE_RELEASE_SIGNING_KEY secret is required for release builds"; exit 1
+            fi
+            printf '%s\n' "$RELEASE_KEY" > "$key"
+          else
+            # CI-only throwaway key: exercises the signing path; images are not installable over OTA
+            # on devices running a release- or developer-signed app.
+            espsecure.py generate_signing_key --version 2 --scheme rsa3072 "$key" >/dev/null
+          fi
+          args+=("-DPEBBLE_SIGNING_KEY=$key")
           if [[ -n "$BOARD_DEFAULTS" ]]; then
             args+=("-DSDKCONFIG_DEFAULTS=$BOARD_DEFAULTS")
           fi

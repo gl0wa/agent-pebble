@@ -10,6 +10,9 @@ on:
       release:
         type: boolean
         default: false
+    secrets:
+      PEBBLE_RELEASE_SIGNING_KEY:
+        required: false
 
 permissions:
   contents: read
@@ -56,6 +59,8 @@ jobs:
     uses: ./.github/workflows/firmware.yml
     with:
       release: ${{ inputs.release || false }}
+    secrets:
+      PEBBLE_RELEASE_SIGNING_KEY: ${{ secrets.PEBBLE_RELEASE_SIGNING_KEY }}
 
   privacy:
     runs-on: ubuntu-24.04
