@@ -9,6 +9,7 @@ import { configCommand, envCommand } from "./config.js";
 import { deviceLogs } from "./logs.js";
 import { run } from "./run.js";
 import { serviceCommand } from "./service.js";
+import { enroll } from "./enroll.js";
 import { ota } from "./ota.js";
 import { provision } from "./provision.js";
 import { t3Login } from "./t3-login.js";
@@ -28,6 +29,7 @@ const usage = `Usage
   pebble adapters install|uninstall claude|codex [--dry-run]
   pebble hook claude|codex
   pebble devices [grant|revoke <pebble-xxxx> voice|respond]
+  pebble enroll --port <tty> [--bridge auto|host:port] [--ssid <ssid>] [--wifi-pass-file <path>]
   pebble provision --port <tty> [--ssid <ssid>] [--wifi-pass-file <path>]
   pebble provision --ble --ssid <ssid> [--device <pebble-xxxx>] [--pin-file <path>]
                    [--wifi-pass-file <path>]
@@ -107,6 +109,18 @@ async function main([command, ...args]: string[]): Promise<void> {
         })));
       }
       return;
+    case "enroll": {
+      const { values } = parseArgs({ args, options: {
+        port: { type: "string" }, bridge: { type: "string" }, ssid: { type: "string" },
+        "wifi-pass-file": { type: "string" },
+      } });
+      if (!values.port) throw new CliError("USB enrollment requires --port <tty>");
+      const id = await enroll(registry, {
+        port: values.port, bridge: values.bridge, ssid: values.ssid, wifiPassFile: values["wifi-pass-file"],
+      });
+      process.stdout.write(`Enrolled ${id}.\n`);
+      return;
+    }
     case "provision": {
       const { values } = parseArgs({ args, options: {
         port: { type: "string" }, ble: { type: "boolean" }, ssid: { type: "string" },
