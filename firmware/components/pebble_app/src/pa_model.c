@@ -1,13 +1,17 @@
 /* SPDX-License-Identifier: MIT */
 #include "pa_model.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include "pa_config.h"
 #include "pa_util.h"
 
 void pa_model_init(pa_model_t *m)
 {
     memset(m, 0, sizeof(*m));
+    pa_settings_defaults(&m->settings);
     m->conn = PA_CONN_SEARCHING;
     m->changed = PA_CH_TASKS | PA_CH_QUOTAS | PA_CH_ENVS | PA_CH_CONN | PA_CH_NOTIFY;
 }
@@ -31,6 +35,140 @@ void pa_model_sync_clock(pa_model_t *m, int64_t epoch, uint32_t uptime_ms)
     m->sync_epoch = epoch;
     m->sync_ms = uptime_ms;
     m->changed |= PA_CH_CLOCK;
+}
+
+void pa_model_set_utc_offset(pa_model_t *m, int minutes)
+{
+    if (minutes < -840 || minutes > 840) {
+        return;
+    }
+    if (!m->have_offset || m->utc_offset_min != minutes) {
+        m->have_offset = true;
+        m->utc_offset_min = (int16_t)minutes;
+        m->changed |= PA_CH_CLOCK;
+    }
+}
+
+/* ---- settings ------------------------------------------------------------------------------ */
+
+void pa_settings_defaults(pa_settings_t *s)
+{
+    s->sound = true;
+    s->volume = PEBBLE_CFG_VOLUME;
+    s->quiet_start = s->quiet_end = 0;
+    s->brightness = PEBBLE_CFG_BRIGHTNESS;
+    s->dim_s = PEBBLE_CFG_DIM_AFTER_S;
+    s->off_s = PEBBLE_CFG_OFF_AFTER_S;
+    s->ambient = PEBBLE_CFG_AMBIENT;
+    s->pickup_wake = true;
+}
+
+typedef struct {
+    const char *key;
+    long lo, hi;
+} pa_set_desc_t;
+
+static const pa_set_desc_t k_set[PA_SET_COUNT] = {
+    {"sound", 0, 1},          {"volume", 0, 100}, {"quiet_start", 0, 1439}, {"quiet_end", 0, 1439},
+    {"brightness", 1, 100},   {"dim_s", 0, 65535}, {"off_s", 0, 65535},     {"ambient", 0, 1},
+    {"pickup_wake", 0, 1},
+};
+
+const char *pa_settings_key(int bit)
+{
+    return (bit >= 0 && bit < PA_SET_COUNT) ? k_set[bit].key : NULL;
+}
+
+static long set_get(const pa_settings_t *s, int bit)
+{
+    switch (bit) {
+    case 0: return s->sound;
+    case 1: return s->volume;
+    case 2: return s->quiet_start;
+    case 3: return s->quiet_end;
+    case 4: return s->brightness;
+    case 5: return s->dim_s;
+    case 6: return s->off_s;
+    case 7: return s->ambient;
+    case 8: return s->pickup_wake;
+    default: return 0;
+    }
+}
+
+static void set_put(pa_settings_t *s, int bit, long v)
+{
+    switch (bit) {
+    case 0: s->sound = v != 0; break;
+    case 1: s->volume = (uint8_t)v; break;
+    case 2: s->quiet_start = (uint16_t)v; break;
+    case 3: s->quiet_end = (uint16_t)v; break;
+    case 4: s->brightness = (uint8_t)v; break;
+    case 5: s->dim_s = (uint16_t)v; break;
+    case 6: s->off_s = (uint16_t)v; break;
+    case 7: s->ambient = v != 0; break;
+    case 8: s->pickup_wake = v != 0; break;
+    default: break;
+    }
+}
+
+void pa_settings_get_str(const pa_settings_t *s, int bit, char *out, size_t n)
+{
+    if (n) {
+        snprintf(out, n, "%ld", set_get(s, bit));
+    }
+}
+
+bool pa_settings_set_str(pa_settings_t *s, int bit, const char *v)
+{
+    if (bit < 0 || bit >= PA_SET_COUNT || !v || !*v) {
+        return false;
+    }
+    char *end = NULL;
+    long x = strtol(v, &end, 10);
+    if (end == v || *end || x < k_set[bit].lo || x > k_set[bit].hi) {
+        return false;
+    }
+    set_put(s, bit, x);
+    return true;
+}
+
+bool pa_settings_apply(pa_settings_t *s, int bit, long v)
+{
+    if (bit < 0 || bit >= PA_SET_COUNT) {
+        return false;
+    }
+    if (v < k_set[bit].lo) {
+        v = k_set[bit].lo;
+    } else if (v > k_set[bit].hi) {
+        v = k_set[bit].hi;
+    }
+    bool changed = set_get(s, bit) != v;
+    set_put(s, bit, v);
+    return changed;
+}
+
+bool pa_quiet_contains(uint16_t start, uint16_t end, int minute)
+{
+    if (start == end || minute < 0) {
+        return false;
+    }
+    if (start < end) {
+        return minute >= start && minute < end;
+    }
+    return minute >= start || minute < end; /* wraps past midnight */
+}
+
+int pa_local_minute(int64_t epoch, int utc_offset_min)
+{
+    if (epoch <= 0) {
+        return -1;
+    }
+    int64_t t = epoch + (int64_t)utc_offset_min * 60;
+    int64_t d = t % 86400;
+    if (d < 0) {
+        d += 86400;
+    }
+    return (int)(d / 60);
 }
 
 bool pa_phase_is_attention(pa_phase_t p)

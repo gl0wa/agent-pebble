@@ -68,6 +68,7 @@ These follow the line protocol in `docs/provisioning.md`. Each reply is one line
 | `pebble.provision {"wifi_ssid":"…","wifi_pass":"…","token":"<64 hex>","bridge":"auto"}` | Stores the settings in NVS and restarts Wi-Fi and the bridge connection. Fields you leave out keep their value. `bridge` is `auto` (mDNS) or `host:port` |
 | `pebble.forget` | Erases the Wi-Fi settings and the token |
 | `pebble.reboot` | Restarts the device |
+| `pebble.ble` | Starts BLE provisioning (reboots into it; see below) |
 | `pebble.bench` | Development: full-screen and 120x120 redraw rate |
 | `pebble.selftest` | Development: write/read test of the flash above 16 MB (the `assets` partition) |
 
@@ -89,13 +90,17 @@ command line that ends up in shell history:
 DEV=http://pebble-xxxx.local                 # or the device IP (faster than .local lookups on macOS)
 AUTH="Authorization: Bearer $(cat /path/outside/repo/device-token)"
 
-curl -H "$AUTH" $DEV/info                     # health: partition, image_state, heap, psram, rssi, power, frames, render_ms
+curl -H "$AUTH" $DEV/info                     # health: partition, image_state, heap, psram, rssi, power, frames, render_ms,
+                                              # pm, pmu, audio, imu, heap_boot, coredump, crash (this boot's report)
 curl -H "$AUTH" --data-binary @firmware/build/agentpebble.bin $DEV/ota
 curl -H "$AUTH" -X POST $DEV/reboot
 curl -H "$AUTH" $DEV/bench                    # development: redraw benchmark (takes ~9 s)
+curl -H "$AUTH" -X POST $DEV/provision/ble    # reboot into BLE provisioning (see below)
 ```
 
-The full OTA loop is `idf.py build`, then the `curl ... /ota` above. The device replies when the image is
+The full OTA loop is `idf.py build`, then the `curl ... /ota` above. While the running image is still
+`pending_verify` (no bridge `hello` yet and under 60 s of uptime), `POST /ota` fails with
+`ESP_ERR_OTA_ROLLBACK_INVALID_STATE`, so wait for `valid` between back-to-back updates. The device replies when the image is
 written, reboots, and answers `GET /info` again about 7 s later. Check `"fw"`, `"partition"` and
 `"image_state"` (first `pending_verify`, then `valid`).
 
@@ -114,6 +119,131 @@ idf.py -B build-rb -DPEBBLE_ROLLBACK_TEST=1 -DPROJECT_VER=0.0.0-rollbacktest bui
 curl -H "$AUTH" --data-binary @build-rb/agentpebble.bin $DEV/ota   # then GET /info: old fw, image_state valid
 ``` Anti-rollback, secure boot and flash encryption are **off** and must stay off on
 development boards, because they burn eFuses irreversibly.
+
+## BLE provisioning
+
+`main/pebble_ble_prov.c` implements the BLE flow in `docs/provisioning.md` with `espressif/network_provisioning`
+(NimBLE, security 1, a random 6-digit PIN on the screen, and the custom endpoint `pebble-token`). It runs
+automatically when no SSID is stored, and on demand through `POST /provision/ble` or `pebble.ble`. It stops
+after success, or after 10 minutes.
+
+**RAM.** BLE only exists in a provisioning boot. On every other boot, `pebble_ble_prov_boot()` calls
+`esp_bt_mem_release(ESP_BT_MODE_BTDM)` right after the config loads. That is irreversible until reset, which is
+why an on-demand request sets an RTC flag and reboots. After a session, `network_prov_mgr_deinit()` stops NimBLE
+and the controller, and the BT RAM is released too. The bridge WebSocket waits while BLE is up: both together
+would not fit in internal RAM. `sdkconfig.defaults` keeps NimBLE lean (one connection, peripheral only, host
+memory in PSRAM, controller code out of IRAM with `CONFIG_BT_CTRL_RUN_IN_FLASH_ONLY`).
+
+Measured on ws_amoled_175c (internal free bytes, `GET /info` `heap` and `ble.heap`):
+
+| | Internal free |
+|---|---|
+| fw 0.2.0 without BLE support, bridge connected | ~44.0 KB |
+| With BLE support, BT RAM released at boot, bridge connected | ~38.7 KB |
+| Provisioning boot, before BLE starts (bridge paused) | 40.6–42.9 KB |
+| BLE advertising / session open with Wi-Fi up | 17.5–19.8 / ~15.2 KB, minimum ~10.1 KB |
+| After de-init and release, before the bridge reconnects | 52.4–54.7 KB |
+| Bridge connected again | ~39.6 KB |
+
+The image grows by about 305 KB (1,775,024 to 2,087,264 bytes). Static internal RAM (DIRAM) grows by about
+9 KB, and about 4.8 KB of that (the BT `.bss`) returns to the heap on release.
+
+**Testing from a Mac without a phone.** `esp_prov.py` from ESP-IDF talks BLE through `bleak`. Install it in a
+virtualenv (`pip install bleak protobuf cryptography`) and set `IDF_PATH`. The first scan prompts for
+Bluetooth permission for the terminal app. Read the PIN from the screen, or from `GET /info` (`ble.pin`):
+
+```sh
+curl -H "$AUTH" -X POST $DEV/provision/ble            # or let a device without Wi-Fi start by itself
+python $IDF_PATH/tools/esp_prov/esp_prov.py --transport ble --service_name PROV_pebble-xxxx \
+    --sec_ver 1                                       # prompts for the PIN; scans, then prompts for SSID and password
+```
+
+`esp_prov.py` only knows the standard endpoints, plus `custom-data`. `tools/ble_prov.py` reuses its modules
+and also calls `pebble-token`. It reads the PIN from `GET /info`, so it needs the device token, and it takes all
+secrets from files. Run it from the repo root:
+
+```sh
+export IDF_PATH=~/esp/esp-idf PEBBLE_DEV=<device ip> PEBBLE_TOKEN_FILE=/path/outside/repo/device-token
+python firmware/tools/ble_prov.py --trigger --checks       # session + pebble-token (resends the same token and bridge)
+PEBBLE_WIFI_ENV=/path/outside/repo/wifi.env \
+    python firmware/tools/ble_prov.py --trigger --wifi     # also Wi-Fi (WIFI_SSID=/WIFI_PASS= lines), then waits for the bridge
+```
+
+Without `--wifi`, the session stays open until the 10-minute timeout. The Espressif **ESP BLE Provisioning** app
+(iOS and Android) works too: choose BLE, pick `PROV_pebble-xxxx`, and enter the PIN. It sets Wi-Fi only.
+
+The screen shows provisioning as the app state `PEBBLE_CONN_PROVISIONING`, with the detail
+`"PROV_pebble-xxxx 123456"`. `hal->start_provisioning` (for example, a long-press gesture in the app) takes the
+same on-demand path as `POST /provision/ble`. At boot and after every session, the firmware erases the copy of
+the credentials that the provisioning manager writes into the Wi-Fi driver's own NVS.
+
+## Development endpoints (`CONFIG_PEBBLE_DEBUG_ENDPOINTS`)
+
+`CONFIG_PEBBLE_DEBUG_ENDPOINTS` (menu "AgentPebble", **default on for now**) adds these endpoints. They need the
+same bearer token as every other endpoint. Turn the option off for release builds
+(`CONFIG_PEBBLE_DEBUG_ENDPOINTS=n` in `sdkconfig.defaults`).
+
+```sh
+curl -H "$AUTH" -X POST "$DEV/debug/crash?kind=panic"       # or abort | wdt (interrupt watchdog); the device reboots
+curl -H "$AUTH" -X POST "$DEV/debug/sound?cue=done"         # or attention | error
+curl -H "$AUTH" -X POST "$DEV/debug/wake"                   # the call a pick-up makes: pebble_app_on_wake(PICKUP)
+curl -H "$AUTH" "$DEV/debug/kv?key=volume"                  # read an app setting (NVS namespace "app")
+curl -H "$AUTH" -X POST "$DEV/debug/kv?key=volume&value=40" # write one (the bridge `settings` frame normally does this)
+curl -H "$AUTH" -X POST "$DEV/debug/reg?dev=imu&reg=0x08"   # read (and with &val=0x01 write) a QMI8658 register
+```
+
+## Board features (ws_amoled_175c)
+
+`GET /info` adds `pm` (panel on/off, total panel-off time), `pmu` (VBAT, VBUS and VSYS in mV, PWR-key registers),
+`audio` (volume, cues played, internal RAM used), `imu` (last sample in g, tilt from the rest position, wakes) and
+`heap_boot` (internal free RAM at four boot stages).
+
+**Settings.** The app persists `settings` through `hal->kv_set` into NVS namespace `app` (string values, keys of
+at most 15 bytes). `kv_get("device_id")` is read-only and derived from the Wi-Fi MAC. The board reads two keys
+itself: `volume` (0–100, default 60, 0 = silent) and `pickup_wake` (`1`/`0` or `true`/`false`, default on).
+
+**Crash reports.** A wrapper around `esp_panic_handler` (`-Wl,--wrap`) stores the exception PC, up to 12
+backtrace addresses, the task name and the core in RTC no-init memory. If the next boot's reset reason is a
+panic, interrupt or task watchdog, or brownout (the task watchdog only logs by default and does not reset), `hal->crash_report()` returns one protocol v1.1 `crash` frame
+(`reason`, `fw`, `pc`, `bt`, `task`, `at` = boot time once the clock is valid), and the app sends it after
+`hello`. A brownout frame has no PC. `GET /info` shows the frame as `crash` (with `sent`). Decode addresses with
+`xtensa-esp32s3-elf-addr2line -pfiaC -e build/agentpebble.elf <pc> <bt…>` against the matching ELF. The ELF core dump
+to flash is disabled: on an interrupt-watchdog panic, writing it faulted in `xthal_window_spill` ("Re-entered core
+dump!"), while the RTC record worked for panic, abort and watchdog alike. A nested panic like that one is reported
+as `nested`/`nested_pc`.
+
+**Audio cues.** The ES8311 codec and the NS4150B amplifier (PA enable on GPIO46) play three procedurally
+synthesised FM cues, 16 kHz mono, each under 400 ms: `done` (rising C6–G6), `attention` (A6–E6–A6 pulses) and
+`error` (falling A5–D#5 tritone). They are rendered into PSRAM at boot. An audio task plays them from a queue, so
+`play_sound()` never blocks. The codec is opened per cue and closed afterwards, which mutes the DAC, drops the PA
+enable and stops the I2S clocks. Only the I2S TX channel exists (the microphones are not used yet).
+
+**Pick-up wake.** The QMI8658 accelerometer runs alone at 31 Hz, and an LVGL timer polls it at
+25 Hz. A wake fires when the gravity vector tilts more than 28° from its rest direction for about 120 ms. The rest
+direction only adapts while the device is still, which ignores taps, typing and desk vibrations. Wakes are at
+most one per 3 s and call `pebble_app_on_wake(PEBBLE_WAKE_PICKUP)` on the LVGL thread.
+
+**PWR key.** A short press is latched by the AXP2101 and polled every 100 ms. It calls `pebble_app_on_button()`
+and sends a `log` frame with tag `button` to the bridge. A long press (6 s, the AXP2101 OTP default; the
+firmware never writes these registers) powers the device off, as on the factory firmware.
+
+**Panel power.** Brightness 0 sends DISPOFF and SLPIN to the CO5300; waking sends SLPOUT and DISPON and redraws
+the screen (about 10 ms). The driver's `disp_sleep()` is not used, because it enters deep standby, which needs a
+reset plus the 1.2 s init sequence to leave. The touch controller stays powered, so a tap still wakes the device.
+
+**Light sleep (`CONFIG_PEBBLE_LIGHT_SLEEP`, default off).** When it is on, the panel-off state releases two PM
+locks, so the CPU scales to 80 MHz and enters automatic light sleep (tickless idle). Wi-Fi stays in modem sleep,
+and the touch INT is a GPIO wake source. Panel on, or an OTA in progress, holds full speed. Measured on the board:
+the WebSocket stayed connected (pong RTT 50–310 ms), and a `notify` woke the panel within about 200 ms. It is off
+by default because it costs about 38 KB of internal RAM: with the bridge connected, free heap is about 20 KB with
+light sleep and about 44 KB without it. Most of the extra cost appears during board init, and its cause has
+not been isolated yet. The AXP2101 has no current ADC, so the saving could not be measured on the device. To try it:
+`idf.py -B build-ls "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.ws_amoled_175c;ls.defaults" build`
+with an `ls.defaults` containing `CONFIG_PEBBLE_LIGHT_SLEEP=y`, `CONFIG_ESP_SLEEP_GPIO_RESET_WORKAROUND=n` and
+`CONFIG_PM_SLP_DISABLE_GPIO=n`. The last two keep the panel, PA and touch pins driven during sleep.
+
+**Time.** SNTP (`pool.ntp.org`) and the bridge's `hello`/`ping` `now` both set the UTC system clock, and
+`hal->epoch_s()` returns UTC. The firmware never sets `TZ`. The app applies `utc_offset` itself.
 
 ## Bridge connection
 
@@ -159,12 +289,12 @@ python -m esptool --chip esp32s3 -p <port> write-flash 0 factory-backup.bin
 
 | Name | Offset | Size | Notes |
 |---|---|---|---|
-| nvs | 0x9000 | 24 KB | config (namespace `pebble`) and app settings (`pebble_kv`) |
+| nvs | 0x9000 | 24 KB | config (namespace `pebble`) and app settings (namespace `app`) |
 | otadata | 0xF000 | 8 KB | |
 | phy_init | 0x11000 | 4 KB | |
 | factory | 0x20000 | 3 MB | what `idf.py flash` writes |
 | ota_0, ota_1 | 0x320000, 0x920000 | 6 MB each | OTA targets |
-| coredump | 0xF20000 | 256 KB | ELF core dumps (`idf.py coredump-info`) |
+| coredump | 0xF20000 | 256 KB | reserved; core dumps are off (crash reports use RTC memory, see above) |
 | assets | 0xF60000 | ~16.6 MB | LittleFS subtype; crosses 16 MB |
 
 All app slots are below 16 MB, because cache-mapping quad flash above 16 MB needs an experimental IDF option.

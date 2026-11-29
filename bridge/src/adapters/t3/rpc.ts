@@ -19,6 +19,10 @@ export async function resolveT3Url(override?: string): Promise<URL> {
     const local = host === "0.0.0.0" ? "127.0.0.1" : host === "::" || host === "[::]" ? "::1" : host;
     base = `http://${local.includes(":") && !local.startsWith("[") ? `[${local}]` : local}:${port}`;
   }
+  return parseT3Url(base);
+}
+
+export function parseT3Url(base: string): URL {
   let url: URL;
   try {
     url = new URL(base);
@@ -33,11 +37,12 @@ export async function resolveT3Url(override?: string): Promise<URL> {
   return url;
 }
 
-async function getObject(base: URL, path: string, signal: AbortSignal, token?: string) {
+async function getObject(base: URL, path: string, signal: AbortSignal, token?: string, method = token === undefined ? "GET" : "POST") {
+  const operation = path === "/api/auth/session" ? "scope check" : token === undefined ? "descriptor" : "ticket request";
   let response: Response;
   try {
     response = await fetch(new URL(path, base), {
-      method: token === undefined ? "GET" : "POST",
+      method,
       headers: token === undefined ? undefined : {
         authorization: `Bearer ${token}`,
         "x-t3-orchestration-protocol": "2",
@@ -46,9 +51,8 @@ async function getObject(base: URL, path: string, signal: AbortSignal, token?: s
       signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
     });
   } catch {
-    throw new T3ConnectionError(token === undefined ? "T3 descriptor is unreachable" : "T3 ticket endpoint is unreachable");
+    throw new T3ConnectionError(`T3 ${operation} endpoint is unreachable`);
   }
-  const operation = token === undefined ? "descriptor" : "ticket request";
   if (!response.ok) {
     await response.body?.cancel();
     throw new T3ConnectionError(`T3 ${operation} returned HTTP ${response.status}`);
@@ -207,6 +211,71 @@ export function subscribeT3(input: {
       input.signal.removeEventListener("abort", stop);
       if (input.signal.aborted) resolve();
       else reject(new T3ConnectionError(`${failure} (code ${code})`));
+    });
+  });
+}
+
+export async function sessionScopes(base: URL, token: string, signal: AbortSignal): Promise<unknown[]> {
+  const session = await getObject(base, "/api/auth/session", signal, token, "GET");
+  return session.authenticated === true ? array(session.permissions ?? session.scopes) : [];
+}
+
+export interface RespondCommand {
+  type: "runtime-request.respond";
+  commandId: string;
+  threadId: string;
+  requestId: string;
+  decision?: "accept" | "decline" | "acceptForSession";
+  answers?: Record<string, string>;
+}
+
+export async function dispatchResponse(url: URL, command: RespondCommand, signal: AbortSignal, canSend: () => Promise<boolean>): Promise<boolean> {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(url, { handshakeTimeout: 5000, maxPayload: 64 * 1024 });
+    let settled = false;
+    const timer = setTimeout(() => finish(new T3ConnectionError("T3 dispatch timed out")), 5000);
+    const stop = () => finish(new T3ConnectionError("T3 dispatch cancelled"));
+    const finish = (result: Error | boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal.removeEventListener("abort", stop);
+      socket.terminate();
+      if (result instanceof Error) reject(result);
+      else resolve(result);
+    };
+    signal.addEventListener("abort", stop, { once: true });
+    socket.on("error", () => finish(new T3ConnectionError("T3 dispatch connection failed")));
+    socket.once("close", () => finish(new T3ConnectionError("T3 dispatch connection closed")));
+    socket.once("open", () => {
+      void canSend().then((allowed) => {
+        if (settled) return;
+        if (!allowed || socket.readyState !== WebSocket.OPEN) {
+          finish(false);
+          return;
+        }
+        socket.send(JSON.stringify({
+          _tag: "Request", id: "1", tag: "orchestration.dispatchCommand", headers: [], payload: command,
+        }));
+      }).catch(() => finish(new T3ConnectionError("T3 dispatch eligibility check failed")));
+    });
+    socket.on("message", (data, binary) => {
+      try {
+        if (binary) throw new Error();
+        const frame = record(JSON.parse(data.toString()));
+        if (frame._tag === "Exit" && frame.requestId === "1") {
+          const exit = record(frame.exit);
+          if (exit._tag === "Success" && integer(record(exit.value).sequence) !== undefined) {
+            finish(true);
+            return;
+          }
+          throw new Error();
+        }
+        if (frame._tag === "Defect" || frame._tag === "ClientProtocolError") throw new Error();
+      } catch {
+        finish(new T3ConnectionError("T3 rejected the response"));
+      }
     });
   });
 }

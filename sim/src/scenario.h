@@ -2,7 +2,8 @@
  * Fixture replay (protocol/fixtures/NAME.jsonl). Each line is either
  *   {"after_ms":N,"frame":{...}}             a bridge frame, N ms after the previous line
  *   {"after_ms":N,"sim":{"conn":"searching","detail":"..."}}   simulator-only control
- *   {"after_ms":N,"sim":{"ota":42}} / {"sim":{"button":true}}
+ *   {"after_ms":N,"sim":{"ota":42}} / {"sim":{"button":true}} / {"sim":{"wake":"pickup"}}
+ *   {"after_ms":N,"sim":{"crash":{...crash frame...}}}   the HAL reports this crash at the next connect
  *   {"after_ms":N,"raw":"{not json"}         verbatim bytes (robustness tests; simulator only)
  *   {...}                                    a bare frame (after_ms = 0)
  * Bridges replaying fixtures read only `frame` and ignore `sim` lines.
@@ -14,7 +15,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-typedef enum { SCEN_FRAME, SCEN_CONN, SCEN_OTA, SCEN_BUTTON } scen_kind_t;
+typedef enum { SCEN_FRAME, SCEN_CONN, SCEN_OTA, SCEN_BUTTON, SCEN_WAKE, SCEN_CRASH } scen_kind_t;
 
 typedef struct {
     uint32_t at_ms; /* absolute, from scenario start */

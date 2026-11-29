@@ -40,6 +40,9 @@ void pebble_lvgl_lock(void);
 void pebble_lvgl_unlock(void);
 /* Thread-safe wrappers around the app core (they take the LVGL lock). */
 void pebble_ui_connection(pebble_conn_state_t state, const char *detail);
+/* While detail ("<adv name> <PIN>") is non-empty, report PEBBLE_CONN_PROVISIONING over the real state;
+ * NULL restores the real state. */
+void pebble_ui_provisioning(const char *detail);
 void pebble_ui_ota_begin(void);
 void pebble_ui_ota_progress(uint8_t percent);
 void pebble_ui_ota_end(void);
@@ -55,6 +58,8 @@ void pebble_net_ip_str(char *out, size_t len);
 const char *pebble_net_wifi_state(void);  /* unconfigured|connecting|connected */
 int8_t pebble_net_rssi(void);
 void pebble_net_set_ps(bool power_save);
+void pebble_net_wipe_driver_store(void); /* erase the driver's own NVS copy of credentials */
+void pebble_net_pause(bool pause);        /* BLE provisioning drives Wi-Fi: no own retries */
 
 /* ---- bridge WebSocket client ---- */
 void pebble_bridge_start(void);
@@ -62,10 +67,34 @@ void pebble_bridge_restart(void);         /* drop the connection and re-resolve 
 bool pebble_bridge_send(const char *json, size_t len);
 bool pebble_bridge_connected(void);
 
+/* ---- BLE Wi-Fi provisioning (pebble_ble_prov.c) ---- */
+void pebble_ble_prov_boot(void);          /* after config init: release BT RAM unless this boot provisions */
+void pebble_ble_prov_start_if_needed(void); /* after Wi-Fi start */
+bool pebble_ble_prov_active(void);
+void pebble_ble_prov_json(cJSON *o);      /* GET /info "ble": state, pin while active, heap marks */
+/* On demand (HTTP, console): returns "active" if already running, else "rebooting" (it reboots into
+ * provisioning, because normal boots give the BLE controller's RAM back to the heap). */
+const char *pebble_ble_prov_request(void);
+void pebble_ble_prov_start_from_app(void); /* hal->start_provisioning */
+
 /* ---- device HTTP API ---- */
 void pebble_http_start(void);
 
+/* ---- crash reports (pebble_crash.c) ---- */
+void pebble_crash_init(void);             /* early in app_main: read and clear the RTC record */
+const char *pebble_crash_report(void);    /* hal->crash_report */
+const char *pebble_crash_last(bool *sent); /* this boot's crash frame or NULL (diagnostics) */
+const char *pebble_crash_coredump_status(void);
+bool pebble_crash_debug_trigger(const char *kind); /* "panic" | "abort" | "wdt" (debug builds) */
+
+/* ---- power (pebble_power.c) ---- */
+void pebble_power_init(void);
+void pebble_power_panel(bool on);         /* panel on: full speed, no light sleep */
+void pebble_power_hold(bool hold);        /* e.g. during OTA */
+void pebble_power_json(cJSON *o);
+
 /* ---- misc ---- */
+size_t pebble_heap_mark(int i);           /* internal free at boot stages 0..3 (diagnostics) */
 const pebble_hal_t *pebble_hal(void);
 char *pebble_info_json(bool extended);    /* malloc'd, caller frees */
 void pebble_mark_app_valid(const char *reason);

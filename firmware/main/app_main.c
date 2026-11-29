@@ -29,7 +29,13 @@ static volatile bool s_brightness_set_by_app;
 static void hal_set_brightness(uint8_t percent)
 {
     s_brightness_set_by_app = true;
+    if (percent) {
+        pebble_power_panel(true); /* full speed before the panel wakes and redraws */
+    }
     s_board_set_brightness(percent);
+    if (!percent) {
+        pebble_power_panel(false);
+    }
 }
 
 void pebble_power_on_display(uint8_t default_percent)
@@ -37,6 +43,16 @@ void pebble_power_on_display(uint8_t default_percent)
     if (!s_brightness_set_by_app) {
         s_board_set_brightness(default_percent);
     }
+}
+
+/* Boards without diagnostics leave this out. */
+__attribute__((weak)) void pebble_board_info_json(cJSON *o)
+{
+}
+
+__attribute__((weak)) bool pebble_board_debug_reg(const char *dev, uint8_t reg, int val, uint8_t *out)
+{
+    return false;
 }
 
 const pebble_hal_t *pebble_hal(void)
@@ -108,9 +124,19 @@ static void log_boot_info(void)
              (int)st, (int)esp_reset_reason());
 }
 
+static size_t s_heap_marks[4]; /* internal free: start, after board, after UI, after network */
+
+size_t pebble_heap_mark(int i)
+{
+    return i >= 0 && i < 4 ? s_heap_marks[i] : 0;
+}
+
 void app_main(void)
 {
+    s_heap_marks[0] = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    pebble_crash_init();
     ESP_ERROR_CHECK(pebble_config_init());
+    pebble_ble_prov_boot();        /* releases the BT RAM unless this boot provisions over BLE */
     pebble_board_fill_hal(&s_hal); /* static info first, so pebble.info is complete early */
     s_hal.info.fw_version = esp_app_get_description()->version;
     pebble_console_start();        /* answer pebble.* as early as possible */
@@ -125,13 +151,20 @@ void app_main(void)
     s_hal.wifi_rssi = pebble_net_rssi;
     s_hal.kv_set = pebble_kv_set;
     s_hal.kv_get = pebble_kv_get;
+    s_hal.crash_report = pebble_crash_report;
+    s_hal.start_provisioning = pebble_ble_prov_start_from_app;
+    pebble_power_init();
     log_boot_info();
+    s_heap_marks[1] = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     ESP_LOGI(TAG, "internal free before UI %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 
     pebble_lvgl_start();
+    s_heap_marks[2] = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     pebble_net_start();
     pebble_http_start();
     pebble_bridge_start();
+    s_heap_marks[3] = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    pebble_ble_prov_start_if_needed();
 
     const esp_timer_create_args_t args = {.callback = health_cb, .name = "health"};
     esp_timer_create(&args, &s_health_timer);

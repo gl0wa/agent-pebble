@@ -26,6 +26,7 @@ function parseFixture(data: string): ReplayEntry[] {
 
 function observation(value: unknown): TaskObservation {
   const task = boundedTask(value);
+  if (task.request) delete task.request.options;
   return { task, updated: task.ended ?? task.started ?? nowSeconds() };
 }
 

@@ -1,39 +1,47 @@
 # Roadmap
 
 ## M0: Investigation ✅
-Hardware identification, research into T3 Code integration and quotas, the Muse Gadget SDK and prior art. See `docs/research/`.
+We identified the hardware and researched four areas: T3 Code integration, quotas, the Muse Gadget SDK and prior art. See `docs/research/`.
 
-## M1: End-to-end prototype (current)
-- [ ] **Firmware platform:**
-  - [ ] ESP-IDF project, 32 MB partition table (factory + 2 × OTA + assets).
-  - [ ] BSP-based board bring-up and LVGL glue.
-  - [ ] Wi-Fi and USB-console provisioning.
-  - [ ] mDNS and a WebSocket client to the bridge.
-  - [ ] HTTP push OTA with rollback.
-- [ ] **App core:** protocol decoding, state model, first UI (tasks, agents, quotas, notifications), animations.
-- [ ] **Simulator:**
-  - [ ] SDL window and headless PNG renderer.
-  - [ ] Fixture replay.
-  - [ ] Golden screenshots.
-- [ ] **Bridge:**
-  - [ ] T3 adapter (thread list and quotas), normaliser and notifications.
-  - [ ] Device WebSocket server with mDNS.
-  - [ ] Mock and replay mode, `provision` and `ota` commands.
-- [ ] **E2E:** live T3 activity on the physical device. All later development happens over the air.
+## M1: End-to-end prototype ✅
+- [x] **Firmware platform:**
+  - [x] ESP-IDF project with a 32 MB partition table.
+  - [x] Board bring-up and LVGL glue.
+  - [x] USB console provisioning, Wi-Fi, mDNS and an authenticated WebSocket.
+  - [x] HTTP push OTA with rollback.
+- [x] **App core:** protocol decoding, state model, the round UI (home orb, tasks, detail, quotas, notifications) and
+  31 fps on the device.
+- [x] **Simulator:** SDL and headless PNG rendering, fixture replay, golden screenshots and fuzzed model tests.
+- [x] **Bridge:** T3 adapter (threads, subagents, quotas), notifications, device server, mock mode, provisioning and OTA CLI.
+- [x] **E2E:** live T3 activity shows on the physical device, and development now happens over the air.
 
-## M2: Daily driver
-- [ ] Burn-in protection, ambient and idle mode, dimming, and IMU wake on pick-up.
-- [ ] Sound and haptic cues, and quiet hours.
-- [ ] Bridge as a launchd/systemd service, with multiple environments (Mac and devbox).
-- [ ] Subagent tree and progress detail for the focused task.
-- [ ] Remote log viewer, crash dumps over the bridge.
+## M2: Daily driver ✅ (some checks are on-device only)
+- [x] Burn-in-safe ambient mode, dimming and panel sleep, plus a clock driven by the bridge's UTC offset.
+- [x] IMU pick-up wake. *Firmware done; judging it with real handling still needs a person.*
+- [x] Procedural sound cues and quiet hours. *A person still has to judge how the cues sound.*
+- [x] PWR key (verified on device).
+- [x] Bridge as a launchd/systemd user service.
+- [x] Bridge config file with live device settings.
+- [x] Multiple environments.
+- [ ] Add the devbox environment. Needs: SSH host trust plus a read-only token issued there.
+- [x] Subagent tree and progress in task detail.
+- [x] Remote device logs, plus crash reports decoded with addr2line.
 
 ## M3: Interaction
-- [ ] Answer approvals and questions from the device. This needs an operate credential and on-device confirmation.
-- [ ] Voice: push-to-talk via the ES7210 microphone array and the ES8311 speaker.
-- [ ] Propose upstream T3 Code changes: an `activity:read` scope, a local awareness stream, a `requests:respond` scope.
+- [x] Answer approvals and multiple-choice questions from the device. It is opt-in, uses a separate operate credential and
+  requires hold-to-confirm.
+  - [ ] Enable it for the user: needs the user's decision to issue an operate token.
+- [ ] Voice: push-to-talk using the ES7210 mic array and the ES8311 speaker. The product behaviour is still to be decided.
+- [x] Draft the upstream T3 Code proposals: `docs/upstream/t3code-proposals.md`.
+  - [ ] File the proposals upstream.
 
 ## M4: More hardware and orchestrators
-- [ ] M5Stack CoreS3 SE and Core2: `board_*` components plus a 320×240 rectangular layout profile.
-- [ ] Adapters for standalone Claude Code and Codex CLI, and others.
-- [ ] BLE provisioning, signed release OTA from GitHub Releases, a web flasher.
+- [x] M5Stack CoreS3 SE and Core2 (v1.0 and v1.1) board ports with a 320×240 layout profile. *These are compile-only: the hardware hasn't been tested.*
+- [x] Standalone Claude Code and Codex CLI adapters via hooks (`docs/adapters.md`).
+  - [ ] Install the hooks on the user's machine: needs the user's OK, because it edits global agent settings.
+- [x] BLE Wi-Fi provisioning, verified with `esp_prov`.
+  - [ ] Provisioning screen with QR code and a long-press trigger.
+  - [ ] `pebble provision --ble`.
+- [x] CI, tagged releases with merged images, an ESP Web Tools flasher and a Pages workflow.
+  - [ ] Enable GitHub Pages and cut the first release.
+- [ ] Signed release OTA from GitHub Releases. The design is in `docs/release.md`.

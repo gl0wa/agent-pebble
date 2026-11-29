@@ -1,6 +1,6 @@
 /*
  * Device configuration in NVS (namespace "pebble") plus a small key/value store for the app
- * core (namespace "pebble_kv"). Secrets (Wi-Fi password, token) are never logged.
+ * core (namespace "app", short string values; keys are at most 15 bytes, the NVS limit). Secrets (Wi-Fi password, token) are never logged.
  *
  * SPDX-License-Identifier: MIT
  */
@@ -16,7 +16,7 @@
 
 static const char *TAG = "config";
 static const char *NS = "pebble";
-static const char *NS_KV = "pebble_kv";
+static const char *NS_KV = "app";
 
 static SemaphoreHandle_t s_lock;
 static pebble_cfg_t s_cfg;
@@ -203,13 +203,28 @@ bool pebble_config_check_bearer(const char *auth)
     return diff == 0;
 }
 
+static bool valid_kv_key(const char *key)
+{
+    size_t n = key ? strlen(key) : 0;
+    return n > 0 && n < NVS_KEY_NAME_MAX_SIZE;
+}
+
 bool pebble_kv_set(const char *key, const char *value)
 {
+    if (!valid_kv_key(key) || !value || strcmp(key, "device_id") == 0) {
+        return false;
+    }
     nvs_handle_t h;
     if (nvs_open(NS_KV, NVS_READWRITE, &h) != ESP_OK) {
         return false;
     }
-    bool ok = nvs_set_str(h, key, value) == ESP_OK && nvs_commit(h) == ESP_OK;
+    /* Skip the flash write when nothing changed (settings arrive on every reconnect). */
+    char cur[64];
+    size_t n = sizeof(cur);
+    bool ok = nvs_get_str(h, key, cur, &n) == ESP_OK && strcmp(cur, value) == 0;
+    if (!ok) {
+        ok = nvs_set_str(h, key, value) == ESP_OK && nvs_commit(h) == ESP_OK;
+    }
     nvs_close(h);
     return ok;
 }
@@ -218,6 +233,9 @@ bool pebble_kv_get(const char *key, char *out, size_t out_len)
 {
     if (strcmp(key, "device_id") == 0) { /* read-only, derived from the Wi-Fi MAC */
         return strlcpy(out, pebble_device_id(), out_len) < out_len;
+    }
+    if (!valid_kv_key(key) || !out || !out_len) {
+        return false;
     }
     nvs_handle_t h;
     if (nvs_open(NS_KV, NVS_READONLY, &h) != ESP_OK) {

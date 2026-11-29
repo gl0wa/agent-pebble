@@ -2,7 +2,7 @@
  * USB console line protocol (docs/provisioning.md). Log output shares the port, so every reply is
  * a single line starting with PEBBLE_OK or PEBBLE_ERR, written in one call so it cannot interleave.
  *
- *   pebble.info | pebble.provision {json} | pebble.forget | pebble.reboot
+ *   pebble.info | pebble.provision {json} | pebble.forget | pebble.reboot | pebble.ble
  *   pebble.bench | pebble.selftest   (development helpers)
  *
  * Secrets in provision lines are wiped from memory after use and never echoed or logged.
@@ -79,6 +79,10 @@ static void handle(char *line)
         reply(true, "{}");
         pebble_net_reconfigure();
         pebble_bridge_restart();
+    } else if (strcmp(line, "pebble.ble") == 0) {
+        char body[32];
+        snprintf(body, sizeof(body), "{\"ble\":\"%s\"}", pebble_ble_prov_request());
+        reply(true, body);
     } else if (strcmp(line, "pebble.reboot") == 0) {
         reply(true, "{}");
         pebble_reboot_later(200);

@@ -2,6 +2,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "pebble_hal.h"
@@ -26,3 +27,22 @@ uint8_t hal_sim_brightness(void);
 /* Count of frames sent by the app (tests). */
 uint32_t hal_sim_tx_count(void);
 const char *hal_sim_last_tx(void);
+/* Everything sent since init, one frame per line. */
+const char *hal_sim_tx_log(void);
+void hal_sim_tx_log_clear(void);
+uint32_t hal_sim_sound_count(void);
+uint32_t hal_sim_haptic_count(void);
+uint8_t hal_sim_volume(void); /* 255 = never set */
+/* In-memory kv store. It survives hal_sim_init (like flash across reboots); reset explicitly. */
+uint32_t hal_sim_kv_writes(void);
+void hal_sim_kv_reset(void);
+void hal_sim_kv_preset(const char *key, const char *value);
+bool hal_sim_kv_lookup(const char *key, char *out, size_t n);
+/* Crash frame returned once by crash_report() (simulates an abnormal previous boot). */
+void hal_sim_set_crash(const char *json);
+/* start_provisioning(): how often it was called; take (and clear) a pending request; remove the
+ * hook to test boards without BLE provisioning. */
+uint32_t hal_sim_prov_calls(void);
+bool hal_sim_take_prov_request(void);
+void hal_sim_set_provisioning_hook(bool on);
+#define HAL_SIM_PROV_DETAIL "PROV_pebble-sim 246810"

@@ -57,25 +57,26 @@ void pa_layout_init(pa_layout_t *L, int32_t w, int32_t h, bool round)
         L->list_w = (int16_t)(m * 352 / 466);
         L->row_h = (int16_t)(m >= 400 ? 64 : 48);
     } else {
-        /* Rect: orb on the left, text on the right, rings around the orb. */
-        L->orb_r = (int16_t)(h * 30 / 240);
-        L->orb_cx = (int16_t)(w * 70 / 320);
-        L->orb_cy = (int16_t)(h * 104 / 240);
-        L->sat_rx = (int16_t)(L->orb_r + 18);
+        /* Rect: header bar, compact orb + headline, task rows and quota bars (pa_ui_home.c). */
+        L->orb_r = 22;
+        L->orb_cx = 48;
+        L->orb_cy = 70;
+        L->sat_rx = (int16_t)(L->orb_r + 13);
         L->sat_ry = (int16_t)(L->sat_rx * 30 / 100);
-        L->ring_r = (int16_t)(L->orb_r + 40);
+        L->ring_r = (int16_t)(L->orb_r + 18);
         L->ring_w = 4;
         L->ring_step = 8;
         L->ring_start = 135;
         L->ring_sweep = 270;
         L->top_y = 14;
-        L->head_y = (int16_t)(h * 84 / 240);
-        L->sub_y = (int16_t)(h * 124 / 240);
-        L->third_y = (int16_t)(h * 150 / 240);
-        L->text_w = (int16_t)(w - L->orb_cx - L->ring_r - 12);
-        L->dots_r = 10;
-        L->list_top = 34;
-        L->list_bottom = 20;
+        L->head_y = 58;
+        L->sub_y = 77;
+        L->third_y = 150;
+        L->text_w = (int16_t)(w - 88 - 10);
+        L->dots_r = 7;
+        L->hdr_h = 30;
+        L->list_top = 36;
+        L->list_bottom = 16;
         L->list_w = (int16_t)(w - 16);
         L->row_h = 46;
     }

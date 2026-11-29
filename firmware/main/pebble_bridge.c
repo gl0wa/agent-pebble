@@ -423,6 +423,11 @@ static void bridge_task(void *arg)
         pebble_config_get(&cfg);
         memset(cfg.pass, 0, sizeof(cfg.pass));
 
+        if (pebble_ble_prov_active()) { /* BLE provisioning owns Wi-Fi and the RAM; it restarts us */
+            memset(&cfg, 0, sizeof(cfg));
+            wait_restart_or(5);
+            continue;
+        }
         if (!cfg.ssid[0] || !cfg.token[0]) {
             pebble_ui_connection(PEBBLE_CONN_NO_WIFI, "not provisioned");
             wait_restart_or(3600);

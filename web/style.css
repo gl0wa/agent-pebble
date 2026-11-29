@@ -1,0 +1,148 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, sans-serif;
+  background: #0b1017;
+  color: #edf2fb;
+  line-height: 1.55;
+  --muted: #adb9ce;
+  --accent: #75e9da;
+  --border: #303e51;
+}
+
+* { box-sizing: border-box; }
+
+body { margin: 0; }
+
+a { color: var(--accent); text-underline-offset: 0.25em; }
+
+a:focus-visible, select:focus-visible, button:focus-visible {
+  outline: 2px solid #a1fff1;
+  outline-offset: 4px;
+}
+
+.container { width: min(100% - 2.5rem, 53rem); margin-inline: auto; }
+
+.site-header { border-bottom: 1px solid #222e40; }
+
+.header-inner {
+  min-height: 4.75rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.75rem;
+  color: inherit;
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.header-link { font-size: 0.875rem; }
+
+main { padding-block: clamp(2.5rem, 8vw, 5rem); }
+
+.intro { margin-bottom: 2.25rem; }
+
+h1, h2, p { margin: 0; }
+
+h1 {
+  font-size: clamp(2.4rem, 8vw, 4.5rem);
+  line-height: 1;
+  letter-spacing: -0.065em;
+}
+
+h2 {
+  font-size: 1.375rem;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+}
+
+.intro p { margin-top: 1.25rem; font-size: 1.125rem; color: var(--muted); }
+
+.install {
+  padding: clamp(1.125rem, 4vw, 2rem);
+  background: linear-gradient(140deg, #162335, #121924 72%);
+  border: 1px solid var(--border);
+  border-radius: 1.25rem;
+}
+
+.install-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(12rem, 0.58fr);
+  align-items: start;
+  gap: 1.5rem;
+  margin-top: 1.5rem;
+}
+
+label { display: block; font-weight: 650; margin-bottom: 0.5rem; }
+
+select, button {
+  min-height: 3rem;
+  border-radius: 0.65rem;
+  font: inherit;
+}
+
+select {
+  width: 100%;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid #52627a;
+  background: #0c131e;
+  color: inherit;
+}
+
+.board p, .install-action p {
+  margin-top: 0.45rem;
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+.install-action { padding-top: 1.55rem; }
+
+.install-action p { margin: 0 0 0.5rem; }
+
+button {
+  width: 100%;
+  padding: 0.5rem 1rem;
+  border: 0;
+  background: var(--accent);
+  color: #0e1f26;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+button:hover { background: #a1fff1; }
+
+.install-note {
+  margin-top: 1.5rem;
+  padding: 0.75rem 1rem;
+  border-left: 2px solid #f5c68b;
+  background: #221f24;
+  font-size: 0.875rem;
+}
+
+.install-note strong { color: #ffdaa7; }
+
+.install-note p, .provision p { color: var(--muted); }
+
+.provision { margin-top: 2.5rem; max-width: 45rem; }
+
+.provision p { margin-top: 0.8rem; }
+
+pre {
+  margin-block: 1rem;
+  padding: 1rem;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  background: #101924;
+  color: #d5ebff;
+}
+
+@media (max-width: 38rem) {
+  .install-grid { grid-template-columns: 1fr; gap: 1rem; }
+  .install-action { padding-top: 0; }
+}

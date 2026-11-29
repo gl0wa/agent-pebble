@@ -185,6 +185,33 @@ static bool decode_task(const cJSON *o, pa_task_t *t)
         t->req_blocking = jbool(r, "blocking", t->req_kind == PA_REQ_APPROVAL || t->req_kind == PA_REQ_QUESTION);
         COPY(t->req_id, r, "id");
         COPY(t->req_summary, r, "summary");
+        const cJSON *opts = cJSON_GetObjectItemCaseSensitive(r, "options");
+        const cJSON *o2;
+        const cJSON *oarr = cJSON_IsArray(opts) ? opts : NULL;
+        cJSON_ArrayForEach(o2, oarr)
+        {
+            if (t->n_options >= PA_MAX_OPTIONS) {
+                break;
+            }
+            pa_option_t *op = &t->options[t->n_options];
+            if (!cJSON_IsObject(o2)) {
+                continue;
+            }
+            const char *oid = jstr(o2, "id");
+            if (!oid || !oid[0] || strlen(oid) >= sizeof(op->id)) {
+                continue; /* no id, or one we would truncate: answering it would name another option */
+            }
+            COPY(op->id, o2, "id");
+            COPY(op->label, o2, "label");
+            if (!op->label[0]) {
+                pa_strlcpy_utf8(op->label, op->id, sizeof(op->label));
+            }
+            t->n_options++;
+        }
+        const char *rid = jstr(r, "id");
+        if (!t->req_id[0] || strlen(rid) >= sizeof(t->req_id) || strlen(t->id) != strlen(jstr(o, "id"))) {
+            t->n_options = 0; /* a respond must name the request and task exactly (no truncated ids) */
+        }
     }
     return true;
 }
@@ -329,12 +356,54 @@ static void handle_notify(pa_model_t *m, const cJSON *root)
     pa_model_push_notify(m, &n);
 }
 
+static void handle_settings(pa_model_t *m, const cJSON *root)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(root, "values");
+    if (!cJSON_IsObject(v)) {
+        return;
+    }
+    for (int b = 0; b < PA_SET_COUNT; b++) {
+        const cJSON *x = cJSON_GetObjectItemCaseSensitive(v, pa_settings_key(b));
+        long val;
+        if (cJSON_IsBool(x)) {
+            val = cJSON_IsTrue(x) ? 1 : 0;
+        } else if (cJSON_IsNumber(x) && !isnan(x->valuedouble)) {
+            double d = x->valuedouble;
+            val = d < -1e6 ? -1000000L : d > 1e6 ? 1000000L : (long)d;
+        } else {
+            continue;
+        }
+        pa_settings_apply(&m->settings, b, val);
+        m->settings_dirty |= (uint16_t)(1u << b);
+    }
+    m->changed |= PA_CH_SETTINGS;
+}
+
+static void handle_respond_result(pa_model_t *m, const cJSON *root)
+{
+    pa_respond_result_t *r = &m->resp;
+    COPY(r->request, root, "request");
+    r->ok = jbool(root, "ok", false);
+    COPY(r->error, root, "error");
+    r->count++;
+    m->changed |= PA_CH_RESPOND;
+}
+
+static void apply_offset(pa_model_t *m, const cJSON *root)
+{
+    const cJSON *o = cJSON_GetObjectItemCaseSensitive(root, "utc_offset");
+    if (cJSON_IsNumber(o)) {
+        pa_model_set_utc_offset(m, (int)jint(root, "utc_offset", 0, -100000, 100000));
+    }
+}
+
 static pa_frame_t frame_type(const char *t)
 {
     static const pa_enum_entry_t k_frames[] = {
         {"hello", PA_FRAME_HELLO}, {"state", PA_FRAME_STATE}, {"task", PA_FRAME_TASK},
         {"task.del", PA_FRAME_TASK_DEL}, {"quota", PA_FRAME_QUOTA}, {"notify", PA_FRAME_NOTIFY},
-        {"ping", PA_FRAME_PING}, {"ota", PA_FRAME_OTA},
+        {"ping", PA_FRAME_PING}, {"ota", PA_FRAME_OTA}, {"settings", PA_FRAME_SETTINGS},
+        {"respond.result", PA_FRAME_RESPOND_RESULT},
     };
     return (pa_frame_t)LOOKUP(k_frames, t, PA_FRAME_NONE);
 }
@@ -376,6 +445,7 @@ pa_rx_result_t pa_proto_handle(pa_model_t *m, const char *json, size_t len, uint
     case PA_FRAME_HELLO:
         m->bridge_v = (uint8_t)jint(root, "v", 1, 0, 255);
         pa_model_sync_clock(m, jint(root, "now", 0, 0, EPOCH_MAX), uptime_ms);
+        apply_offset(m, root);
         apply_envs(m, root);
         break;
     case PA_FRAME_STATE:
@@ -412,6 +482,17 @@ pa_rx_result_t pa_proto_handle(pa_model_t *m, const char *json, size_t len, uint
         break;
     case PA_FRAME_PING:
         pa_model_sync_clock(m, jint(root, "now", 0, 0, EPOCH_MAX), uptime_ms);
+        apply_offset(m, root);
+        break;
+    case PA_FRAME_SETTINGS:
+        handle_settings(m, root);
+        break;
+    case PA_FRAME_RESPOND_RESULT:
+        if (jstr(root, "request")) {
+            handle_respond_result(m, root);
+        } else {
+            res = PA_RX_BAD_FRAME;
+        }
         break;
     case PA_FRAME_OTA:  /* reserved: handled by firmware/main later */
     case PA_FRAME_NONE:
@@ -470,6 +551,19 @@ size_t pa_proto_fmt_focus(char *buf, size_t n, const char *task_id_or_null)
     char id[PA_ID_SZ * 6];
     pa_json_escape(id, sizeof(id), task_id_or_null);
     return finish(snprintf(buf, n, "{\"t\":\"focus\",\"task\":\"%s\"}", id), n);
+}
+
+size_t pa_proto_fmt_respond(char *buf, size_t n, const char *task_id, const char *request_id, const char *option_id)
+{
+    char t[PA_ID_SZ * 6], r[PA_ID_SZ * 6], o[PA_OPT_ID_SZ * 6];
+    if (!task_id || !request_id || !option_id || !request_id[0] || !option_id[0]) {
+        return 0;
+    }
+    pa_json_escape(t, sizeof(t), task_id);
+    pa_json_escape(r, sizeof(r), request_id);
+    pa_json_escape(o, sizeof(o), option_id);
+    return finish(snprintf(buf, n, "{\"t\":\"respond\",\"task\":\"%s\",\"request\":\"%s\",\"option\":\"%s\"}", t, r, o),
+                  n);
 }
 
 size_t pa_proto_fmt_status(char *buf, size_t n, int batt, bool charging, int rssi, uint32_t uptime_s)

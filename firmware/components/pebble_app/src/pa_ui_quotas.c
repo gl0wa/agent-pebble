@@ -48,7 +48,7 @@ void pa_quotas_create(lv_obj_t *tile)
         c->card = pa_box(Q.list);
         lv_obj_set_size(c->card, L->list_w, card_h);
         lv_obj_set_style_radius(c->card, 24, 0);
-        lv_obj_set_style_bg_color(c->card, lv_color_hex(PA_C_SURFACE), 0);
+        pa_bg_color(c->card, lv_color_hex(PA_C_SURFACE), 0);
         lv_obj_set_style_bg_opa(c->card, LV_OPA_COVER, 0);
 
         c->dot = pa_circle(c->card, L->round ? 12 : 8, lv_color_hex(PA_C_TEXT3));
@@ -117,7 +117,7 @@ static int pick_windows(const pa_quota_t *q, int out[2])
 static void bind_card(pa_qcard_t *c, const pa_quota_t *q, int64_t now)
 {
     lv_obj_remove_flag(c->card, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_set_style_bg_color(c->dot, pa_provider_color(q->provider), 0);
+    pa_bg_color(c->dot, pa_provider_color(q->provider), 0);
     pa_label_set(c->name, q->label);
 
     char st[64];
@@ -140,7 +140,7 @@ static void bind_card(pa_qcard_t *c, const pa_quota_t *q, int64_t now)
         snprintf(st, sizeof(st), "live");
     }
     pa_label_set(c->status, st);
-    lv_obj_set_style_text_color(c->status, lv_color_hex(st_col), 0);
+    pa_text_color(c->status, lv_color_hex(st_col), 0);
 
     int wi[2];
     int n = pick_windows(q, wi);
@@ -169,7 +169,7 @@ static void bind_card(pa_qcard_t *c, const pa_quota_t *q, int64_t now)
             snprintf(pct, sizeof(pct), "?");
         }
         pa_label_set(c->pct[k], pct);
-        lv_obj_set_style_text_color(c->pct[k], lv_color_hex(dim ? PA_C_TEXT2 : PA_C_TEXT), 0);
+        pa_text_color(c->pct[k], lv_color_hex(dim ? PA_C_TEXT2 : PA_C_TEXT), 0);
         char d[20] = "";
         if (w->resets > 0 && now > 0) {
             pa_fmt_duration(d, sizeof(d), w->resets - now);

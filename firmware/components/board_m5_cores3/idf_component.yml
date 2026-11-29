@@ -1,0 +1,3 @@
+dependencies:
+  espressif/m5stack_core_s3: "4.0.0"
+  espressif/esp_lcd_touch: "^1.2.1"

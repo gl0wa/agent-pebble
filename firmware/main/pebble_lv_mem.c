@@ -7,7 +7,6 @@
  */
 #include "esp_heap_caps.h"
 #include "lvgl.h"
-#include "stdlib/lv_mem_private.h"
 
 #define LV_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 

@@ -18,6 +18,67 @@ enum { PA_PAGE_HOME = 0, PA_PAGE_TASKS, PA_PAGE_QUOTAS, PA_PAGE_COUNT };
 
 #define PA_MAX_SATS 8
 #define PA_MAX_RINGS 4
+#define PA_MAX_KIDS 8       /* subagent rows in task detail */
+#define PA_HOME_ROWS 3      /* rect home: task rows */
+#define PA_HOME_BARS 3      /* rect home: quota bars */
+#define PA_DETAIL_DEPTH 4   /* detail back stack (parent -> child -> grandchild) */
+
+/* Hold-to-confirm option buttons + respond status, used by task detail and the notification card. */
+typedef struct {
+    lv_obj_t *root, *row, *btn[PA_MAX_OPTIONS], *ring[PA_MAX_OPTIONS], *disc[PA_MAX_OPTIONS],
+        *icon[PA_MAX_OPTIONS], *lbl[PA_MAX_OPTIONS];
+    lv_obj_t *status, *spin, *st_icon, *st_lbl, *hint;
+    char task[PA_ID_SZ], req[PA_ID_SZ];
+    char opt[PA_MAX_OPTIONS][PA_OPT_ID_SZ];
+    char opt_label[PA_MAX_OPTIONS][PA_OPT_LABEL_SZ];
+    uint8_t n;
+    int8_t hold;      /* button being held, -1 = none */
+    bool fired;
+    uint32_t hold_t0;
+    int32_t bd;       /* button disc diameter (current) */
+    int32_t bd_full, cell, w;
+    bool no_hint;     /* the host screen shows "hold to confirm" itself (rect detail: in the header) */
+    void (*on_fire)(int option); /* set: a local action instead of a bridge `respond` */
+    bool custom_shown;
+    uint8_t state;    /* pa_resp_state_t last rendered */
+} pa_resp_ui_t;
+
+typedef enum { PA_RESP_IDLE = 0, PA_RESP_PENDING, PA_RESP_OK, PA_RESP_ERR } pa_resp_state_t;
+
+typedef struct {
+    pa_resp_state_t state;
+    char task[PA_ID_SZ], req[PA_ID_SZ], option[PA_OPT_ID_SZ], label[PA_OPT_LABEL_SZ];
+    char error[PA_ERR_SZ];
+    uint32_t t0; /* when `state` was entered */
+} pa_respond_t;
+
+typedef enum { PA_PWR_ACTIVE = 0, PA_PWR_DIM, PA_PWR_AMBIENT, PA_PWR_OFF } pa_pwr_t;
+
+/* Ambient (always-on) face on lv_layer_top. */
+typedef struct {
+    lv_obj_t *root, *face, *clock, *row, *run_dot, *run_lbl, *att_dot, *att_lbl, *q_dot, *q_lbl, *moon;
+    uint8_t shift_i;
+    int32_t breathe_last;
+} pa_ambient_t;
+
+enum { PA_PROV_SHEET_NONE = 0, PA_PROV_SHEET_ASK, PA_PROV_SHEET_STARTING };
+
+/* BLE Wi-Fi setup: provisioning screen, long-press detector and confirm sheet (pa_ui_prov.c). */
+typedef struct {
+    lv_obj_t *root, *title, *qr_box, *qr, *noqr, *pin_cap, *pin, *name, *howto, *left;
+    lv_obj_t *hit, *hdr_hit, *lp_ring, *sheet, *sh_cancel;
+    pa_resp_ui_t sheet_resp;
+    char payload[192];
+    uint32_t t0, lp_t0, sheet_t0;
+    lv_point_t lp_p0;
+    bool shown, lp_active;
+    uint8_t sheet_state;
+} pa_prov_t;
+
+/* Moon glyph (quiet hours): a disc with an offset black disc cut out. */
+typedef struct {
+    lv_obj_t *root, *cut;
+} pa_moon_t;
 
 typedef struct {
     lv_obj_t *tile;
@@ -37,6 +98,12 @@ typedef struct {
     lv_obj_t *badge, *badge_lbl;
     lv_obj_t *head_row, *head_num, *head_word;
     lv_obj_t *sub, *third;
+    lv_obj_t *clock;
+    pa_moon_t moon;
+    /* rect profile: list-based home */
+    lv_obj_t *rows[PA_HOME_ROWS], *row_dot[PA_HOME_ROWS], *row_title[PA_HOME_ROWS], *row_meta[PA_HOME_ROWS];
+    lv_obj_t *bar_name[PA_HOME_BARS], *bar[PA_HOME_BARS], *bar_pct[PA_HOME_BARS];
+    lv_obj_t *more;
     char sat_provider[PA_MAX_SATS][PA_PROVIDER_SZ];
     uint8_t n_sats;
     bool sat_front[PA_MAX_SATS];
@@ -63,11 +130,18 @@ typedef struct {
 } pa_tasks_t;
 
 typedef struct {
-    lv_obj_t *root, *ring, *chip, *chip_lbl, *title, *meta, *elapsed, *elapsed_cap, *progress, *req_box, *req_lbl,
-        *children, *hint;
+    lv_obj_t *root, *body, *ring, *ring_lbl, *hero, *col, *parent, *chip, *chip_lbl, *title, *meta, *elapsed,
+        *elapsed_cap, *progress, *req_box, *req_lbl, *ro_hint, *kids_hdr, *kids_more, *hint;
+    lv_obj_t *kid[PA_MAX_KIDS], *kid_dot[PA_MAX_KIDS], *kid_title[PA_MAX_KIDS], *kid_meta[PA_MAX_KIDS];
+    char kid_id[PA_MAX_KIDS][PA_ID_SZ];
     lv_obj_t *comet[3]; /* head + tail dots circling the ring while running (small redraws) */
+    pa_resp_ui_t resp;
     char task_id[PA_ID_SZ];
+    char stack[PA_DETAIL_DEPTH][PA_ID_SZ];
+    uint8_t depth;
     bool open;
+    bool centred; /* body padding was set for the current task */
+    bool title_one_line;
 } pa_detail_t;
 
 typedef struct {
@@ -81,7 +155,8 @@ typedef struct {
 } pa_quotas_t;
 
 typedef struct {
-    lv_obj_t *root, *ring, *disc, *pulse, *icon, *kind, *title, *text, *hint;
+    lv_obj_t *root, *card, *ring, *wrap, *disc, *pulse, *icon, *kind, *title, *text, *ro_hint, *hint;
+    pa_resp_ui_t resp;
     bool shown;
     bool sticky;
     uint32_t shown_at;
@@ -95,6 +170,9 @@ typedef struct {
     const pebble_hal_t *hal;
     lv_display_t *disp;
     lv_obj_t *scr, *root, *tv, *dots[PA_PAGE_COUNT], *status, *status_dot, *status_lbl;
+    /* rect profile: header bar with clock, page title and status glyphs */
+    lv_obj_t *hdr, *hdr_clock, *hdr_title, *hdr_status, *hdr_dot;
+    pa_moon_t hdr_moon;
     pa_model_t model;
     pa_config_t cfg;
     pa_layout_t L;
@@ -103,9 +181,17 @@ typedef struct {
     pa_detail_t detail;
     pa_quotas_t quotas;
     pa_overlay_t ov;
+    pa_ambient_t amb;
+    pa_prov_t prov;
+    pa_moon_t amb_moon;
+    pa_respond_t resp;
     lv_timer_t *anim_timer, *sec_timer;
     uint8_t page;
-    bool dimmed, off;
+    pa_pwr_t pwr;
+    bool quiet;           /* inside quiet hours right now */
+    uint32_t resp_seen;   /* model->resp.count already handled */
+    bool offset_saved;
+    int16_t saved_offset;
     uint8_t shift_idx;
     uint32_t last_shift_ms, last_status_ms;
     uint32_t touch_log_ms; /* last touch `log` frame (rate limit) */
@@ -125,9 +211,20 @@ lv_obj_t *pa_box(lv_obj_t *parent);                 /* plain, non-scrollable con
 lv_obj_t *pa_circle(lv_obj_t *parent, int32_t d, lv_color_t c);
 void pa_send(const char *json, size_t len);
 void pa_ui_wake(void);
+void pa_ui_apply_settings(void);
+void pa_app_persist(void);          /* pebble_app.c: kv_set changed settings / utc_offset */    /* brightness, quiet hours, volume after a settings change */
+bool pa_ui_quiet_now(void);
+/* Local wall clock "HH:MM" (24 h); false (and "") when the time or UTC offset is unknown. */
+bool pa_clock_text(char *buf, size_t n);
+void pa_moon_create(pa_moon_t *mo, lv_obj_t *parent, int32_t d, uint32_t color);
+void pa_show(lv_obj_t *o, bool on);
+void pa_text_color(lv_obj_t *o, lv_color_t c, lv_style_selector_t part); /* no-op if unchanged */
+void pa_bg_color(lv_obj_t *o, lv_color_t c, lv_style_selector_t part);
+void pa_haptic(uint16_t ms);        /* no-op in quiet hours or without haptics */
 void pa_ui_create(void);
 void pa_ui_sync(void); /* apply model changes to the screens */
 void pa_ui_show_page(uint8_t page, bool anim);
+void pa_ui_refresh_chrome(void);   /* status pill + rect header */
 
 /* Screens */
 void pa_home_create(lv_obj_t *tile);
@@ -142,6 +239,8 @@ void pa_tasks_tick(void);
 void pa_detail_create(lv_obj_t *parent);
 void pa_detail_open(const char *task_id);
 void pa_detail_close(void);
+void pa_detail_back(void);          /* pop to the parent task, or close */
+void pa_detail_push(const char *task_id);
 void pa_detail_refresh(void);
 void pa_detail_anim(uint32_t ms);
 
@@ -153,6 +252,35 @@ void pa_overlay_refresh(void);      /* show the head of the notification queue *
 void pa_overlay_dismiss(bool user);
 void pa_overlay_anim(uint32_t ms);
 void pa_overlay_conn(void);         /* OTA progress overlay */
+void pa_overlay_tasks_changed(void);
+
+/* Ambient face (pa_ui_ambient.c) */
+void pa_ambient_create(void);
+void pa_ambient_enter(void);
+void pa_ambient_leave(void);
+void pa_ambient_tick(void);         /* 1 Hz: clock, glyphs, pixel shift */
+void pa_ambient_anim(uint32_t ms);  /* attention breathing only */
+
+/* Wi-Fi setup (pa_ui_prov.c) */
+void pa_prov_create(void);
+void pa_prov_attach_home(lv_obj_t *tile);
+void pa_prov_attach_header(lv_obj_t *hdr);
+void pa_prov_refresh(void);         /* connection / page changed */
+void pa_prov_tick(void);            /* 1 Hz: countdown, sheet timeouts */
+bool pa_prov_keeps_awake(void);
+bool pa_prov_covers(void);          /* the QR screen or the sheet hides Home */
+
+/* Respond (pa_ui_respond.c) */
+void pa_resp_ui_create(pa_resp_ui_t *r, lv_obj_t *parent, int32_t w, bool compact);
+/* Bind to a task (NULL hides). Returns true if anything is shown. */
+bool pa_resp_ui_bind(pa_resp_ui_t *r, const pa_task_t *t);
+/* Local-action mode (on_fire set): show these buttons / a status line instead. */
+void pa_resp_ui_custom(pa_resp_ui_t *r, uint8_t n, const char *const *labels, const char *const *icons,
+                       const uint32_t *colors);
+void pa_resp_ui_message(pa_resp_ui_t *r, bool spin, bool ok, const char *text);
+void pa_respond_result(void);      /* model->resp changed */
+void pa_respond_tick(void);        /* timeouts, clearing the success state */
+bool pa_respond_active_for(const char *req); /* pending/ok/error state shown for this request */
 
 #ifdef __cplusplus
 }

@@ -1,0 +1,23 @@
+menu "AgentPebble"
+
+    config PEBBLE_DEBUG_ENDPOINTS
+        bool "Development HTTP endpoints under /debug/"
+        default y
+        help
+            Adds authenticated development endpoints to the device HTTP API: POST /debug/crash
+            (deliberate panic, abort or watchdog to test crash reports), POST /debug/sound,
+            POST /debug/wake, GET/POST /debug/kv and GET /debug/board. Every request still needs
+            the device bearer token. Turn this off for release builds.
+
+    config PEBBLE_LIGHT_SLEEP
+        bool "Automatic light sleep while the panel is off"
+        default n
+        select PM_ENABLE
+        select FREERTOS_USE_TICKLESS_IDLE
+        help
+            While the app has switched the panel off (brightness 0), let the CPU scale its
+            clock down and enter automatic light sleep between events, with Wi-Fi modem sleep
+            keeping the bridge WebSocket connected. While the panel is on, PM locks keep the CPU
+            at full speed and awake, so rendering is unaffected.
+
+endmenu

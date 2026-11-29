@@ -129,7 +129,7 @@ void pa_tasks_create(lv_obj_t *tile)
         lv_obj_remove_flag(r->root, LV_OBJ_FLAG_EVENT_BUBBLE);
         lv_obj_set_size(r->root, L->list_w, L->row_h);
         lv_obj_set_style_radius(r->root, L->row_h / 3, 0);
-        lv_obj_set_style_bg_color(r->root, lv_color_hex(PA_C_SURFACE), 0);
+        pa_bg_color(r->root, lv_color_hex(PA_C_SURFACE), 0);
         lv_obj_set_style_bg_opa(r->root, LV_OPA_COVER, 0);
         lv_obj_set_style_bg_color(r->root, lv_color_hex(PA_C_SURFACE2), LV_STATE_PRESSED);
         lv_obj_set_style_border_side(r->root, LV_BORDER_SIDE_LEFT, 0);
@@ -199,16 +199,16 @@ static void bind_row(pa_row_t *r, int idx, bool child, int64_t now)
     lv_obj_set_width(r->root, w);
     lv_obj_set_style_translate_x(r->root, child ? INDENT / 2 : 0, 0);
     lv_obj_set_height(r->root, child ? L->row_h - (L->round ? 8 : 4) : L->row_h);
-    lv_obj_set_style_bg_color(r->root, lv_color_hex(child ? 0x08090B : PA_C_SURFACE), 0);
+    pa_bg_color(r->root, lv_color_hex(child ? 0x08090B : PA_C_SURFACE), 0);
 
     bool att = pa_task_needs_user(t);
     lv_color_t pc = pa_phase_color(att ? PA_PHASE_WAITING_APPROVAL : t->phase);
     lv_obj_set_style_border_width(r->root, att ? 4 : 0, 0);
     lv_obj_set_style_border_color(r->root, pc, 0);
 
-    lv_obj_set_style_bg_color(r->dot, pa_provider_color(t->provider), 0);
+    pa_bg_color(r->dot, pa_provider_color(t->provider), 0);
     pa_label_set(r->title, t->title[0] ? t->title : (t->project[0] ? t->project : t->id));
-    lv_obj_set_style_text_color(r->title, lv_color_hex(pa_phase_is_settled(t->phase) ? PA_C_TEXT2 : PA_C_TEXT), 0);
+    pa_text_color(r->title, lv_color_hex(pa_phase_is_settled(t->phase) ? PA_C_TEXT2 : PA_C_TEXT), 0);
     lv_obj_set_style_text_font(r->title, child ? L->f_small : L->f_body, 0);
     int32_t tw = L->list_w - (L->round ? 34 : 26) - (L->round ? 112 : 84) - (child ? INDENT : 0);
     lv_obj_set_size(r->title, tw, lv_font_get_line_height(child ? L->f_small : L->f_body));
@@ -221,8 +221,8 @@ static void bind_row(pa_row_t *r, int idx, bool child, int64_t now)
         chip = t->req_kind == PA_REQ_QUESTION ? "INPUT" : "APPROVE";
     }
     pa_label_set(r->chip_lbl, chip);
-    lv_obj_set_style_text_color(r->chip_lbl, pc, 0);
-    lv_obj_set_style_bg_color(r->chip, lv_color_mix(pc, lv_color_black(), 46), 0);
+    pa_text_color(r->chip_lbl, pc, 0);
+    pa_bg_color(r->chip, lv_color_mix(pc, lv_color_black(), 46), 0);
     bind_meta(r, t, now);
 }
 

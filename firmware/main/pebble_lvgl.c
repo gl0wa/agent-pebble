@@ -26,6 +26,7 @@ static pebble_conn_state_t s_conn = PEBBLE_CONN_NO_WIFI;
 static char s_conn_detail[64];
 static bool s_has_detail;
 static bool s_ota;
+static char s_prov_detail[48]; /* non-empty while BLE provisioning owns the connection screen */
 static volatile int s_ota_pct = -1;
 static int s_ota_pct_shown = -1;
 
@@ -69,6 +70,8 @@ void pebble_lvgl_unlock(void)
 
 static void on_button(void)
 {
+    static const char frame[] = "{\"t\":\"log\",\"lvl\":\"I\",\"tag\":\"button\",\"msg\":\"PWR short press\"}";
+    pebble_bridge_send(frame, sizeof(frame) - 1);
     pebble_app_on_button();
 }
 
@@ -120,8 +123,22 @@ void pebble_ui_connection(pebble_conn_state_t state, const char *detail)
     s_conn = state;
     s_has_detail = detail != NULL;
     strlcpy(s_conn_detail, detail ? detail : "", sizeof(s_conn_detail));
-    if (!same && !s_ota) {
+    if (!same && !s_ota && !s_prov_detail[0]) {
         pebble_app_on_connection(state, detail);
+    }
+    lv_unlock();
+}
+
+void pebble_ui_provisioning(const char *detail)
+{
+    lv_lock();
+    strlcpy(s_prov_detail, detail ? detail : "", sizeof(s_prov_detail));
+    if (!s_ota) {
+        if (s_prov_detail[0]) {
+            pebble_app_on_connection(PEBBLE_CONN_PROVISIONING, s_prov_detail);
+        } else {
+            pebble_app_on_connection(s_conn, s_has_detail ? s_conn_detail : NULL);
+        }
     }
     lv_unlock();
 }
@@ -157,6 +174,10 @@ void pebble_ui_ota_end(void)
 {
     lv_lock();
     s_ota = false;
-    pebble_app_on_connection(s_conn, s_has_detail ? s_conn_detail : NULL);
+    if (s_prov_detail[0]) {
+        pebble_app_on_connection(PEBBLE_CONN_PROVISIONING, s_prov_detail);
+    } else {
+        pebble_app_on_connection(s_conn, s_has_detail ? s_conn_detail : NULL);
+    }
     lv_unlock();
 }

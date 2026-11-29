@@ -27,3 +27,42 @@ rect_home_busy       rect320x240  busy             4000
 rect_tasks_busy      rect320x240  busy             4000   page=1
 rect_quotas_low      rect320x240  quota_low        2500   page=2 dismiss
 rect_notify_approval rect320x240  attention        2500
+# v1.1 / M2-M3
+home_clock_settings  round466     settings         2500
+quiet_home           round466     quiet_hours      4500   dismiss
+quiet_notify         round466     quiet_hours      2600
+ambient              round466     ambient          8000
+ambient_woken        round466     ambient          9800
+detail_subagents     round466     subagents        2500   detail=t_p01
+detail_subagent_kid  round466     subagents        3200   detail=t_p01 act=2000 kid=1
+notify_options       round466     respond_ok       1500
+respond_hold         round466     respond_ok       1800   act=1000 hold=0:3000
+respond_pending      round466     respond_ok       3300   act=1000 hold=0:1400
+respond_ok           round466     respond_ok       4200   act=1000 hold=0:1400
+detail_options       round466     respond_error    1500   detail=t_r01 dismiss
+respond_error        round466     respond_error    4400   detail=t_r01 dismiss act=1000 hold=0:1400
+notify_question4     round466     respond_question 1500
+crash_reconnect      round466     crash            1500
+rect_home_attention  rect320x240  attention        4000   dismiss
+rect_home_quiet      rect320x240  quiet_hours      4500   dismiss
+rect_detail_busy     rect320x240  busy             4000   detail=t_b01
+rect_detail_subagents rect320x240 subagents        2500   detail=t_p01
+rect_notify_options  rect320x240  respond_ok       1500
+rect_respond_hold    rect320x240  respond_ok       1800   act=1000 hold=0:3000
+rect_respond_ok      rect320x240  respond_ok       4200   act=1000 hold=0:1400
+rect_detail_options  rect320x240  respond_error    1500   detail=t_r01 dismiss
+rect_respond_error   rect320x240  respond_error    4400   detail=t_r01 dismiss act=1000 hold=0:1400
+rect_ambient         rect320x240  ambient          8000
+rect_quotas          rect320x240  busy             4000   page=2
+rect_conn_searching  rect320x240  disconnected     3200
+# BLE Wi-Fi setup
+prov_screen          round466     provisioning     4000
+prov_longpress       round466     no_wifi          3000   act=1000 press=233,300:4000
+prov_sheet           round466     no_wifi          4600   act=1000 press=233,300:3500
+prov_sheet_hold      round466     no_wifi          5600   act=1000 press=233,300:3500 hold=0:3000@4800
+prov_started         round466     no_wifi          7200   act=1000 press=233,300:3500 hold=0:1400@4800
+prov_status_hold     round466     busy             3000   act=1000 press=233,60:4000
+rect_prov_screen     rect320x240  provisioning     4000
+rect_no_wifi         rect320x240  no_wifi          1000
+rect_prov_sheet      rect320x240  no_wifi          4600   act=1000 press=160,140:3500
+rect_prov_started    rect320x240  no_wifi          7200   act=1000 press=160,140:3500 hold=0:1400@4800

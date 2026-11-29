@@ -11,6 +11,8 @@ export const PHASES = [
 ] as const;
 export type Phase = (typeof PHASES)[number];
 
+export interface RequestOption { id: string; label: string }
+
 export interface Task {
   id: string;
   env: string;
@@ -23,7 +25,7 @@ export interface Task {
   started?: number;
   ended?: number;
   progress?: { done?: number; total?: number; label?: string };
-  request?: { id: string; kind: "approval" | "question" | "auth"; summary: string; blocking: boolean };
+  request?: { id: string; kind: "approval" | "question" | "auth"; summary: string; blocking: boolean; options?: RequestOption[] };
   children?: number;
   limit_reset?: number;
 }
@@ -51,28 +53,53 @@ export interface StateFrame {
   envs: Env[];
 }
 
+export const NOTICE_KINDS = ["completed", "failed", "needs_approval", "needs_input", "limited", "info"] as const;
+
 export interface Notice {
   t: "notify";
   id: string;
   task: string;
   level: "info" | "attention" | "error";
-  kind: "completed" | "failed" | "needs_approval" | "needs_input" | "limited" | "info";
+  kind: (typeof NOTICE_KINDS)[number];
   title: string;
   text: string;
   at: number;
 }
 
+export interface DeviceSettings {
+  sound: boolean;
+  volume: number;
+  quiet_start: number;
+  quiet_end: number;
+  brightness: number;
+  dim_s: number;
+  off_s: number;
+  ambient: boolean;
+  pickup_wake: boolean;
+}
+
+export interface DeviceResponse { task: string; request: string; option: string }
+export type RespondError = "disabled" | "expired" | "invalid option" | "rate limited" | "already answered" | "dispatch failed";
+
 export type BridgeFrame =
-  | { t: "hello"; v: 1; bridge: string; now: number; envs: Env[] }
+  | { t: "hello"; v: 1; bridge: string; now: number; utc_offset: number; envs: Env[] }
   | StateFrame
   | { t: "task"; seq: number; task: Task }
   | { t: "task.del"; seq: number; id: string }
   | { t: "quota"; quota: Quota }
   | Notice
-  | { t: "ping"; now: number };
+  | { t: "ping"; now: number; utc_offset: number }
+  | { t: "settings"; values: Partial<DeviceSettings> }
+  | { t: "respond.result"; request: string; ok: true }
+  | { t: "respond.result"; request: string; ok: false; error: RespondError };
 
 export function nowSeconds(): number {
   return Math.floor(Date.now() / 1000);
+}
+
+export function clockFields(): { now: number; utc_offset: number } {
+  const date = new Date();
+  return { now: Math.floor(date.getTime() / 1000), utc_offset: -date.getTimezoneOffset() || 0 };
 }
 
 export function jsonBytes(value: unknown): number {

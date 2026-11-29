@@ -1,13 +1,14 @@
 import { parseArgs } from "node:util";
-import type { OrchestratorAdapter } from "../adapters/adapter.js";
-import { ReplayAdapter } from "../adapters/replay.js";
-import { T3Adapter } from "../adapters/t3/index.js";
-import { DEVICE_PORT, record } from "../core/protocol.js";
-import { StateStore } from "../core/state.js";
-import { BridgeUnavailable, LocalControl, controlRequest } from "../device/control.js";
-import { DEVICE_ID, DeviceRegistry } from "../device/registry.js";
-import { DeviceServer } from "../device/server.js";
-import { CliError, configDir, readT3Token } from "../config.js";
+import { record } from "../core/protocol.js";
+import { BridgeUnavailable, controlRequest } from "../device/control.js";
+import { DeviceRegistry } from "../device/registry.js";
+import { CliError, configDir } from "../config.js";
+import { readCrashes } from "../device/crashes.js";
+import { adaptersCommand } from "./adapters.js";
+import { configCommand, envCommand } from "./config.js";
+import { deviceLogs } from "./logs.js";
+import { run } from "./run.js";
+import { serviceCommand } from "./service.js";
 import { ota } from "./ota.js";
 import { provision } from "./provision.js";
 import { t3Login } from "./t3-login.js";
@@ -15,12 +16,20 @@ import { t3Login } from "./t3-login.js";
 const usage = `Usage
   pebble run [--t3-url <url> | --mock <fixture.jsonl> [--loop]]
              [--listen <host>] [--port <number>] [--no-mdns]
-  pebble t3-login
+  pebble t3-login [--operate]
+  pebble config get [key] | set <key> <value> | path
+  pebble env add <id> --url <url> [--token-file <path>] | remove <id> | list
+  pebble service install|uninstall|status|logs [--dry-run]
+  pebble adapters install|uninstall claude|codex [--dry-run]
+  pebble hook claude|codex
   pebble devices
   pebble provision --port <tty> [--ssid <ssid>] [--wifi-pass-file <path>]
                    [--bridge auto|host:port]
+  pebble provision --ble --ssid <ssid> [--device <pebble-xxxx>] [--pin-file <path>]
+                   [--wifi-pass-file <path>] [--bridge auto|host:port]
   pebble ota <device-or-host> [--bin <path>]
-  pebble logs <device>
+  pebble logs <device> [--level <level>] [--tag <tag>] [--since <time>] [--color]
+  pebble crashes [--decode --elf <path>]
   pebble state`;
 
 function warn(message: string): void {
@@ -29,55 +38,6 @@ function warn(message: string): void {
 
 function print(value: unknown): void {
   process.stdout.write(JSON.stringify(value, null, 2) + "\n");
-}
-
-function onSignals(controller: AbortController): () => void {
-  const stop = () => controller.abort();
-  process.once("SIGINT", stop);
-  process.once("SIGTERM", stop);
-  return () => {
-    process.off("SIGINT", stop);
-    process.off("SIGTERM", stop);
-  };
-}
-
-async function run(dir: string, registry: DeviceRegistry, args: string[]): Promise<void> {
-  const { values } = parseArgs({ args, options: {
-    mock: { type: "string" }, loop: { type: "boolean" }, "t3-url": { type: "string" },
-    listen: { type: "string" }, port: { type: "string" }, "no-mdns": { type: "boolean" },
-  } });
-  if ((values.loop && !values.mock) || (values.mock && values["t3-url"])) {
-    throw new CliError("Use --loop with --mock, or run with --t3-url for a T3 environment");
-  }
-  const port = values.port === undefined ? DEVICE_PORT : Number(values.port);
-  if ((values.port !== undefined && !/^\d+$/u.test(values.port)) || !Number.isInteger(port) || port > 65535) {
-    throw new CliError("Invalid bridge port");
-  }
-
-  const adapters: OrchestratorAdapter[] = values.mock
-    ? [new ReplayAdapter(values.mock, values.loop)]
-    : [new T3Adapter({ id: "t3", name: "T3 Code", url: values["t3-url"], token: readT3Token, warn })];
-  const state = new StateStore();
-  const deviceServer = new DeviceServer(registry, state, warn);
-  const control = new LocalControl(dir, state, deviceServer);
-  const controller = new AbortController();
-  const removeSignalHandlers = onSignals(controller);
-  const stopped = new Promise<void>((resolve) => controller.signal.addEventListener("abort", () => resolve(), { once: true }));
-  let running: Promise<void[]> | undefined;
-  try {
-    await control.start();
-    const boundPort = await deviceServer.start({ host: values.listen, port, advertise: !values["no-mdns"] });
-    process.stdout.write(`AgentPebble bridge listening on port ${boundPort}\n`);
-    running = Promise.all(adapters.map((adapter) => adapter.run(
-      (event) => deviceServer.publish(state.apply(adapter.id, event)),
-      controller.signal,
-    )));
-    await Promise.race([stopped, running.then(() => stopped)]);
-  } finally {
-    controller.abort();
-    await Promise.allSettled([control.close(), deviceServer.close(), running]);
-    removeSignalHandlers();
-  }
 }
 
 async function main([command, ...args]: string[]): Promise<void> {
@@ -89,13 +49,35 @@ async function main([command, ...args]: string[]): Promise<void> {
   const registry = new DeviceRegistry(dir);
   switch (command) {
     case "run":
-      await run(dir, registry, args);
+      await run(dir, registry, args, warn);
       return;
-    case "t3-login":
-      parseArgs({ args });
-      await t3Login();
-      process.stdout.write("Saved a 30-day read-only T3 session.\n");
+    case "t3-login": {
+      const { values } = parseArgs({ args, options: { operate: { type: "boolean" } } });
+      await t3Login(values.operate);
+      process.stdout.write(values.operate ? "Saved a 30-day T3 operate session.\n" : "Saved a 30-day read-only T3 session.\n");
       return;
+    }
+    case "config":
+      await configCommand(dir, args, print);
+      return;
+    case "env":
+      await envCommand(dir, args, print);
+      return;
+    case "service":
+      serviceCommand(dir, args);
+      return;
+    case "adapters":
+      adaptersCommand(dir, args);
+      return;
+    case "hook":
+      await (await import("./hook.js")).hookCommand(args);
+      return;
+    case "crashes": {
+      const { values } = parseArgs({ args, options: { decode: { type: "boolean" }, elf: { type: "string" } } });
+      if (Boolean(values.decode) !== Boolean(values.elf)) throw new CliError("Use --decode with --elf <path>");
+      print(readCrashes(dir, values.elf));
+      return;
+    }
     case "state":
     case "devices":
       parseArgs({ args });
@@ -108,13 +90,23 @@ async function main([command, ...args]: string[]): Promise<void> {
       return;
     case "provision": {
       const { values } = parseArgs({ args, options: {
-        port: { type: "string" }, ssid: { type: "string" },
+        port: { type: "string" }, ble: { type: "boolean" }, ssid: { type: "string" },
+        device: { type: "string" }, "pin-file": { type: "string" },
         "wifi-pass-file": { type: "string" }, bridge: { type: "string" },
       } });
-      if (!values.port) throw new CliError("Provisioning requires --port <tty>");
-      const id = await provision(registry, {
-        port: values.port, ssid: values.ssid, wifiPassFile: values["wifi-pass-file"], bridge: values.bridge,
-      });
+      const options = { ssid: values.ssid, wifiPassFile: values["wifi-pass-file"], bridge: values.bridge };
+      let id: string;
+      if (values.ble) {
+        if (values.port !== undefined) throw new CliError("Choose either --ble or --port <tty>");
+        const { provisionBle } = await import("./provision-ble.js");
+        id = await provisionBle(registry, { ...options, device: values.device, pinFile: values["pin-file"] });
+      } else {
+        if (values.device !== undefined || values["pin-file"] !== undefined) {
+          throw new CliError("--device and --pin-file require --ble");
+        }
+        if (!values.port) throw new CliError("Provisioning requires --ble or --port <tty>");
+        id = await provision(registry, { ...options, port: values.port });
+      }
       process.stdout.write(`Provisioned ${id}.\n`);
       return;
     }
@@ -133,20 +125,9 @@ async function main([command, ...args]: string[]): Promise<void> {
       process.stdout.write("Device accepted the firmware image and is rebooting.\n");
       return;
     }
-    case "logs": {
-      const [device, ...extra] = parseArgs({ args, allowPositionals: true }).positionals;
-      if (!device || !DEVICE_ID.test(device) || extra.length) throw new CliError("Logs require one registered device ID");
-      const controller = new AbortController();
-      const removeSignalHandlers = onSignals(controller);
-      try {
-        for await (const line of controlRequest(dir, { command, device }, controller.signal)) {
-          process.stdout.write(JSON.stringify(line) + "\n");
-        }
-      } finally {
-        removeSignalHandlers();
-      }
+    case "logs":
+      await deviceLogs(dir, args);
       return;
-    }
     default:
       throw new CliError("Unknown command. Run pebble --help.");
   }

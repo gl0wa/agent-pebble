@@ -6,6 +6,7 @@
  */
 #pragma once
 
+#include "cJSON.h"
 #include "esp_err.h"
 #include "lvgl.h"
 #include "pebble_hal.h"
@@ -25,6 +26,14 @@ void pebble_board_fill_hal(pebble_hal_t *hal);
 
 /* Called from the LVGL task (lock held) on a short press of the board's button. */
 void pebble_board_set_button_cb(void (*cb)(void));
+
+/* Optional: add board diagnostics (PMU voltages, audio, IMU) to a JSON object for GET /info and
+ * GET /debug/board. main/ provides a weak empty default, so boards may leave it out. */
+void pebble_board_info_json(cJSON *o);
+
+/* Optional, development only: write one register of a named board device when val >= 0, then read
+ * it back into *out. Returns false if unsupported. main/ provides a weak default. */
+bool pebble_board_debug_reg(const char *dev, uint8_t reg, int val, uint8_t *out);
 
 #ifdef __cplusplus
 }

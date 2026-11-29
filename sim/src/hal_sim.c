@@ -25,6 +25,18 @@ static uint32_t s_clock;
 static uint8_t s_bright = 100;
 static uint32_t s_tx;
 static char s_last_tx[512];
+static char s_tx_log[8192]; /* every frame sent, newline-separated (tests) */
+static uint32_t s_sounds, s_haptics;
+static uint8_t s_volume = 255;
+static char s_crash[512];
+static uint32_t s_prov_calls;
+static bool s_prov_pending;
+static bool s_crash_sent;
+
+#define KV_N 32
+static char s_kv_key[KV_N][24], s_kv_val[KV_N][32];
+static int s_kv_n;
+static uint32_t s_kv_writes;
 static char s_board_id[32];
 
 void sim_clock_set(uint32_t ms) { s_clock = ms; }
@@ -43,6 +55,12 @@ static bool sim_send(const char *json, size_t len)
     size_t n = len < sizeof(s_last_tx) - 1 ? len : sizeof(s_last_tx) - 1;
     memcpy(s_last_tx, json, n);
     s_last_tx[n] = 0;
+    size_t used = strlen(s_tx_log);
+    if (used + n + 2 < sizeof(s_tx_log)) {
+        memcpy(s_tx_log + used, json, n);
+        s_tx_log[used + n] = '\n';
+        s_tx_log[used + n + 1] = 0;
+    }
     if (!s_quiet) {
         printf("[tx] %.*s\n", (int)len, json);
         fflush(stdout);
@@ -70,14 +88,16 @@ static void sim_brightness(uint8_t pct)
 
 static void sim_sound(pebble_sound_t s)
 {
-    static const char *names[] = {"none", "done", "attention", "error"};
+    static const char *names[] = {"none", "done", "attention", "error", "tick"};
+    s_sounds++;
     if (!s_quiet) {
-        printf("[hal] sound %s\n", (unsigned)s < 4 ? names[s] : "?");
+        printf("[hal] sound %s\n", (unsigned)s < 5 ? names[s] : "?");
     }
 }
 
 static void sim_haptic(uint16_t ms)
 {
+    s_haptics++;
     if (!s_quiet) {
         printf("[hal] haptic %ums\n", ms);
     }
@@ -92,13 +112,72 @@ static void sim_power(pebble_power_t *out)
 
 static int8_t sim_rssi(void) { return -52; }
 
+static int kv_find(const char *key)
+{
+    for (int i = 0; i < s_kv_n; i++) {
+        if (strcmp(s_kv_key[i], key) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* In-memory kv store (lost on exit). The firmware persists to NVS instead. */
+static bool sim_kv_set(const char *key, const char *value)
+{
+    int i = kv_find(key);
+    if (i < 0) {
+        if (s_kv_n >= KV_N) {
+            return false;
+        }
+        i = s_kv_n++;
+        snprintf(s_kv_key[i], sizeof(s_kv_key[i]), "%s", key);
+    }
+    snprintf(s_kv_val[i], sizeof(s_kv_val[i]), "%s", value);
+    s_kv_writes++;
+    if (!s_quiet) {
+        printf("[hal] kv %s=%s\n", key, value);
+    }
+    return true;
+}
+
 static bool sim_kv_get(const char *key, char *out, size_t out_len)
 {
+    int i = kv_find(key);
+    if (i >= 0) {
+        snprintf(out, out_len, "%s", s_kv_val[i]);
+        return true;
+    }
     if (strcmp(key, "device_id") == 0) {
         snprintf(out, out_len, "pebble-sim");
         return true;
     }
     return false;
+}
+
+static void sim_volume(uint8_t v)
+{
+    s_volume = v;
+}
+
+/* The firmware would reboot into BLE provisioning; the simulators fake that with a connection
+ * change a moment later (see hal_sim_take_prov_request). */
+static void sim_start_provisioning(void)
+{
+    s_prov_calls++;
+    s_prov_pending = true;
+    if (!s_quiet) {
+        printf("[hal] start_provisioning\n");
+    }
+}
+
+static const char *sim_crash(void)
+{
+    if (!s_crash[0] || s_crash_sent) {
+        return NULL;
+    }
+    s_crash_sent = true;
+    return s_crash;
 }
 
 static pebble_hal_t s_hal;
@@ -111,6 +190,13 @@ const pebble_hal_t *hal_sim_init(const sim_board_t *board, bool fake_clock, bool
     s_tx = 0;
     s_last_tx[0] = 0;
     s_bright = 100;
+    s_tx_log[0] = 0;
+    s_sounds = s_haptics = 0;
+    s_volume = 255;
+    s_crash[0] = 0;
+    s_crash_sent = false;
+    s_prov_calls = 0;
+    s_prov_pending = false;
     snprintf(s_board_id, sizeof(s_board_id), "sim_%s", board->name);
     memset(&s_hal, 0, sizeof(s_hal));
     s_hal.info.board_id = s_board_id;
@@ -119,6 +205,8 @@ const pebble_hal_t *hal_sim_init(const sim_board_t *board, bool fake_clock, bool
     s_hal.info.height = board->h;
     s_hal.info.shape = board->shape;
     s_hal.info.has_speaker = true;
+    s_hal.info.has_haptics = true;
+    s_hal.info.has_imu = true;
     s_hal.send = sim_send;
     s_hal.epoch_s = sim_epoch;
     s_hal.uptime_ms = sim_uptime;
@@ -128,9 +216,43 @@ const pebble_hal_t *hal_sim_init(const sim_board_t *board, bool fake_clock, bool
     s_hal.play_sound = sim_sound;
     s_hal.haptic = sim_haptic;
     s_hal.kv_get = sim_kv_get;
+    s_hal.kv_set = sim_kv_set;
+    s_hal.set_volume = sim_volume;
+    s_hal.crash_report = sim_crash;
+    s_hal.start_provisioning = sim_start_provisioning;
     return &s_hal;
 }
 
 uint8_t hal_sim_brightness(void) { return s_bright; }
 uint32_t hal_sim_tx_count(void) { return s_tx; }
 const char *hal_sim_last_tx(void) { return s_last_tx; }
+
+const char *hal_sim_tx_log(void) { return s_tx_log; }
+void hal_sim_tx_log_clear(void) { s_tx_log[0] = 0; }
+uint32_t hal_sim_sound_count(void) { return s_sounds; }
+uint32_t hal_sim_haptic_count(void) { return s_haptics; }
+uint8_t hal_sim_volume(void) { return s_volume; }
+uint32_t hal_sim_kv_writes(void) { return s_kv_writes; }
+void hal_sim_kv_reset(void) { s_kv_n = 0; s_kv_writes = 0; }
+bool hal_sim_kv_lookup(const char *key, char *out, size_t n) { return sim_kv_get(key, out, n); }
+void hal_sim_kv_preset(const char *key, const char *value)
+{
+    bool q = s_quiet;
+    s_quiet = true;
+    sim_kv_set(key, value);
+    s_quiet = q;
+    s_kv_writes--;
+}
+void hal_sim_set_crash(const char *json)
+{
+    snprintf(s_crash, sizeof(s_crash), "%s", json ? json : "");
+    s_crash_sent = false;
+}
+uint32_t hal_sim_prov_calls(void) { return s_prov_calls; }
+bool hal_sim_take_prov_request(void)
+{
+    bool p = s_prov_pending;
+    s_prov_pending = false;
+    return p;
+}
+void hal_sim_set_provisioning_hook(bool on) { s_hal.start_provisioning = on ? sim_start_provisioning : NULL; }

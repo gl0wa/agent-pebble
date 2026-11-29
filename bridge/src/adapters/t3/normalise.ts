@@ -281,12 +281,15 @@ export function readSubagent(value: unknown, now: number): Subagent | undefined 
 export function normaliseThreads(input: {
   environmentId: string;
   env: string;
+  namespace?: string;
+  delegatedNamespace?: (environmentId: string) => string | undefined;
   projects: ReadonlyMap<string, string>;
   threads: ReadonlyMap<string, ThreadShell>;
   providers: ReadonlyMap<string, ProviderUsage>;
   now: number;
   subagents?: ReadonlyMap<string, ReadonlyMap<string, Subagent>>;
 }): TaskObservation[] {
+  const namespace = input.namespace ?? input.environmentId;
   const requests = rollUpRequests(input.threads);
   const tasks = new Map<string, TaskObservation>();
   const idleSubagentIds = new Set<string>();
@@ -297,8 +300,10 @@ export function normaliseThreads(input: {
     const ended = phase === "completed" || phase === "failed" || phase === "interrupted"
       ? thread.latestRunCompletedAt
       : undefined;
-    const parent = thread.delegatedFrom ? opaqueId("t", thread.delegatedFrom.environmentId, thread.delegatedFrom.threadId)
-      : thread.parentId ? opaqueId("t", input.environmentId, thread.parentId)
+    const delegatedNamespace = thread.delegatedFrom && (input.namespace === undefined
+      ? thread.delegatedFrom.environmentId : input.delegatedNamespace?.(thread.delegatedFrom.environmentId));
+    const parent = thread.delegatedFrom && delegatedNamespace ? opaqueId("t", delegatedNamespace, thread.delegatedFrom.threadId)
+      : thread.parentId ? opaqueId("t", namespace, thread.parentId)
       : undefined;
     const representedChildren = new Set<string>();
     for (const subagent of input.subagents?.get(thread.id)?.values() ?? []) {
@@ -309,11 +314,11 @@ export function normaliseThreads(input: {
     const backgroundChildren = thread.background
       .filter(({ kind, childThreadId, taskId }) => kind === "subagent" && (childThreadId || taskId) &&
         !representedChildren.has(taskId) && !representedChildren.has(childThreadId ?? ""))
-      .map((item) => item.childThreadId ? opaqueId("t", input.environmentId, item.childThreadId)
-        : opaqueId("b", input.environmentId, thread.id, item.taskId));
+      .map((item) => item.childThreadId ? opaqueId("t", namespace, item.childThreadId)
+        : opaqueId("b", namespace, thread.id, item.taskId));
     const kind = pending ? requestKind(pending) : undefined;
     const task: Task = {
-      id: opaqueId("t", input.environmentId, thread.id),
+      id: opaqueId("t", namespace, thread.id),
       env: input.env,
       project: input.projects.get(thread.projectId) ?? "Project",
       title: thread.title,
@@ -325,7 +330,7 @@ export function normaliseThreads(input: {
       ended,
       limit_reset: phase === "limited" ? thread.usageLimitResetAt : undefined,
       request: pending && kind ? {
-        id: opaqueId("r", input.environmentId, pending.id),
+        id: opaqueId("r", namespace, pending.id),
         kind,
         summary: kind === "approval" ? "Approval needed" : kind === "auth" ? "Sign-in needed" : "Input needed",
         blocking: pending.blocking,
@@ -349,14 +354,14 @@ export function normaliseThreads(input: {
   }
 
   for (const [threadId, records] of input.subagents ?? []) {
-    const parent = tasks.get(opaqueId("t", input.environmentId, threadId));
+    const parent = tasks.get(opaqueId("t", namespace, threadId));
     if (!parent) continue;
     const idsByNode = new Map<string, string>();
     const byTask = new Map<string, Subagent>();
     for (const subagent of records.values()) {
       if (subagent.phase === "idle" || (subagent.expiresAt !== undefined && subagent.expiresAt <= input.now)) continue;
-      const id = subagent.childThreadId ? opaqueId("t", input.environmentId, subagent.childThreadId)
-        : opaqueId("b", input.environmentId, threadId, subagent.id);
+      const id = subagent.childThreadId ? opaqueId("t", namespace, subagent.childThreadId)
+        : opaqueId("b", namespace, threadId, subagent.id);
       if (id === parent.task.id) continue;
       idsByNode.set(subagent.id, id);
       const previous = byTask.get(id);

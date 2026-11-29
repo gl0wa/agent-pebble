@@ -35,6 +35,10 @@ extern "C" {
 #define PA_SUMMARY_SZ  97
 #define PA_NTEXT_SZ    129
 #define PA_DETAIL_SZ   48
+#define PA_MAX_OPTIONS 4   /* request.options (v1.1) */
+#define PA_OPT_ID_SZ   25
+#define PA_OPT_LABEL_SZ 17
+#define PA_ERR_SZ      49
 
 typedef enum {
     PA_PHASE_IDLE = 0, /* also the neutral value for unknown phases */
@@ -51,6 +55,11 @@ typedef enum {
 } pa_phase_t;
 
 typedef enum { PA_REQ_NONE = 0, PA_REQ_APPROVAL, PA_REQ_QUESTION, PA_REQ_AUTH, PA_REQ_OTHER } pa_req_kind_t;
+
+typedef struct {
+    char id[PA_OPT_ID_SZ];
+    char label[PA_OPT_LABEL_SZ];
+} pa_option_t;
 
 typedef struct {
     char id[PA_ID_SZ];
@@ -71,6 +80,8 @@ typedef struct {
     bool req_blocking;
     char req_id[PA_ID_SZ];
     char req_summary[PA_SUMMARY_SZ];
+    uint8_t n_options; /* v1.1: > 0 only when the device may `respond` */
+    pa_option_t options[PA_MAX_OPTIONS];
     int16_t children; /* -1 = unknown */
 } pa_task_t;
 
@@ -128,6 +139,8 @@ typedef enum {
     PA_CONN_CONNECTED,
     PA_CONN_AUTH_FAILED,
     PA_CONN_UPDATING,
+    PA_CONN_PROVISIONING, /* BLE Wi-Fi setup; detail = "<adv name> <PIN>" */
+    PA_CONN_COUNT
 } pa_conn_t;
 
 /* Bits of pa_model_t.changed. */
@@ -139,7 +152,57 @@ enum {
     PA_CH_NOTIFY = 1u << 4,
     PA_CH_CLOCK = 1u << 5,
     PA_CH_OTA = 1u << 6,
+    PA_CH_SETTINGS = 1u << 7,
+    PA_CH_RESPOND = 1u << 8,
 };
+
+/* v1.1 `settings` (docs/protocol.md). Persisted by the app through hal->kv_set. */
+typedef struct {
+    bool sound;
+    uint8_t volume;       /* 0..100 */
+    uint16_t quiet_start; /* minutes after local midnight, 0..1439 */
+    uint16_t quiet_end;   /* == quiet_start: no quiet hours */
+    uint8_t brightness;   /* 1..100 */
+    uint16_t dim_s;       /* 0 = never */
+    uint16_t off_s;       /* 0 = never */
+    bool ambient;
+    bool pickup_wake;
+} pa_settings_t;
+
+/* Bits of pa_model_t.settings_dirty: keys received but not yet applied/persisted. */
+enum {
+    PA_SET_SOUND = 1u << 0,
+    PA_SET_VOLUME = 1u << 1,
+    PA_SET_QUIET_START = 1u << 2,
+    PA_SET_QUIET_END = 1u << 3,
+    PA_SET_BRIGHTNESS = 1u << 4,
+    PA_SET_DIM_S = 1u << 5,
+    PA_SET_OFF_S = 1u << 6,
+    PA_SET_AMBIENT = 1u << 7,
+    PA_SET_PICKUP_WAKE = 1u << 8,
+    PA_SET_COUNT = 9,
+};
+
+void pa_settings_defaults(pa_settings_t *s);
+/* kv key name of a PA_SET_* bit index (0..PA_SET_COUNT-1). */
+const char *pa_settings_key(int bit);
+/* Decimal string value of a setting (bools as 0/1) / parse one (false if invalid or out of range). */
+void pa_settings_get_str(const pa_settings_t *s, int bit, char *out, size_t n);
+bool pa_settings_set_str(pa_settings_t *s, int bit, const char *v);
+/* Set one value, clamped to its range. Returns true if it changed. */
+bool pa_settings_apply(pa_settings_t *s, int bit, long v);
+/* Local minute of day is inside [start, end), wrapping past midnight; start == end means never. */
+bool pa_quiet_contains(uint16_t start, uint16_t end, int minute_of_day);
+/* Local minute of day (0..1439) for `epoch` at `utc_offset_min`; -1 if epoch <= 0. */
+int pa_local_minute(int64_t epoch, int utc_offset_min);
+
+/* Last `respond.result` from the bridge. */
+typedef struct {
+    char request[PA_ID_SZ];
+    bool ok;
+    char error[PA_ERR_SZ];
+    uint32_t count; /* bumps on every result */
+} pa_respond_result_t;
 
 /* One-shot task transitions observed by upserts (not by the initial snapshot). */
 typedef struct {
@@ -170,6 +233,12 @@ typedef struct {
     bool synced;
     int64_t sync_epoch;
     uint32_t sync_ms;
+    bool have_offset;       /* v1.1 utc_offset seen (or restored from kv) */
+    int16_t utc_offset_min; /* host UTC offset, minutes, DST included */
+
+    pa_settings_t settings;
+    uint16_t settings_dirty; /* PA_SET_* bits */
+    pa_respond_result_t resp;
 
     bool have_state; /* a full `state` was received since connecting */
     uint32_t seq;
@@ -186,6 +255,7 @@ void pa_model_init(pa_model_t *m);
 /* Epoch seconds now: bridge-synced clock if available, else `fallback_epoch` (0 = unknown). */
 int64_t pa_model_now(const pa_model_t *m, uint32_t uptime_ms, int64_t fallback_epoch);
 void pa_model_sync_clock(pa_model_t *m, int64_t epoch, uint32_t uptime_ms);
+void pa_model_set_utc_offset(pa_model_t *m, int minutes);
 
 pa_task_t *pa_model_find_task(pa_model_t *m, const char *id);
 int pa_model_task_index(const pa_model_t *m, const char *id);

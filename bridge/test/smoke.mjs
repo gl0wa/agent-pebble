@@ -1,17 +1,21 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import WebSocket from "ws";
 
 const temporary = await mkdtemp("/tmp/pebble-smoke-");
 const config = join(temporary, "agentpebble");
 const token = randomBytes(32).toString("hex");
 const device = "pebble-a1b2";
+const cwd = fileURLToPath(new URL("../", import.meta.url));
+const env = { ...process.env, XDG_CONFIG_HOME: temporary };
+const pebble = (...args) => promisify(execFile)("./bin/pebble", args, { cwd, env, timeout: 5000 });
 let bridge;
 let socket;
 try {
@@ -19,8 +23,7 @@ try {
   await writeFile(join(config, "devices.json"), JSON.stringify({ [device]: { token } }), { mode: 0o600 });
   bridge = spawn("./bin/pebble", ["run", "--mock", "test/fixtures/demo.jsonl",
     "--listen", "127.0.0.1", "--port", "0", "--no-mdns"], {
-    cwd: fileURLToPath(new URL("../", import.meta.url)),
-    env: { ...process.env, XDG_CONFIG_HOME: temporary },
+    cwd, env,
     stdio: ["ignore", "pipe", "inherit"],
   });
   const stopped = once(bridge, "exit");
@@ -39,15 +42,36 @@ try {
     socket.on("message", (data) => {
       const frame = JSON.parse(data.toString());
       frames.push(frame);
-      if (frame.task?.id === "t_demo" || frame.tasks?.some(({ id }) => id === "t_demo")) resolve();
+      const hasTask = frames.some(({ task, tasks }) => task?.id === "t_demo" || tasks?.some(({ id }) => id === "t_demo"));
+      if (hasTask && frames.some(({ t }) => t === "settings")) resolve();
     });
   });
-  assert.deepEqual(frames.slice(0, 2).map(({ t }) => t), ["hello", "state"]);
+  assert.deepEqual(frames.slice(0, 3).map(({ t }) => t), ["hello", "state", "settings"]);
+  assert.equal(frames[0].utc_offset, -new Date().getTimezoneOffset() || 0);
+  assert.equal(frames[2].values.volume, 60);
+  const reload = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Config reload timed out")), 5000);
+    const receive = (data) => {
+      const frame = JSON.parse(data.toString());
+      if (frame.t !== "settings" || frame.values.quiet_start !== 1320) return;
+      clearTimeout(timer);
+      socket.off("message", receive);
+      resolve();
+    };
+    socket.on("message", receive);
+  });
+  await Promise.all([reload, pebble("config", "set", "device.quiet_start", "22:00")]);
+  socket.send(JSON.stringify({ t: "crash", reason: "panic", fw: "0.1.1", pc: "0x42001234", at: 1764400000 }));
+  const pong = once(socket, "pong", { signal: timeout });
+  socket.ping();
+  await pong;
+  const reports = JSON.parse((await pebble("crashes")).stdout);
+  assert.deepEqual(reports, [{ t: "crash", device, reason: "panic", fw: "0.1.1", pc: "0x42001234", at: 1764400000, bt: [] }]);
   socket.close();
   bridge.kill("SIGTERM");
   const [code] = await stopped;
   assert.equal(code, 0);
-  process.stdout.write("Smoke passed. Received device hello, state and the replayed task.\n");
+  process.stdout.write("Smoke passed. Received hello, state, replayed task and reloaded settings, and saved a crash report.\n");
 } finally {
   socket?.terminate();
   if (bridge && bridge.exitCode === null && bridge.signalCode === null) {

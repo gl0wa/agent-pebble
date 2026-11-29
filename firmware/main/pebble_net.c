@@ -28,6 +28,7 @@ static esp_timer_handle_t s_retry_timer;
 static uint32_t s_backoff_s;
 static char s_device_id[16];
 static volatile bool s_configured;
+static volatile bool s_paused; /* BLE provisioning owns connect/retry */
 
 const char *pebble_device_id(void)
 {
@@ -41,7 +42,7 @@ const char *pebble_device_id(void)
 
 static void connect_now(void)
 {
-    if (!s_configured) {
+    if (!s_configured || s_paused) {
         return;
     }
     esp_err_t err = esp_wifi_connect();
@@ -72,7 +73,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         wifi_event_sta_disconnected_t *d = data;
         xEventGroupClearBits(s_events, BIT_IP);
-        if (s_configured) {
+        if (s_configured && !s_paused) {
             schedule_retry();
             ESP_LOGW(TAG, "disconnected (reason %d), retry in %lus", d->reason, (unsigned long)s_backoff_s);
         }
@@ -100,6 +101,18 @@ static void apply_config(void)
     memset(&wc, 0, sizeof(wc));
 }
 
+/* Our config (NVS namespace "pebble") is the only credential store. The BLE provisioning manager
+ * also writes the credentials into the Wi-Fi driver's NVS; erase that copy (at boot, in case a
+ * session crashed, and after every session) so pebble.forget keeps erasing everything. */
+void pebble_net_wipe_driver_store(void)
+{
+    wifi_config_t empty = {0};
+    esp_wifi_set_storage(WIFI_STORAGE_FLASH);
+    esp_wifi_set_config(WIFI_IF_STA, &empty);
+    esp_wifi_set_storage(WIFI_STORAGE_RAM);
+    ESP_LOGI(TAG, "erased the Wi-Fi driver's stored credentials");
+}
+
 static void mdns_setup(void)
 {
     ESP_ERROR_CHECK(mdns_init());
@@ -123,6 +136,12 @@ void pebble_net_start(void)
 
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&init));
+    /* Storage is still FLASH here, so get_config shows what the driver loaded from its NVS. */
+    wifi_config_t stored = {0};
+    if (esp_wifi_get_config(WIFI_IF_STA, &stored) == ESP_OK && stored.sta.ssid[0]) {
+        pebble_net_wipe_driver_store();
+    }
+    memset(&stored, 0, sizeof(stored));
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_event, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_event, NULL));
@@ -196,4 +215,12 @@ int8_t pebble_net_rssi(void)
 void pebble_net_set_ps(bool power_save)
 {
     esp_wifi_set_ps(power_save ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
+}
+
+void pebble_net_pause(bool pause)
+{
+    s_paused = pause;
+    if (pause && s_retry_timer) {
+        esp_timer_stop(s_retry_timer);
+    }
 }

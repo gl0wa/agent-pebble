@@ -1,0 +1,22 @@
+name: Bug report
+description: Report a problem with the bridge, firmware, simulator or installer.
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Component and board or operating system
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Steps to reproduce, expected behavior and observed behavior
+      description: Use invented task data. Remove private project details, credentials, device IDs and personal paths from any logs or screenshots.
+    validations:
+      required: true

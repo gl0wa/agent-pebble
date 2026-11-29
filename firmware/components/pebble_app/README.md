@@ -6,12 +6,15 @@ through `include/pebble_app.h` and `include/pebble_hal.h`.
 
 | File | Role |
 |---|---|
-| `pa_proto.c` | cJSON → model and device-frame encoders (`hello`, `pong`, `ack`, `focus`, `status`) |
+| `pa_proto.c` | cJSON → model (protocol v1.1: `utc_offset`, `settings`, `request.options`, `respond.result`) and device-frame encoders (`hello`, `pong`, `ack`, `focus`, `status`, `respond`) |
 | `pa_model.c` | Fixed-size state (24 tasks, 8 quotas × 4 windows, 8 envs, 6 queued notifications), clock sync, change mask, transitions |
 | `pa_theme.c` | Palette, provider colours, layout profiles (round466, rect320x240), and text fallback for glyphs missing from the font |
-| `pa_ui.c` | Tileview navigation, page dots, status pill, timers, dimming, burn-in shift |
+| `pa_ui.c` | Tileview navigation, page dots, status pill (round) / header bar (rect), timers, power states (active, dim, ambient, off), quiet hours, burn-in shift |
 | `pa_ui_home.c`, `pa_ui_tasks.c`, `pa_ui_detail.c`, `pa_ui_quotas.c`, `pa_ui_overlay.c` | Screens |
-| `pa_config.h` | Tunables, overridable with `-D` or at runtime via `hal->kv_get` |
+| `pa_ui_ambient.c` | Always-on ambient face |
+| `pa_ui_respond.c` | Hold-to-confirm buttons and the respond status (detail, the notification card, and local actions such as Wi-Fi setup) |
+| `pa_ui_prov.c` | BLE Wi-Fi setup: the long-press to start it, its confirm sheet, and the QR/PIN screen |
+| `pa_config.h` | Tunables, overridable with `-D` or at runtime via `hal->kv_get` (see the key table below) |
 | `pa_debug.c` | Touch events as `log` frames (always on, at most 4/s). With `-DPEBBLE_APP_DEBUG_FRAMES`: a dev-only `{"t":"_dbg","mask":N}` frame for remote navigation plus an invalidation report |
 
 ## Integration contract
@@ -27,15 +30,77 @@ through `include/pebble_app.h` and `include/pebble_hal.h`.
   authenticated. The app then sends `hello`, using `kv_get("device_id")`, falling back to `"pebble"`.
   It answers `ping` with `pong`, sends `status` every 60 s with battery and RSSI from the HAL,
   and sends `ack` and `focus` frames. The firmware should not send these frames itself.
-- **Brightness.** The app owns `hal->set_brightness`: `bright` (default 80) when active, `dim`
-  (default 12) after 300 s idle, and 0 after 1800 s idle unless someone needs the user. Animations
-  stop while the screen is dimmed or off. New attention or failure events and notifications wake it.
-  Touch activity comes from LVGL's `lv_display_get_inactive_time()`, so touch must be registered as an
-  LVGL input device.
-- **Burn-in.** The whole UI shifts by up to ±3 px every 120 s.
-- **Memory.** Static RAM is about 26 KB: `g_pa` is about 16 KB and the decode scratch about 10 KB, all
-  in `.bss`. Canvases in the LVGL heap (PSRAM on the device) take about 434 KB for the full-screen
-  bezel plus about 54 KB per orb mood that has been shown. LVGL objects use roughly 300 small allocations, created once at init and reused
+- **Crash report.** Right after `hello`, the app sends the string `hal->crash_report()` returns, verbatim
+  (it must be a complete `crash` frame). It asks once per connect; return it only once per boot.
+- **Brightness and power.** The app owns `hal->set_brightness`. States:
+  - *active*: `brightness` (default 80);
+  - after `dim_s` idle (default 300): *dim* (`dim`, default 12), or the *ambient* face at the same
+    level when `ambient` is on;
+  - after `off_s` idle (default 1800): *off* (0), unless someone needs the user;
+  - during quiet hours every state is capped at `quiet_bright` (default 20).
+
+  Animations stop while dim or off; ambient runs only its slow breathing. Touch activity comes from
+  LVGL's `lv_display_get_inactive_time()`, so touch must be registered as an LVGL input device.
+  Anything that wakes the screen returns to the full UI: touch, the button, new attention or failure
+  events, a shown notification, and `pebble_app_on_wake(PEBBLE_WAKE_PICKUP)` from the IMU (ignored when
+  the `pickup_wake` setting is off; the firmware may also skip the IMU then).
+- **Sound.** Cues go through `hal->play_sound` and `hal->haptic`, never during quiet hours or when
+  `sound` is off (haptics also follow the local `haptic` key). `hal->set_volume` (optional) receives
+  `volume`, or 0 when `sound` is off, at boot and on every settings change. Hold-to-confirm uses a
+  short haptic tick, or `PEBBLE_SOUND_TICK` on boards without haptics.
+
+## Wi-Fi setup over Bluetooth
+
+See `docs/provisioning.md`, "BLE provisioning".
+
+- **Starting it** needs `hal->start_provisioning` (without it the gesture does nothing). Hold 3 s on
+  Home's status area (round: the clock / hosts line at the top; rect: the right half of the header,
+  Home page only), or anywhere on Home while it shows "No Wi-Fi", where a blue hint says so. A ring
+  fills at the finger from 0.5 s; moving more than 18 px, lifting early or a swipe cancels. Then a
+  confirm sheet opens ("Set up Wi-Fi?") whose only action is a hold-to-confirm Start button (the
+  respond widget, 1.2 s). Tapping elsewhere or "Cancel" closes it, as do 30 s without a decision.
+  Only then does the app call `hal->start_provisioning()` and show "Starting Bluetooth setup...".
+- **While `PEBBLE_CONN_PROVISIONING`** (detail `"<adv name> <PIN>"`): a full screen (rect: under the
+  header) with a QR code for the Espressif ESP BLE Provisioning app
+  (`{"ver":"v1","name":"…","pop":"…","transport":"ble"}`), the PIN grouped as `123 456`, the device
+  name, "Open ESP BLE Provisioning app > scan", and a countdown from 10:00 (from when the state was
+  entered). The screen never dims or turns off meanwhile and Home stops animating under it. A
+  detail without a numeric PIN shows the name and no QR.
+- **Cost:** the QR is an LVGL I1 canvas (`LV_USE_QRCODE` in `lv_conf.h`), rendered once per
+  session: about 4.2 KB of heap at 180 px (round) and 2.3 KB at 136 px (rect), plus two
+  short-lived buffers of about 0.2 KB while encoding. Flash: qrcodegen 6.4 KB + lv_qrcode 1.4 KB +
+  `pa_ui_prov.c` 4.0 KB. Only the countdown redraws, once a second.
+
+## Settings and kv keys
+
+All values are decimal strings in `hal->kv_set`/`kv_get`; booleans are `0`/`1`. The app writes a key
+only when its value changes (flash wear). Bridge-controlled keys come from the v1.1 `settings` frame
+(a partial update), are persisted, and are read back at `pebble_app_init`.
+
+| Key | Range / default | Source | Meaning |
+|---|---|---|---|
+| `sound` | 0/1, 1 | bridge | Cues on/off |
+| `volume` | 0..100, 60 | bridge | Passed to `hal->set_volume` |
+| `quiet_start`, `quiet_end` | 0..1439, 0/0 | bridge | Local minutes; may wrap midnight; equal = no quiet hours |
+| `brightness` | 1..100, 80 | bridge | Active brightness. Replaces the M1 key `bright`, still read as a fallback |
+| `dim_s` | 0..65535, 300 | bridge | Idle seconds before dim/ambient, 0 = never |
+| `off_s` | 0..65535, 1800 | bridge | Idle seconds before off, 0 = never |
+| `ambient` | 0/1, 0 | bridge | Ambient face instead of dim |
+| `pickup_wake` | 0/1, 1 | bridge | Honour `pebble_app_on_wake(PEBBLE_WAKE_PICKUP)` |
+| `utc_offset` | -840..840 | app | Last host UTC offset (minutes), so the clock works before the bridge reconnects |
+| `dim` | 0..100, 12 | local | Dim/ambient brightness |
+| `quiet_bright` | 1..100, 20 | local | Brightness cap during quiet hours |
+| `haptic` | 0/1, 1 | local | Haptics on/off |
+| `shift_s`, `shift_px` | 120, 3 | local | Burn-in shift period and amplitude (full UI) |
+| `toast_ms` | 1000..60000, 6000 | local | Auto-dismiss of info/completed cards |
+| `device_id` | string | firmware | Sent in `hello` (falls back to `pebble`) |
+
+Compile-time defaults are the `PEBBLE_CFG_*` macros in `pa_config.h`.
+- **Burn-in.** The whole UI shifts by up to ±3 px every 120 s. The ambient face roams ±10 px, one step a minute.
+- **Memory.** Static RAM is about 36 KB: `g_pa` (model with request options, two respond panels,
+  detail pools) is about 22 KB and the decode scratch about 14 KB, all in `.bss`. Canvases in the
+  LVGL heap (PSRAM on the device) take about 434 KB for the full-screen round bezel (none on rect)
+  plus about 54 KB per orb mood that has been shown. LVGL objects use roughly 300 small allocations, created once at init and reused
   (row and card pools). The UI never creates or deletes objects per frame. cJSON allocates per frame,
   bounded by the 16 KiB frame cap and a nesting limit of 12.
 - **Fonts.** The UI uses Montserrat 14/16/20/24/28/32/48 from `lv_conf.h`. Text is filtered against the
@@ -62,12 +127,44 @@ through `include/pebble_app.h` and `include/pebble_hal.h`.
 - **Tasks.** People-needed tasks come first, with an amber edge bar. Subagents are indented under
   their parent. Rows fade out towards the top and bottom of the circle. Tapping a row opens the detail
   view and sends `focus`.
-- **Detail.** A progress ring runs around the edge. It is determinate from `progress`, a circling comet
-  while running, and pulsing while waiting. The view shows elapsed time, the request box and the child
-  count. Tap, swipe or press the button to go back. This sends `focus:null`.
+- **Clock.** Local time from `now` + `utc_offset` (24 h), small at 12 o'clock on round Home and in
+  the rect header. Hidden until both are known (a v1 bridge sends no offset). A moon glyph next to it
+  marks quiet hours.
+- **Detail.** A progress ring runs around the edge (rect: a small ring with the elapsed time inside).
+  It is determinate from `progress`, a circling comet while running, and full while waiting. The view
+  shows elapsed time, the request box and the subagent tree: one row per child (phase dot, title,
+  `done/total` with a thin bar, else elapsed or phase), "N SUBAGENTS" above them (the reported
+  `children` count if larger, with "+k not listed"). On round, the main block is centred and the rows
+  hang below it; scroll up to reach them. Tapping a row opens that child (it shows "^ parent" on
+  top); tap the background, swipe sideways or press the button to go back one level. Each change
+  sends `focus`; leaving sends `focus:null`.
+- **Responding (v1.1).** When `request.options` is present, detail and the attention card show one
+  round button per option (≤ 2: a row; 3: a row; 4: a 2 × 2 grid on round). The icon and colour come
+  from the id/label (accept/approve: green check; decline/deny/cancel: red cross; "session"/"always"
+  variants: loop; anything else: its number). Pressing starts filling the ring; the haptic ticks;
+  after 1.2 s of continuous pressing the app sends `respond` and shows a spinner. Releasing or sliding
+  off before that cancels; a tap does nothing. Buttons do not bubble taps or chain scrolls/swipes.
+  `respond.result` ok shows a green check (the card then dismisses itself after 1.6 s); an error
+  shows its text and re-enables the buttons. No answer in 15 s counts as an error ("No answer from
+  bridge"); not connected fails immediately. Without `options` the request stays read-only:
+  "Respond on your computer".
+- **Quiet hours.** No sounds or haptics; brightness capped; info/completed toasts are acked silently
+  and never shown or woken for; attention and error cards still show.
+- **Ambient.** True black, a thin grey clock, and three tiny glyphs: attention count (amber dot,
+  breathing 4 s), running count (blue), worst quota % (amber/red when high), "offline" when
+  disconnected, a moon in quiet hours. The face moves 1 px a minute on a 10 px orbit. Touch on the
+  ambient face only wakes (it does not click through).
+- **Rect profile (320 × 240).** Same code, layout profile `!L->round`: a header bar (clock, moon,
+  page/context title, host status), Home as compact orb + headline, three task rows and per-provider
+  quota bars; notification as a framed card under the header; detail as a scroll list with a hero
+  row. During a respondable detail the header reads "HOLD TO ANSWER".
 - **Notifications.** A full-screen card with an edge ring. Completed and info cards drain the ring as a
   countdown and auto-dismiss after 6 s. Attention and error cards pulse until tapped. Dismissing sends
   `ack`. Cards play cues through `play_sound` and `haptic`.
+- **Redraw hygiene.** `pa_label_set`, `pa_text_color`, `pa_bg_color` and `pa_show` skip no-op writes
+  (LVGL invalidates on every style write; DOTS-mode labels rewrite their own text, so label changes
+  are detected with a hash kept in `user_data`). Home is not refreshed while covered by detail or a
+  card. Static screens (detail or a card with answer buttons) redraw nothing between events.
 - **Animation cost.** On the device, the animated screens run at about 31 fps and 13–14 ms per frame.
   Only small objects move (halo opacity, satellites, eyes, the detail comet, the notification pulse),
   so a frame redraws about 13 % of the screen. Expensive shapes are pre-rendered into canvases: the

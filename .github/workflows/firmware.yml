@@ -1,0 +1,83 @@
+name: Build firmware
+
+on:
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: espressif/idf:v5.5.2
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: ws_amoled_175c
+            board: ws_amoled_175c
+          - image: m5_cores3
+            board: m5_cores3
+          - image: m5_core2
+            board: m5_core2
+          - image: m5_core2_v11
+            board: m5_core2
+            defaults: sdkconfig.defaults;sdkconfig.defaults.m5_core2;sdkconfig.defaults.m5_core2_v11
+    defaults:
+      run:
+        shell: bash
+        working-directory: firmware
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/firmware/build-cache/ccache
+      CCACHE_MAXSIZE: 300M
+      BOARD: ${{ matrix.board }}
+      IMAGE: ${{ matrix.image }}
+      BOARD_DEFAULTS: ${{ matrix.defaults }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: firmware/build-cache/ccache
+          key: idf-5.5.2-${{ runner.arch }}-${{ matrix.image }}-${{ hashFiles('firmware/**') }}
+          restore-keys: idf-5.5.2-${{ runner.arch }}-${{ matrix.image }}-
+      - name: Build app, bootloader and partitions
+        env:
+          RELEASE: ${{ inputs.release }}
+        run: |
+          source /opt/esp/idf/export.sh
+          args=("-DPEBBLE_BOARD=$BOARD")
+          if [[ -n "$BOARD_DEFAULTS" ]]; then
+            args+=("-DSDKCONFIG_DEFAULTS=$BOARD_DEFAULTS")
+          fi
+          if [[ "$RELEASE" == true ]]; then
+            args+=("-DPROJECT_VER=${GITHUB_REF_NAME#v}")
+          fi
+          idf.py --ccache -B "build-$IMAGE" "${args[@]}" build
+      - name: Merge factory image and copy OTA image
+        if: inputs.release
+        run: |
+          source /opt/esp/idf/export.sh
+          mkdir -p ../release
+          # ESP-IDF passes its generated flash_args to esptool merge_bin at offset zero.
+          idf.py --ccache -B "build-$IMAGE" merge-bin -o "$GITHUB_WORKSPACE/release/$IMAGE-factory.bin"
+          cp "build-$IMAGE/agentpebble.bin" "../release/$IMAGE-ota.bin"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.release }}
+        with:
+          name: firmware-${{ matrix.image }}
+          if-no-files-found: error
+          path: |
+            firmware/build-${{ matrix.image }}/**/*.bin
+            firmware/build-${{ matrix.image }}/flasher_args.json
+      - uses: actions/upload-artifact@v4
+        if: inputs.release
+        with:
+          name: release-${{ matrix.image }}
+          if-no-files-found: error
+          path: release/*.bin

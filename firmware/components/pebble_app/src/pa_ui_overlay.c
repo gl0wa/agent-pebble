@@ -1,9 +1,11 @@
 /*
  * Overlays on lv_layer_top(): notifications and the OTA progress screen.
  *
- * Notification: a coloured edge ring + icon disc + text. Info/completed toasts auto-dismiss
- * (the ring drains as a countdown); attention and errors stay until tapped (the ring pulses).
- * Dismissing sends `ack`.
+ * Notification: a coloured edge ring (round) or framed card below the header (rect) + icon disc +
+ * text. Info/completed toasts auto-dismiss (the ring drains as a countdown); attention and errors
+ * stay until tapped (the disc pulses). Dismissing sends `ack`. When the task's request carries
+ * `options`, the card shows hold-to-confirm answer buttons (pa_ui_respond.c). During quiet hours,
+ * info/completed toasts are acked silently and never shown; the rest show without sound or haptics.
  *
  * SPDX-License-Identifier: MIT
  */
@@ -14,6 +16,8 @@
 #include "pa_ui.h"
 
 #define O (g_pa.ov)
+
+#define R_OK_FOR(t) (g_pa.resp.state == PA_RESP_OK && strcmp(g_pa.resp.task, (t)->id) == 0)
 
 static void on_tap(lv_event_t *e)
 {
@@ -26,80 +30,126 @@ void pa_overlay_create(void)
     const pa_layout_t *L = &g_pa.L;
     lv_obj_t *top = lv_layer_top();
     int32_t m = LV_MIN(L->w, L->h);
+    int32_t y0 = L->round ? 0 : L->hdr_h; /* rect: the header (clock, status) stays visible */
 
     O.root = pa_box(top);
-    lv_obj_set_size(O.root, L->w, L->h);
-    lv_obj_set_style_bg_color(O.root, lv_color_black(), 0);
+    lv_obj_set_size(O.root, L->w, L->h - y0);
+    lv_obj_set_pos(O.root, 0, y0);
+    pa_bg_color(O.root, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(O.root, LV_OPA_COVER, 0); /* true black: nothing bleeds through */
     lv_obj_add_flag(O.root, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(O.root, LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_event_cb(O.root, on_tap, LV_EVENT_CLICKED, NULL);
 
-    int32_t rd = L->round ? m - 8 : m - 16;
-    O.ring = lv_arc_create(O.root);
-    lv_obj_remove_flag(O.ring, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_size(O.ring, rd, rd);
-    lv_obj_set_style_pad_all(O.ring, 0, 0);
-    lv_obj_set_style_bg_opa(O.ring, LV_OPA_TRANSP, LV_PART_KNOB);
-    lv_obj_set_style_pad_all(O.ring, 0, LV_PART_KNOB);
-    lv_obj_set_style_arc_opa(O.ring, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_arc_width(O.ring, L->round ? 6 : 4, LV_PART_INDICATOR);
-    lv_arc_set_bg_angles(O.ring, 0, 360);
-    lv_arc_set_rotation(O.ring, 270);
-    lv_arc_set_range(O.ring, 0, 1000);
-    lv_obj_center(O.ring);
-    if (!L->round) {
-        /* Rect panels: a coloured frame instead of the edge ring. */
-        lv_obj_add_flag(O.ring, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_style_border_width(O.root, 4, 0);
+    int32_t tw;
+    lv_obj_t *col;
+    if (L->round) {
+        int32_t rd = m - 8;
+        O.ring = lv_arc_create(O.root);
+        lv_obj_remove_flag(O.ring, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_size(O.ring, rd, rd);
+        lv_obj_set_style_pad_all(O.ring, 0, 0);
+        lv_obj_set_style_bg_opa(O.ring, LV_OPA_TRANSP, LV_PART_KNOB);
+        lv_obj_set_style_pad_all(O.ring, 0, LV_PART_KNOB);
+        lv_obj_set_style_arc_opa(O.ring, LV_OPA_TRANSP, LV_PART_MAIN);
+        lv_obj_set_style_arc_width(O.ring, 6, LV_PART_INDICATOR);
+        lv_arc_set_bg_angles(O.ring, 0, 360);
+        lv_arc_set_rotation(O.ring, 270);
+        lv_arc_set_range(O.ring, 0, 1000);
+        lv_obj_center(O.ring);
+
+        col = pa_box(O.root);
+        tw = m * 330 / 466;
+        lv_obj_set_size(col, tw, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(col, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_row(col, 8, 0);
+        lv_obj_align(col, LV_ALIGN_CENTER, 0, -6);
+        O.card = col;
+    } else {
+        /* Rect: a card with a coloured frame; icon + kind/title on top, text, then answers. */
+        O.card = pa_box(O.root);
+        lv_obj_set_size(O.card, L->w - 12, L->h - y0 - 8);
+        lv_obj_align(O.card, LV_ALIGN_TOP_MID, 0, 4);
+        lv_obj_set_style_radius(O.card, 14, 0);
+        pa_bg_color(O.card, lv_color_hex(PA_C_SURFACE), 0);
+        lv_obj_set_style_bg_opa(O.card, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(O.card, 2, 0);
+        lv_obj_set_style_pad_all(O.card, 9, 0);
+        lv_obj_set_style_pad_row(O.card, 5, 0);
+        lv_obj_set_flex_flow(O.card, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(O.card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER);
+        col = O.card;
+        tw = L->w - 12 - 24;
     }
 
-    lv_obj_t *col = pa_box(O.root);
-    int32_t tw = L->round ? m * 330 / 466 : L->w - 40;
-    lv_obj_set_size(col, tw, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(col, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_row(col, L->round ? 8 : 4, 0);
-    lv_obj_align(col, LV_ALIGN_CENTER, 0, L->round ? -6 : 0);
-
-    int32_t dd = L->round ? 92 : 52;
-    /* The pulse ring sits behind the disc (same flex slot via a wrapper) and breathes by opacity:
+    int32_t dd = L->round ? 92 : 32;
+    /* The pulse ring sits behind the disc (same slot via a wrapper) and breathes by opacity:
      * a ~110 px redraw instead of repainting the full-screen edge ring every frame. */
-    lv_obj_t *wrap = pa_box(col);
-    int32_t pd = dd + (L->round ? 22 : 14);
-    lv_obj_set_size(wrap, pd, pd);
-    O.pulse = pa_box(wrap);
+    lv_obj_t *head = col;
+    if (!L->round) {
+        head = pa_box(col);
+        lv_obj_set_size(head, tw, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(head, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(head, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(head, 10, 0);
+    }
+    O.wrap = pa_box(head);
+    int32_t pd = dd + (L->round ? 22 : 10);
+    lv_obj_set_size(O.wrap, pd, pd);
+    O.pulse = pa_box(O.wrap);
     lv_obj_set_size(O.pulse, pd, pd);
     lv_obj_set_style_radius(O.pulse, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_border_width(O.pulse, 3, 0);
+    lv_obj_set_style_border_width(O.pulse, L->round ? 3 : 2, 0);
     lv_obj_set_style_border_opa(O.pulse, LV_OPA_TRANSP, 0);
-    O.disc = pa_circle(wrap, dd, lv_color_hex(PA_C_OK));
+    O.disc = pa_circle(O.wrap, dd, lv_color_hex(PA_C_OK));
     lv_obj_center(O.disc);
-    O.icon = pa_label(O.disc, L->round ? L->f_huge : L->f_big, 0x000000);
+    O.icon = pa_label(O.disc, L->round ? L->f_huge : L->f_body, 0x000000);
     lv_obj_center(O.icon);
-    lv_obj_set_style_margin_bottom(wrap, L->round ? 2 : 0, 0);
+    lv_obj_set_style_margin_bottom(O.wrap, L->round ? 2 : 0, 0);
 
-    O.kind = pa_label(col, L->f_small, PA_C_OK);
+    lv_obj_t *kt = col;
+    int32_t kw = tw;
+    if (!L->round) {
+        kt = pa_box(head);
+        kw = tw - pd - 10;
+        lv_obj_set_size(kt, kw, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(kt, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_pad_row(kt, 0, 0);
+    }
+    O.kind = pa_label(kt, L->round ? L->f_small : L->f_tiny, PA_C_OK);
     lv_obj_set_style_text_letter_space(O.kind, 2, 0);
 
-    O.title = pa_label(col, L->f_body, PA_C_TEXT2);
-    pa_label_oneline(O.title, tw);
-    lv_obj_set_style_text_align(O.title, LV_TEXT_ALIGN_CENTER, 0);
+    O.title = pa_label(kt, L->round ? L->f_body : L->f_small, PA_C_TEXT2);
+    pa_label_oneline(O.title, kw);
+    lv_obj_set_style_text_align(O.title, L->round ? LV_TEXT_ALIGN_CENTER : LV_TEXT_ALIGN_LEFT, 0);
 
-    O.text = pa_label(col, L->f_mid, PA_C_TEXT);
+    const lv_font_t *xf = L->round ? L->f_mid : L->f_body;
+    O.text = pa_label(col, xf, PA_C_TEXT);
     lv_obj_set_width(O.text, tw);
-    lv_obj_set_style_text_align(O.text, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_align(O.text, L->round ? LV_TEXT_ALIGN_CENTER : LV_TEXT_ALIGN_LEFT, 0);
     lv_label_set_long_mode(O.text, LV_LABEL_LONG_MODE_WRAP);
-    lv_obj_set_style_max_height(O.text, lv_font_get_line_height(L->f_mid) * 3, 0);
+    lv_obj_set_style_max_height(O.text, lv_font_get_line_height(xf) * 3, 0);
+
+    O.ro_hint = pa_label(col, L->f_tiny, PA_C_TEXT3);
+    pa_label_set(O.ro_hint, "Respond on your computer");
+    lv_obj_add_flag(O.ro_hint, LV_OBJ_FLAG_HIDDEN);
+
+    pa_resp_ui_create(&O.resp, col, tw, true);
 
     O.hint = pa_label(O.root, L->f_tiny, PA_C_TEXT3);
-    lv_obj_align(O.hint, LV_ALIGN_BOTTOM_MID, 0, L->round ? -36 : -6);
+    if (L->round) {
+        lv_obj_align(O.hint, LV_ALIGN_BOTTOM_MID, 0, -36);
+    } else {
+        lv_obj_add_flag(O.hint, LV_OBJ_FLAG_IGNORE_LAYOUT);
+        lv_obj_align(O.hint, LV_ALIGN_BOTTOM_RIGHT, -18, -16);
+    }
     lv_obj_add_flag(O.root, LV_OBJ_FLAG_HIDDEN);
 
     /* OTA overlay (above notifications). */
     O.ota = pa_box(top);
     lv_obj_set_size(O.ota, L->w, L->h);
-    lv_obj_set_style_bg_color(O.ota, lv_color_black(), 0);
+    pa_bg_color(O.ota, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(O.ota, LV_OPA_COVER, 0);
     lv_obj_add_flag(O.ota, LV_OBJ_FLAG_CLICKABLE); /* swallow touches while updating */
     int32_t od = L->round ? m * 300 / 466 : m - 60;
@@ -163,11 +213,14 @@ static void cue(const pa_notify_t *n)
         s = PEBBLE_SOUND_ATTENTION;
         buzz = 90;
     }
-    if (s != PEBBLE_SOUND_NONE && g_pa.cfg.sound && hal->play_sound) {
+    if (g_pa.quiet) {
+        return; /* quiet hours: shown, never heard or felt */
+    }
+    if (s != PEBBLE_SOUND_NONE && g_pa.model.settings.sound && hal->play_sound) {
         hal->play_sound(s);
     }
-    if (buzz && g_pa.cfg.haptic && hal->haptic) {
-        hal->haptic(buzz);
+    if (buzz) {
+        pa_haptic(buzz);
     }
 }
 
@@ -176,15 +229,66 @@ static void slide_cb(void *obj, int32_t v)
     lv_obj_set_style_translate_y(obj, v, 0);
 }
 
-void pa_overlay_refresh(void)
+static bool important(const pa_notify_t *n)
 {
-    const pa_model_t *m = &g_pa.model;
+    return n->level != PA_LEVEL_INFO || n->kind == PA_NK_FAILED || n->kind == PA_NK_NEEDS_APPROVAL ||
+           n->kind == PA_NK_NEEDS_INPUT;
+}
+
+/* The task behind the card, if it has a pending request. */
+static const pa_task_t *card_task(void)
+{
+    const pa_task_t *t = O.cur.task[0] ? pa_model_find_task(&g_pa.model, O.cur.task) : NULL;
+    return t;
+}
+
+/* Answer buttons / read-only hint, and the compact layout they need on the round face. */
+static void bind_resp(void)
+{
+    const pa_layout_t *L = &g_pa.L;
+    const pa_task_t *t = card_task();
+    bool att = O.cur.kind == PA_NK_NEEDS_APPROVAL || O.cur.kind == PA_NK_NEEDS_INPUT;
+    bool shown = pa_resp_ui_bind(&O.resp, (t && (att || R_OK_FOR(t))) ? t : NULL);
+    pa_show(O.ro_hint, att && !shown && t && t->req_kind != PA_REQ_NONE);
+    if (L->round) {
+        pa_show(O.wrap, !shown);
+        lv_obj_set_style_max_height(O.text, lv_font_get_line_height(L->f_mid) * (shown ? 2 : 3), 0);
+        lv_obj_align(O.card, LV_ALIGN_CENTER, 0, shown ? 0 : -6);
+    } else {
+        const lv_font_t *f = shown ? L->f_small : L->f_body;
+        lv_obj_set_style_text_font(O.text, f, 0);
+        lv_obj_set_style_max_height(O.text, lv_font_get_line_height(f) * (shown ? 2 : 3), 0);
+    }
+    pa_show(O.hint, !shown);
+}
+
+void pa_overlay_tasks_changed(void)
+{
+    if (O.shown) {
+        bind_resp();
+    }
+}
+
+/* Returns true when a new card was put on screen. */
+static bool show_head(void)
+{
+    pa_model_t *m = &g_pa.model;
+    /* Quiet hours: info and completion toasts are acknowledged silently and never shown or woken for;
+     * attention and errors still show (without sound). */
+    while (g_pa.quiet && m->nq_len && !important(&m->nq[0]) &&
+           !(O.shown && strcmp(O.cur.id, m->nq[0].id) == 0)) {
+        pa_notify_t n;
+        if (pa_model_pop_notify(m, &n) && n.id[0]) {
+            char buf[PA_TX_BUF];
+            pa_send(buf, pa_proto_fmt_ack(buf, sizeof(buf), n.id));
+        }
+    }
     if (m->nq_len == 0) {
         if (O.shown) {
             O.shown = false;
             lv_obj_add_flag(O.root, LV_OBJ_FLAG_HIDDEN);
         }
-        return;
+        return false;
     }
     const pa_notify_t *n = &m->nq[0];
     bool same = O.shown && strcmp(O.cur.id, n->id) == 0 && strcmp(O.cur.text, n->text) == 0;
@@ -197,22 +301,27 @@ void pa_overlay_refresh(void)
     }
     pa_label_set(O.hint, hint);
     if (same) {
-        return;
+        bind_resp();
+        return false;
     }
     O.cur = *n;
     O.col = pa_level_color(n->level, n->kind);
-    lv_obj_set_style_bg_color(O.disc, O.col, 0);
+    pa_bg_color(O.disc, O.col, 0);
     pa_label_set(O.icon, kind_icon(n->kind, n->level));
     pa_label_set(O.kind, kind_text(n->kind, n->level));
-    lv_obj_set_style_text_color(O.kind, O.col, 0);
+    pa_text_color(O.kind, O.col, 0);
     pa_label_set(O.title, n->title);
     pa_label_set(O.text, n->text);
-    lv_obj_set_style_arc_color(O.ring, O.col, LV_PART_INDICATOR);
-    lv_obj_set_style_border_color(O.root, O.col, 0);
+    if (O.ring) {
+        lv_obj_set_style_arc_color(O.ring, O.col, LV_PART_INDICATOR);
+        lv_arc_set_value(O.ring, 1000);
+        lv_obj_set_style_arc_opa(O.ring, LV_OPA_COVER, LV_PART_INDICATOR);
+    } else {
+        lv_obj_set_style_border_color(O.card, O.col, 0);
+    }
     lv_obj_set_style_border_color(O.pulse, O.col, 0);
     lv_obj_set_style_border_opa(O.pulse, LV_OPA_TRANSP, 0);
-    lv_arc_set_value(O.ring, 1000);
-    lv_obj_set_style_arc_opa(O.ring, LV_OPA_COVER, LV_PART_INDICATOR);
+    bind_resp();
 
     O.shown = true;
     O.shown_at = pa_ms();
@@ -228,6 +337,14 @@ void pa_overlay_refresh(void)
     lv_anim_set_exec_cb(&a, slide_cb);
     lv_anim_start(&a);
     cue(n);
+    return true;
+}
+
+void pa_overlay_refresh(void)
+{
+    if (show_head()) {
+        pa_ui_wake();
+    }
 }
 
 void pa_overlay_dismiss(bool user)
@@ -252,6 +369,11 @@ void pa_overlay_anim(uint32_t ms)
         return;
     }
     uint32_t dt = ms - O.shown_at;
+    const pa_task_t *t = card_task();
+    if (t && R_OK_FOR(t) && ms - g_pa.resp.t0 >= 1600) {
+        pa_overlay_dismiss(false); /* answered from the card: show the check briefly, then go */
+        return;
+    }
     if (O.sticky) {
         /* Slow pulse: noticeable from across the room, calm up close. */
         int32_t p = (int32_t)(ms % 1600u);
@@ -263,7 +385,9 @@ void pa_overlay_anim(uint32_t ms)
             pa_overlay_dismiss(false);
             return;
         }
-        lv_arc_set_value(O.ring, (int32_t)(1000u - dt * 1000u / total));
+        if (O.ring) {
+            lv_arc_set_value(O.ring, (int32_t)(1000u - dt * 1000u / total));
+        }
     }
 }
 

@@ -54,7 +54,7 @@ function sendCommand(serial: SerialPort, command: string): Promise<Record<string
   });
 }
 
-function checkBridgeAddress(address: string): string {
+export function checkBridgeAddress(address: string): string {
   if (address === "auto") return address;
   if (!/^(?:[a-z0-9.-]+|\[[a-f0-9:]+\]):\d{1,5}$/iu.test(address)) {
     throw new CliError("Use auto or a host:port for --bridge");
@@ -64,18 +64,20 @@ function checkBridgeAddress(address: string): string {
   return address;
 }
 
+export async function readWifiPassword(file?: string): Promise<string | undefined> {
+  if (file === undefined) return process.env.PEBBLE_WIFI_PASS;
+  try {
+    return (await readFile(file, "utf8")).replace(/\r?\n$/u, "");
+  } catch {
+    throw new CliError("Could not read the Wi-Fi password file");
+  }
+}
+
 export async function provision(registry: DeviceRegistry, options: {
   port: string; ssid?: string; wifiPassFile?: string; bridge?: string;
 }): Promise<string> {
   const bridge = options.bridge === undefined ? undefined : checkBridgeAddress(options.bridge);
-  let wifiPass = process.env.PEBBLE_WIFI_PASS;
-  if (options.wifiPassFile) {
-    try {
-      wifiPass = (await readFile(options.wifiPassFile, "utf8")).replace(/\r?\n$/u, "");
-    } catch {
-      throw new CliError("Could not read the Wi-Fi password file");
-    }
-  }
+  const wifiPass = await readWifiPassword(options.wifiPassFile || undefined);
   const { SerialPort } = await import("serialport");
   return registry.provisioning(async (devices, save) => {
     const serial = new SerialPort({ path: options.port, baudRate: 115200, autoOpen: false });

@@ -47,6 +47,7 @@ typedef enum {
     PEBBLE_SOUND_DONE,      /* task completed */
     PEBBLE_SOUND_ATTENTION, /* approval / input needed */
     PEBBLE_SOUND_ERROR,     /* task failed */
+    PEBBLE_SOUND_TICK,      /* v1.1: very short click (hold-to-confirm feedback); may be ignored */
 } pebble_sound_t;
 
 typedef struct pebble_hal {
@@ -74,6 +75,25 @@ typedef struct pebble_hal {
     /* Persist small settings (brightness, last screen). Return false if unsupported. */
     bool (*kv_set)(const char *key, const char *value);
     bool (*kv_get)(const char *key, char *out, size_t out_len);
+    /* v1.1: if the previous boot ended abnormally, return a complete `crash` frame (JSON,
+     * docs/protocol.md) once; the app sends it right after `hello`. Return NULL otherwise. */
+    const char *(*crash_report)(void);
+    /* Optional: start BLE provisioning (may reboot into a provisioning boot). The app calls it
+     * after a deliberate user gesture; the firmware reports progress via PEBBLE_CONN_PROVISIONING. */
+    void (*start_provisioning)(void);
+
+    /* --- Voice (protocol v1.2, optional; NULL = no voice) ---
+     * mic_capture(true): start streaming microphone audio (16 kHz mono PCM16 LE) to the bridge as
+     * binary WebSocket frames until mic_capture(false). The app sends voice.start/end around it.
+     * Returns false if the mic cannot start. */
+    bool (*mic_capture)(bool on);
+    /* Current input level 0..100 for a VU meter while capturing (may be NULL). */
+    uint8_t (*mic_level)(void);
+    /* audio_stream(true, rate): play subsequent binary frames from the bridge (PCM16 mono at `rate`)
+     * through the speaker until audio_stream(false, 0). */
+    void (*audio_stream)(bool on, uint32_t rate);
+    /* v1.1: speaker volume 0..100 from the bridge `settings` (also persisted as kv "volume"). */
+    void (*set_volume)(uint8_t percent);
 } pebble_hal_t;
 
 #ifdef __cplusplus

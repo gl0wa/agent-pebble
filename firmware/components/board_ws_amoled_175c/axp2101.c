@@ -15,6 +15,12 @@
 #define REG_STATUS2         0x01
 #define REG_CHIP_ID         0x03
 #define REG_GAUGE_CTRL      0x18
+#define REG_PWROFF_EN       0x22
+#define REG_PWRKEY_LEVELS   0x27
+#define REG_ADC_EN          0x30
+#define REG_ADC_VBAT_H      0x34
+#define REG_ADC_VBUS_H      0x38
+#define REG_ADC_VSYS_H      0x3A
 #define REG_IRQ_EN1         0x41
 #define REG_IRQ_STS0        0x48
 #define REG_IRQ_STS1        0x49
@@ -25,9 +31,19 @@
 #define STS1_BAT_PRESENT    (1 << 3)
 #define GAUGE_EN            (1 << 3)
 #define IRQ1_PKEY_SHORT     (1 << 3)
+#define PWROFF_LONGPRESS_EN (1 << 1) /* PWRON held > OFFLEVEL powers off ... */
+#define PWROFF_LONGPRESS_RESTART (1 << 0) /* ... or restarts, if this bit is set */
+#define ADC_VBAT_VBUS_VSYS  0x0D       /* bits 0 (VBAT), 2 (VBUS), 3 (VSYS) */
 
 static const char *TAG = "axp2101";
 static i2c_master_dev_handle_t s_dev;
+static uint8_t s_pwroff_reg, s_pwrkey_reg;
+
+void axp2101_pwrkey_regs(uint8_t *pwroff_en, uint8_t *levels)
+{
+    *pwroff_en = s_pwroff_reg;
+    *levels = s_pwrkey_reg;
+}
 
 static esp_err_t rd(uint8_t reg, uint8_t *val)
 {
@@ -61,6 +77,21 @@ esp_err_t axp2101_init(i2c_master_bus_handle_t bus)
     if (rd(REG_IRQ_EN1, &v) == ESP_OK) {
         wr(REG_IRQ_EN1, v | IRQ1_PKEY_SHORT);
     }
+    /* Long press must keep powering the device off, as on the factory firmware. We never write
+     * these registers; just report if the OTP defaults would not power off. */
+    if (rd(REG_PWROFF_EN, &v) == ESP_OK) {
+        uint8_t lv = 0;
+        rd(REG_PWRKEY_LEVELS, &lv);
+        static const uint8_t off_s[] = {4, 6, 8, 10};
+        bool off = (v & PWROFF_LONGPRESS_EN) && !(v & PWROFF_LONGPRESS_RESTART);
+        ESP_LOG_LEVEL(off ? ESP_LOG_INFO : ESP_LOG_WARN, TAG, "PWR key long press %u s: %s (0x22=0x%02x 0x27=0x%02x)",
+                      off_s[(lv >> 2) & 3], off ? "power off" : "NOT power off", v, lv);
+        s_pwroff_reg = v;
+        s_pwrkey_reg = lv;
+    }
+    if (rd(REG_ADC_EN, &v) == ESP_OK && (v & ADC_VBAT_VBUS_VSYS) != ADC_VBAT_VBUS_VSYS) {
+        wr(REG_ADC_EN, v | ADC_VBAT_VBUS_VSYS);
+    }
     wr(REG_IRQ_STS0, 0xFF);
     wr(REG_IRQ_STS1, 0xFF);
     wr(REG_IRQ_STS2, 0xFF);
@@ -91,4 +122,20 @@ bool axp2101_take_short_press(void)
     }
     wr(REG_IRQ_STS1, IRQ1_PKEY_SHORT); /* write-1-to-clear */
     return true;
+}
+
+static int read_mv(uint8_t reg_h, uint8_t mask)
+{
+    uint8_t h = 0, l = 0;
+    if (rd(reg_h, &h) != ESP_OK || rd(reg_h + 1, &l) != ESP_OK) {
+        return -1;
+    }
+    return ((h & mask) << 8) | l;
+}
+
+void axp2101_read_mv(int *vbat, int *vbus, int *vsys)
+{
+    *vbat = read_mv(REG_ADC_VBAT_H, 0x1F);
+    *vbus = read_mv(REG_ADC_VBUS_H, 0x3F);
+    *vsys = read_mv(REG_ADC_VSYS_H, 0x3F);
 }

@@ -8,9 +8,12 @@
  *
  * SPDX-License-Identifier: MIT
  */
+#include <stdlib.h>
 #include <string.h>
 #include "pebble_board.h"
+#include "pebble_app.h"
 #include "axp2101.h"
+#include "board_priv.h"
 
 #include "bsp/esp32_s3_touch_amoled_1_75c.h"
 #include "bsp/touch.h"
@@ -20,6 +23,9 @@
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_touch.h"
 #include "esp_log.h"
+#include "esp_timer.h"
+#include "driver/gpio.h"
+#include "esp_sleep.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
@@ -29,6 +35,16 @@
 #define POWER_POLL_MS   1000
 #define BUTTON_POLL_MS  100
 #define FLUSH_TIMEOUT_MS 200
+#define IMU_POLL_MS     40   /* 25 Hz */
+#define KV_REFRESH_MS   2000
+#define DEFAULT_VOLUME  60
+/* CO5300 over QSPI: a DCS command is sent as opcode 0x02, then the command in bits 15..8. */
+#define QSPI_CMD(c)     ((0x02 << 24) | ((c) << 8))
+#define DCS_SLPIN       0x10
+#define DCS_SLPOUT      0x11
+#define DCS_DISPOFF     0x28
+#define DCS_DISPON      0x29
+#define SLEEP_GAP_MS    120  /* minimum time between SLPOUT and the next SLPIN */
 
 static const char *TAG = "board";
 
@@ -39,6 +55,14 @@ static bool s_pmu_ok;
 static volatile bool s_touch_irq;
 static SemaphoreHandle_t s_flush_done;
 static void (*s_button_cb)(void);
+static const pebble_hal_t *s_hal;
+static bool s_audio_ok, s_imu_ok;
+static bool s_pickup_wake = true;
+static bool s_panel_asleep;
+static int64_t s_slpout_us;
+
+static int audio_volume(void);
+static int s_audio_heap; /* internal RAM taken by the audio init */
 
 static portMUX_TYPE s_power_lock = portMUX_INITIALIZER_UNLOCKED;
 static pebble_power_t s_power = {.percent = -1};
@@ -67,6 +91,26 @@ esp_err_t pebble_board_init(void)
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "touch not available: %s", esp_err_to_name(err));
         s_tp = NULL;
+    }
+
+#if CONFIG_PM_ENABLE
+    /* Automatic light sleep (panel off): a touch must wake the CPU. CST9217 INT is active low. */
+    if (s_tp) {
+        gpio_wakeup_enable(BSP_LCD_TOUCH_INT, GPIO_INTR_LOW_LEVEL);
+        esp_sleep_enable_gpio_wakeup();
+    }
+#endif
+    size_t heap0 = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    err = board_audio_init(bsp_i2c_get_handle(), audio_volume);
+    s_audio_heap = (int)(heap0 - heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    s_audio_ok = (err == ESP_OK);
+    if (!s_audio_ok) {
+        ESP_LOGW(TAG, "audio not available: %s", esp_err_to_name(err));
+    }
+    err = board_imu_init(bsp_i2c_get_handle());
+    s_imu_ok = (err == ESP_OK);
+    if (!s_imu_ok) {
+        ESP_LOGW(TAG, "IMU not available: %s", esp_err_to_name(err));
     }
     return ESP_OK;
 }
@@ -178,6 +222,52 @@ static void pmu_timer_cb(lv_timer_t *t)
     }
 }
 
+/* ------------------------------------------------------------- settings */
+
+static int kv_int(const char *key, int def)
+{
+    char buf[16];
+    if (!s_hal || !s_hal->kv_get || !s_hal->kv_get(key, buf, sizeof(buf)) || !buf[0]) {
+        return def;
+    }
+    if (strcmp(buf, "true") == 0 || strcmp(buf, "on") == 0) {
+        return 1;
+    }
+    if (strcmp(buf, "false") == 0 || strcmp(buf, "off") == 0) {
+        return 0;
+    }
+    char *end;
+    long v = strtol(buf, &end, 10);
+    return end == buf ? def : (int)v;
+}
+
+static int audio_volume(void)
+{
+    int v = kv_int("volume", DEFAULT_VOLUME);
+    return v < 0 ? 0 : v > 100 ? 100 : v;
+}
+
+static void play_sound(pebble_sound_t s)
+{
+    board_audio_play(s);
+}
+
+/* ------------------------------------------------------------------- IMU */
+
+static void imu_timer_cb(lv_timer_t *t)
+{
+    static uint32_t since_kv = KV_REFRESH_MS;
+    since_kv += IMU_POLL_MS;
+    if (since_kv >= KV_REFRESH_MS) {
+        since_kv = 0;
+        s_pickup_wake = kv_int("pickup_wake", 1) != 0;
+    }
+    if (board_imu_poll(s_pickup_wake)) {
+        ESP_LOGI(TAG, "pick-up wake");
+        pebble_app_on_wake(PEBBLE_WAKE_PICKUP);
+    }
+}
+
 lv_display_t *pebble_board_lvgl_init(void)
 {
     lv_display_t *disp = lv_display_create(LCD_W, LCD_H);
@@ -209,26 +299,50 @@ lv_display_t *pebble_board_lvgl_init(void)
 
     power_poll();
     lv_timer_create(pmu_timer_cb, BUTTON_POLL_MS, NULL);
+    if (s_imu_ok) {
+        lv_timer_create(imu_timer_cb, IMU_POLL_MS, NULL);
+    }
     return disp;
 }
 
 /* -------------------------------------------------------------------- HAL */
 
+static void panel_cmd(uint8_t cmd)
+{
+    esp_lcd_panel_io_tx_param(s_io, QSPI_CMD(cmd), NULL, 0);
+}
+
+/* Panel off = display off + sleep-in (the AMOLED then draws ~nothing; touch stays powered so a tap
+ * still wakes the device). The driver's own disp_sleep() enters deep standby, which needs a reset
+ * and the 1.2 s init sequence to leave, so plain DCS sleep is used instead (wake in ~10 ms).
+ * Called by the app on the LVGL thread. */
 static void set_brightness(uint8_t percent)
 {
-    static bool off;
     if (percent > 100) {
         percent = 100;
     }
     if (percent == 0) {
-        bsp_display_brightness_set(0);
-        esp_lcd_panel_disp_on_off(s_panel, false);
-        off = true;
+        if (!s_panel_asleep) {
+            bsp_display_brightness_set(0);
+            panel_cmd(DCS_DISPOFF);
+            int64_t since = (esp_timer_get_time() - s_slpout_us) / 1000;
+            if (since < SLEEP_GAP_MS) {
+                vTaskDelay(pdMS_TO_TICKS(SLEEP_GAP_MS - since));
+            }
+            panel_cmd(DCS_SLPIN);
+            s_panel_asleep = true;
+            ESP_LOGI(TAG, "panel sleep");
+        }
         return;
     }
-    if (off) {
-        esp_lcd_panel_disp_on_off(s_panel, true);
-        off = false;
+    if (s_panel_asleep) {
+        panel_cmd(DCS_SLPOUT);
+        s_slpout_us = esp_timer_get_time();
+        vTaskDelay(pdMS_TO_TICKS(10));
+        panel_cmd(DCS_DISPON);
+        s_panel_asleep = false;
+        lv_obj_invalidate(lv_screen_active()); /* the panel RAM may not have kept frames sent while asleep */
+        ESP_LOGI(TAG, "panel wake");
     }
     bsp_display_brightness_set(percent);
 }
@@ -247,16 +361,47 @@ void pebble_board_fill_hal(pebble_hal_t *hal)
     hal->info.height = LCD_H;
     hal->info.shape = PEBBLE_SHAPE_ROUND;
     hal->info.has_battery = s_pmu_ok;
-    /* Speaker (ES8311), mics (ES7210) and IMU (QMI8658) exist but are not driven yet. */
+    /* Mics (ES7210) exist but are not driven yet. */
     hal->info.has_haptics = false;
-    hal->info.has_speaker = false;
+    hal->info.has_speaker = s_audio_ok;
     hal->info.has_mic = false;
-    hal->info.has_imu = false;
+    hal->info.has_imu = s_imu_ok;
     hal->set_brightness = set_brightness;
     hal->get_power = s_pmu_ok ? get_power : NULL;
+    hal->play_sound = s_audio_ok ? play_sound : NULL;
+    s_hal = hal; /* kv_get is filled in by the platform afterwards; read it lazily */
 }
 
 void pebble_board_set_button_cb(void (*cb)(void))
 {
     s_button_cb = cb;
+}
+
+void pebble_board_info_json(cJSON *o)
+{
+    if (s_pmu_ok) {
+        int vbat, vbus, vsys;
+        axp2101_read_mv(&vbat, &vbus, &vsys);
+        uint8_t pwroff, levels;
+        axp2101_pwrkey_regs(&pwroff, &levels);
+        cJSON *p = cJSON_AddObjectToObject(o, "pmu");
+        cJSON_AddNumberToObject(p, "vbat_mv", vbat);
+        cJSON_AddNumberToObject(p, "vbus_mv", vbus);
+        cJSON_AddNumberToObject(p, "vsys_mv", vsys);
+        cJSON_AddNumberToObject(p, "pwroff_en", pwroff);
+        cJSON_AddNumberToObject(p, "pwrkey_levels", levels);
+    }
+    cJSON_AddBoolToObject(o, "panel_asleep", s_panel_asleep);
+    cJSON *a = cJSON_AddObjectToObject(o, "audio");
+    cJSON_AddBoolToObject(a, "ok", s_audio_ok);
+    cJSON_AddNumberToObject(a, "volume", audio_volume());
+    cJSON_AddNumberToObject(a, "played", board_audio_played());
+    cJSON_AddNumberToObject(a, "internal_ram", s_audio_heap);
+    board_imu_json(o);
+    cJSON_AddBoolToObject(cJSON_GetObjectItem(o, "imu"), "pickup_wake", s_pickup_wake);
+}
+
+bool pebble_board_debug_reg(const char *dev, uint8_t reg, int val, uint8_t *out)
+{
+    return strcmp(dev, "imu") == 0 && board_imu_reg(reg, val, out);
 }
