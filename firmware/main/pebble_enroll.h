@@ -18,7 +18,7 @@
 
 #define PEBBLE_REC_MAGIC 0x46434250u /* "PBCF" little-endian */
 #define PEBBLE_REC_VER   1
-#define PEBBLE_GEN_MAX   0x7fffffffu
+#define PEBBLE_GEN_MAX   0xffffffffu
 
 typedef struct {
     uint32_t magic;

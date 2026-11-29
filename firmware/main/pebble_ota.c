@@ -295,6 +295,15 @@ int pebble_ota_run(size_t length, const char *sha256_hex, bool allow_downgrade, 
                 status = 500;
             }
             if (err) {
+                /* Drain the rest (within the deadline) so the client reads our signed answer instead
+                 * of a connection reset in the middle of its upload. */
+                for (size_t left = length - n; left > 0;) {
+                    int r = recv(ctx, buf, left < OTA_CHUNK ? left : OTA_CHUNK);
+                    if (r <= 0) {
+                        break;
+                    }
+                    left -= (size_t)r;
+                }
                 break;
             }
         }
