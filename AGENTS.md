@@ -28,7 +28,9 @@ Read first: `docs/architecture.md`, `docs/protocol.md`, `docs/roadmap.md`. Backg
 # Simulator (fast UI loop, no hardware)
 cmake -S sim -B sim/build -G Ninja && cmake --build sim/build
 sim/build/pebble_sim --scenario protocol/fixtures/busy.jsonl     # interactive SDL window
-ctest --test-dir sim/build                                       # model tests + golden screenshots
+ctest --test-dir sim/build                                       # model/fuzz tests, fixtures, golden screenshots
+sim/build/pebble_shot --shots sim/shots.txt --sheet sim/build/shots/sheet.png   # render every golden shot
+sim/build/pebble_shot --shots sim/shots.txt --update             # re-baseline sim/ref/ (explain why in the PR)
 
 # Firmware (requires ESP-IDF 5.5: `. $IDF_PATH/export.sh`)
 cd firmware && idf.py build

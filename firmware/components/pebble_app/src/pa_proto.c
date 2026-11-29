@@ -1,0 +1,485 @@
+/* SPDX-License-Identifier: MIT */
+#include "pa_proto.h"
+
+#include <inttypes.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "cJSON.h"
+#include "pa_util.h"
+
+/* cJSON recurses per nesting level (parse and delete). Bound it well below its own limit so a
+ * hostile frame cannot exhaust the (small) LVGL task stack. Our frames nest at most 4 deep. */
+#define PA_MAX_DEPTH 12
+
+/* Scratch for full-state decodes; static to keep it off the stack (about 10 KB). */
+static pa_task_t s_tasks[PA_MAX_TASKS];
+static pa_env_t s_envs[PA_MAX_ENVS];
+
+static bool depth_ok(const char *s, size_t len)
+{
+    int depth = 0;
+    bool in_str = false;
+    for (size_t i = 0; i < len; i++) {
+        char c = s[i];
+        if (in_str) {
+            if (c == '\\') {
+                i++;
+            } else if (c == '"') {
+                in_str = false;
+            }
+        } else if (c == '"') {
+            in_str = true;
+        } else if (c == '{' || c == '[') {
+            if (++depth > PA_MAX_DEPTH) {
+                return false;
+            }
+        } else if (c == '}' || c == ']') {
+            depth--;
+        }
+    }
+    return true;
+}
+
+static const char *jstr(const cJSON *o, const char *key)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, key);
+    return cJSON_IsString(v) ? v->valuestring : NULL;
+}
+
+static int64_t jint(const cJSON *o, const char *key, int64_t def, int64_t lo, int64_t hi)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, key);
+    if (!cJSON_IsNumber(v)) {
+        return def;
+    }
+    double d = v->valuedouble;
+    if (isnan(d)) {
+        return def;
+    }
+    if (d < (double)lo) {
+        return lo;
+    }
+    if (d > (double)hi) {
+        return hi;
+    }
+    return (int64_t)d;
+}
+
+static bool jbool(const cJSON *o, const char *key, bool def)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, key);
+    if (cJSON_IsBool(v)) {
+        return cJSON_IsTrue(v);
+    }
+    return def;
+}
+
+#define EPOCH_MAX ((int64_t)1 << 40)
+#define COPY(dst, obj, key) pa_strlcpy_utf8((dst), jstr((obj), (key)), sizeof(dst))
+
+typedef struct {
+    const char *name;
+    int value;
+} pa_enum_entry_t;
+
+static int enum_lookup(const pa_enum_entry_t *tab, size_t n, const char *s, int def)
+{
+    if (!s) {
+        return def;
+    }
+    for (size_t i = 0; i < n; i++) {
+        if (strcmp(tab[i].name, s) == 0) {
+            return tab[i].value;
+        }
+    }
+    return def;
+}
+
+#define LOOKUP(tab, s, def) enum_lookup((tab), sizeof(tab) / sizeof((tab)[0]), (s), (def))
+
+static const pa_enum_entry_t k_phases[] = {
+    {"queued", PA_PHASE_QUEUED},
+    {"starting", PA_PHASE_STARTING},
+    {"running", PA_PHASE_RUNNING},
+    {"waiting_approval", PA_PHASE_WAITING_APPROVAL},
+    {"waiting_input", PA_PHASE_WAITING_INPUT},
+    {"limited", PA_PHASE_LIMITED},
+    {"completed", PA_PHASE_COMPLETED},
+    {"failed", PA_PHASE_FAILED},
+    {"interrupted", PA_PHASE_INTERRUPTED},
+    {"idle", PA_PHASE_IDLE},
+};
+
+static const pa_enum_entry_t k_nkinds[] = {
+    {"completed", PA_NK_COMPLETED},
+    {"failed", PA_NK_FAILED},
+    {"needs_approval", PA_NK_NEEDS_APPROVAL},
+    {"needs_input", PA_NK_NEEDS_INPUT},
+    {"limited", PA_NK_LIMITED},
+    {"info", PA_NK_INFO},
+};
+
+static const pa_enum_entry_t k_levels[] = {
+    {"info", PA_LEVEL_INFO},
+    {"attention", PA_LEVEL_ATTENTION},
+    {"error", PA_LEVEL_ERROR},
+};
+
+static const pa_enum_entry_t k_reqs[] = {
+    {"approval", PA_REQ_APPROVAL},
+    {"question", PA_REQ_QUESTION},
+    {"auth", PA_REQ_AUTH},
+};
+
+static const pa_enum_entry_t k_qstat[] = {
+    {"ok", PA_QSTAT_OK},
+    {"stale", PA_QSTAT_STALE},
+    {"unavailable", PA_QSTAT_UNAVAILABLE},
+};
+
+static const pa_enum_entry_t k_wins[] = {
+    {"session", PA_WIN_SESSION},
+    {"weekly", PA_WIN_WEEKLY},
+    {"monthly", PA_WIN_MONTHLY},
+    {"other", PA_WIN_OTHER},
+};
+
+pa_phase_t pa_proto_phase(const char *s) { return (pa_phase_t)LOOKUP(k_phases, s, PA_PHASE_IDLE); }
+pa_nkind_t pa_proto_nkind(const char *s) { return (pa_nkind_t)LOOKUP(k_nkinds, s, PA_NK_INFO); }
+pa_level_t pa_proto_level(const char *s) { return (pa_level_t)LOOKUP(k_levels, s, PA_LEVEL_INFO); }
+
+static bool decode_task(const cJSON *o, pa_task_t *t)
+{
+    if (!cJSON_IsObject(o)) {
+        return false;
+    }
+    memset(t, 0, sizeof(*t));
+    COPY(t->id, o, "id");
+    if (!t->id[0]) {
+        return false;
+    }
+    COPY(t->env, o, "env");
+    COPY(t->project, o, "project");
+    COPY(t->title, o, "title");
+    COPY(t->parent, o, "parent");
+    COPY(t->provider, o, "provider");
+    COPY(t->model, o, "model");
+    t->phase = pa_proto_phase(jstr(o, "phase"));
+    t->started = jint(o, "started", 0, 0, EPOCH_MAX);
+    t->ended = jint(o, "ended", 0, 0, EPOCH_MAX);
+    t->limit_reset = jint(o, "limit_reset", 0, 0, EPOCH_MAX);
+    t->children = (int16_t)jint(o, "children", -1, 0, 999);
+    t->prog_done = t->prog_total = -1;
+
+    const cJSON *p = cJSON_GetObjectItemCaseSensitive(o, "progress");
+    if (cJSON_IsObject(p)) {
+        t->prog_done = (int16_t)jint(p, "done", -1, 0, 32767);
+        t->prog_total = (int16_t)jint(p, "total", -1, 0, 32767);
+        COPY(t->prog_label, p, "label");
+    }
+    const cJSON *r = cJSON_GetObjectItemCaseSensitive(o, "request");
+    if (cJSON_IsObject(r)) {
+        t->req_kind = (pa_req_kind_t)LOOKUP(k_reqs, jstr(r, "kind"), PA_REQ_OTHER);
+        t->req_blocking = jbool(r, "blocking", t->req_kind == PA_REQ_APPROVAL || t->req_kind == PA_REQ_QUESTION);
+        COPY(t->req_id, r, "id");
+        COPY(t->req_summary, r, "summary");
+    }
+    return true;
+}
+
+static bool decode_quota(const cJSON *o, pa_quota_t *q)
+{
+    if (!cJSON_IsObject(o)) {
+        return false;
+    }
+    memset(q, 0, sizeof(*q));
+    COPY(q->provider, o, "provider");
+    if (!q->provider[0]) {
+        return false;
+    }
+    COPY(q->label, o, "label");
+    if (!q->label[0]) {
+        pa_strlcpy_utf8(q->label, q->provider, sizeof(q->label));
+    }
+    /* Unknown status is shown as "stale": honest about not knowing. */
+    q->status = (pa_qstat_t)LOOKUP(k_qstat, jstr(o, "status"), PA_QSTAT_STALE);
+    q->checked = jint(o, "checked", 0, 0, EPOCH_MAX);
+    const cJSON *ws = cJSON_GetObjectItemCaseSensitive(o, "windows");
+    const cJSON *w;
+    const cJSON *warr = cJSON_IsArray(ws) ? ws : NULL;
+    cJSON_ArrayForEach(w, warr)
+    {
+        if (q->n_windows >= PA_MAX_WINDOWS) {
+            break;
+        }
+        if (!cJSON_IsObject(w)) {
+            continue;
+        }
+        pa_window_t *dst = &q->w[q->n_windows++];
+        dst->kind = (pa_win_kind_t)LOOKUP(k_wins, jstr(w, "kind"), PA_WIN_OTHER);
+        COPY(dst->label, w, "label");
+        dst->used = (int8_t)jint(w, "used", -1, 0, 100);
+        dst->resets = jint(w, "resets", 0, 0, EPOCH_MAX);
+    }
+    return true;
+}
+
+static uint8_t decode_envs(const cJSON *arr, pa_env_t *out)
+{
+    uint8_t n = 0;
+    const cJSON *e;
+    cJSON_ArrayForEach(e, arr)
+    {
+        if (n >= PA_MAX_ENVS) {
+            break;
+        }
+        if (!cJSON_IsObject(e)) {
+            continue;
+        }
+        pa_env_t *d = &out[n];
+        memset(d, 0, sizeof(*d));
+        COPY(d->id, e, "id");
+        COPY(d->name, e, "name");
+        COPY(d->kind, e, "kind");
+        d->online = jbool(e, "online", true);
+        if (!d->name[0]) {
+            pa_strlcpy_utf8(d->name, d->id, sizeof(d->name));
+        }
+        n++;
+    }
+    return n;
+}
+
+static void apply_envs(pa_model_t *m, const cJSON *root)
+{
+    const cJSON *envs = cJSON_GetObjectItemCaseSensitive(root, "envs");
+    if (cJSON_IsArray(envs)) {
+        uint8_t n = decode_envs(envs, s_envs);
+        pa_model_set_envs(m, s_envs, n);
+    }
+}
+
+static void handle_state(pa_model_t *m, const cJSON *root)
+{
+    const cJSON *tasks = cJSON_GetObjectItemCaseSensitive(root, "tasks");
+    if (cJSON_IsArray(tasks)) {
+        uint8_t n = 0;
+        const cJSON *t;
+        cJSON_ArrayForEach(t, tasks)
+        {
+            if (n >= PA_MAX_TASKS) {
+                break;
+            }
+            if (decode_task(t, &s_tasks[n])) {
+                /* drop duplicate ids within one snapshot */
+                bool dup = false;
+                for (uint8_t k = 0; k < n; k++) {
+                    if (strcmp(s_tasks[k].id, s_tasks[n].id) == 0) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup) {
+                    n++;
+                }
+            }
+        }
+        pa_model_replace_tasks(m, s_tasks, n);
+    }
+    const cJSON *quotas = cJSON_GetObjectItemCaseSensitive(root, "quotas");
+    if (cJSON_IsArray(quotas)) {
+        m->n_quotas = 0;
+        m->changed |= PA_CH_QUOTAS;
+        const cJSON *q;
+        cJSON_ArrayForEach(q, quotas)
+        {
+            pa_quota_t tmp;
+            if (decode_quota(q, &tmp)) {
+                pa_model_upsert_quota(m, &tmp);
+            }
+        }
+    }
+    apply_envs(m, root);
+    m->have_state = true;
+}
+
+static void handle_notify(pa_model_t *m, const cJSON *root)
+{
+    pa_notify_t n;
+    memset(&n, 0, sizeof(n));
+    COPY(n.id, root, "id");
+    COPY(n.task, root, "task");
+    COPY(n.title, root, "title");
+    COPY(n.text, root, "text");
+    n.kind = pa_proto_nkind(jstr(root, "kind"));
+    const char *lvl = jstr(root, "level");
+    if (lvl) {
+        n.level = pa_proto_level(lvl);
+    } else if (n.kind == PA_NK_FAILED) {
+        n.level = PA_LEVEL_ERROR;
+    } else if (n.kind == PA_NK_NEEDS_APPROVAL || n.kind == PA_NK_NEEDS_INPUT) {
+        n.level = PA_LEVEL_ATTENTION;
+    }
+    n.at = jint(root, "at", 0, 0, EPOCH_MAX);
+    if (!n.title[0] && !n.text[0]) {
+        return; /* nothing to show */
+    }
+    pa_model_push_notify(m, &n);
+}
+
+static pa_frame_t frame_type(const char *t)
+{
+    static const pa_enum_entry_t k_frames[] = {
+        {"hello", PA_FRAME_HELLO}, {"state", PA_FRAME_STATE}, {"task", PA_FRAME_TASK},
+        {"task.del", PA_FRAME_TASK_DEL}, {"quota", PA_FRAME_QUOTA}, {"notify", PA_FRAME_NOTIFY},
+        {"ping", PA_FRAME_PING}, {"ota", PA_FRAME_OTA},
+    };
+    return (pa_frame_t)LOOKUP(k_frames, t, PA_FRAME_NONE);
+}
+
+pa_rx_result_t pa_proto_handle(pa_model_t *m, const char *json, size_t len, uint32_t uptime_ms, pa_frame_t *kind)
+{
+    if (kind) {
+        *kind = PA_FRAME_NONE;
+    }
+    if (!json || len == 0) {
+        m->frames_bad++;
+        return PA_RX_BAD_JSON;
+    }
+    if (len > PA_MAX_FRAME_BYTES) {
+        m->frames_bad++;
+        return PA_RX_TOO_LARGE;
+    }
+    if (!depth_ok(json, len)) {
+        m->frames_bad++;
+        return PA_RX_BAD_JSON;
+    }
+    cJSON *root = cJSON_ParseWithLength(json, len);
+    if (!root) {
+        m->frames_bad++;
+        return PA_RX_BAD_JSON;
+    }
+    pa_rx_result_t res = PA_RX_OK;
+    const char *t = cJSON_IsObject(root) ? jstr(root, "t") : NULL;
+    if (!t) {
+        res = PA_RX_BAD_FRAME;
+        m->frames_bad++;
+        goto out;
+    }
+    pa_frame_t f = frame_type(t);
+    if (kind) {
+        *kind = f;
+    }
+    switch (f) {
+    case PA_FRAME_HELLO:
+        m->bridge_v = (uint8_t)jint(root, "v", 1, 0, 255);
+        pa_model_sync_clock(m, jint(root, "now", 0, 0, EPOCH_MAX), uptime_ms);
+        apply_envs(m, root);
+        break;
+    case PA_FRAME_STATE:
+        m->seq = (uint32_t)jint(root, "seq", m->seq, 0, UINT32_MAX);
+        handle_state(m, root);
+        break;
+    case PA_FRAME_TASK: {
+        pa_task_t tmp;
+        if (decode_task(cJSON_GetObjectItemCaseSensitive(root, "task"), &tmp)) {
+            pa_model_upsert_task(m, &tmp, true);
+        } else {
+            res = PA_RX_BAD_FRAME;
+        }
+        break;
+    }
+    case PA_FRAME_TASK_DEL: {
+        const char *id = jstr(root, "id");
+        if (id) {
+            pa_model_delete_task(m, id);
+        }
+        break;
+    }
+    case PA_FRAME_QUOTA: {
+        pa_quota_t tmp;
+        if (decode_quota(cJSON_GetObjectItemCaseSensitive(root, "quota"), &tmp)) {
+            pa_model_upsert_quota(m, &tmp);
+        } else {
+            res = PA_RX_BAD_FRAME;
+        }
+        break;
+    }
+    case PA_FRAME_NOTIFY:
+        handle_notify(m, root);
+        break;
+    case PA_FRAME_PING:
+        pa_model_sync_clock(m, jint(root, "now", 0, 0, EPOCH_MAX), uptime_ms);
+        break;
+    case PA_FRAME_OTA:  /* reserved: handled by firmware/main later */
+    case PA_FRAME_NONE:
+    default:
+        res = PA_RX_IGNORED;
+        break;
+    }
+    if (res == PA_RX_BAD_FRAME) {
+        m->frames_bad++;
+    } else {
+        m->frames_ok++;
+    }
+out:
+    cJSON_Delete(root);
+    return res;
+}
+
+/* ---- encoders ---------------------------------------------------------------------------- */
+
+static size_t finish(int r, size_t n)
+{
+    return (r > 0 && (size_t)r < n) ? (size_t)r : 0;
+}
+
+size_t pa_proto_fmt_hello(char *buf, size_t n, const pebble_board_info_t *info, const char *device_id)
+{
+    char dev[48], board[48], fw[48];
+    pa_json_escape(dev, sizeof(dev), device_id ? device_id : "pebble");
+    pa_json_escape(board, sizeof(board), info->board_id ? info->board_id : "unknown");
+    pa_json_escape(fw, sizeof(fw), info->fw_version ? info->fw_version : "0.0.0");
+    int r = snprintf(buf, n,
+                     "{\"t\":\"hello\",\"v\":%d,\"device\":\"%s\",\"board\":\"%s\",\"fw\":\"%s\","
+                     "\"w\":%u,\"h\":%u,\"shape\":\"%s\"}",
+                     PA_PROTO_VERSION, dev, board, fw, (unsigned)info->width, (unsigned)info->height,
+                     info->shape == PEBBLE_SHAPE_ROUND ? "round" : "rect");
+    return finish(r, n);
+}
+
+size_t pa_proto_fmt_pong(char *buf, size_t n)
+{
+    return finish(snprintf(buf, n, "{\"t\":\"pong\"}"), n);
+}
+
+size_t pa_proto_fmt_ack(char *buf, size_t n, const char *notify_id)
+{
+    char id[PA_ID_SZ * 6];
+    pa_json_escape(id, sizeof(id), notify_id ? notify_id : "");
+    return finish(snprintf(buf, n, "{\"t\":\"ack\",\"id\":\"%s\"}", id), n);
+}
+
+size_t pa_proto_fmt_focus(char *buf, size_t n, const char *task_id_or_null)
+{
+    if (!task_id_or_null || !task_id_or_null[0]) {
+        return finish(snprintf(buf, n, "{\"t\":\"focus\",\"task\":null}"), n);
+    }
+    char id[PA_ID_SZ * 6];
+    pa_json_escape(id, sizeof(id), task_id_or_null);
+    return finish(snprintf(buf, n, "{\"t\":\"focus\",\"task\":\"%s\"}", id), n);
+}
+
+size_t pa_proto_fmt_status(char *buf, size_t n, int batt, bool charging, int rssi, uint32_t uptime_s)
+{
+    int r;
+    if (batt >= 0) {
+        r = snprintf(buf, n, "{\"t\":\"status\",\"batt\":%d,\"charging\":%s,\"rssi\":%d,\"uptime\":%" PRIu32 "}",
+                     batt, charging ? "true" : "false", rssi, uptime_s);
+    } else {
+        r = snprintf(buf, n, "{\"t\":\"status\",\"rssi\":%d,\"uptime\":%" PRIu32 "}", rssi, uptime_s);
+    }
+    return finish(r, n);
+}
