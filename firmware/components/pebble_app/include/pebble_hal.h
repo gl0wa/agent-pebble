@@ -78,6 +78,9 @@ typedef struct pebble_hal {
     /* v1.1: if the previous boot ended abnormally, return a complete `crash` frame (JSON,
      * docs/protocol.md) once; the app sends it right after `hello`. Return NULL otherwise. */
     const char *(*crash_report)(void);
+    /* Optional: start BLE provisioning (may reboot into a provisioning boot). The app calls it
+     * after a deliberate user gesture; the firmware reports progress via PEBBLE_CONN_PROVISIONING. */
+    void (*start_provisioning)(void);
     /* v1.1: speaker volume 0..100 from the bridge `settings` (also persisted as kv "volume"). */
     void (*set_volume)(uint8_t percent);
 } pebble_hal_t;

@@ -26,6 +26,7 @@ typedef enum {
     PEBBLE_CONN_CONNECTED,        /* WebSocket open and authenticated */
     PEBBLE_CONN_AUTH_FAILED,      /* bridge rejected our token: re-provision */
     PEBBLE_CONN_UPDATING,         /* OTA in progress */
+    PEBBLE_CONN_PROVISIONING,     /* BLE provisioning active; detail = "<adv name> <6-digit PIN>" */
 } pebble_conn_state_t;
 
 /* Build the UI on `disp`. `hal` must outlive the app. */
