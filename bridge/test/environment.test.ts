@@ -12,12 +12,12 @@ import { envCommand } from "../src/cli/config.js";
 import { readConfig, saveConfig } from "../src/core/config.js";
 import { record, type BridgeFrame, type Task, type VoiceFrame } from "../src/core/protocol.js";
 import { DeviceRegistry } from "../src/device/registry.js";
+import { deviceHello, deviceSocket, enrollFixture } from "./fixtures/device.js";
 import { WHISPER_MODELS } from "../src/voice/whisper.js";
 
 const ACCESS = "urn:ietf:params:oauth:token-type:access_token";
 const BOOTSTRAP = "urn:t3:params:oauth:token-type:environment-bootstrap";
 const EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange";
-const DEVICE = "pebble-a1b2";
 
 function parseProof(request: IncomingMessage, origin: string, token?: string): string {
   const [headerPart, payloadPart, signature] = String(request.headers.dpop).split(".");
@@ -118,7 +118,7 @@ async function mockT3(id: string, options: { ttl?: number; bearer?: boolean } = 
       } else if (rpc.tag === "orchestration.subscribeThread") {
         chunk({ kind: "snapshot", projection: {
           runtimeRequests: [{ ...approval, status: "pending", responseCapability: { type: "live" } }],
-          turnItems: [{ type: "approval_request", requestId: approval.id }],
+          turnItems: [{ type: "approval_request", requestId: approval.id, requestKind: "command", prompt: "npm test" }],
         } });
       } else if (rpc.tag === "orchestration.dispatchCommand" || rpc.tag === "orchestration.launchThread") {
         const value = { sequence: 2, threadId: record(rpc.payload).threadId };
@@ -206,8 +206,7 @@ it("routes approvals and voice to each paired environment using only its operate
     await pair(dir, "devbox", upstream[1]!);
     await pair(dir, "devbox", upstream[1]!, "operate");
     const registry = new DeviceRegistry(dir);
-    const token = registry.newToken();
-    await registry.provisioning(async (devices, save) => { devices.set(DEVICE, { token, grants: ["display", "respond", "voice"] }); save(); });
+    const pairing = enrollFixture(registry, ["display", "respond", "voice"]);
     daemon = spawn(process.execPath, ["--import", "tsx", "src/cli/main.ts", "run", "--listen", "127.0.0.1", "--port", "0", "--no-mdns"],
       { env: { ...process.env, XDG_CONFIG_HOME: root, PATH: `${root}:${process.env.PATH ?? ""}` }, stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
@@ -216,7 +215,7 @@ it("routes approvals and voice to each paired environment using only its operate
     daemon.stderr?.on("data", (data) => { diagnostics += data.toString(); });
     await vi.waitFor(() => expect(output).toMatch(/listening on port \d+/u));
     const port = /listening on port (\d+)/u.exec(output)![1];
-    device = new WebSocket(`ws://127.0.0.1:${port}/device`, { headers: { authorization: `Bearer ${token}` } });
+    device = deviceSocket(`wss://127.0.0.1:${port}/device`, pairing);
     const tasks = new Map<string, Task>();
     let envs: Extract<BridgeFrame, { t: "state" }>["envs"] = [];
     const results: Extract<BridgeFrame, { t: "respond.result" }>[] = [];
@@ -233,7 +232,7 @@ it("routes approvals and voice to each paired environment using only its operate
       else if (frame.t === "voice.transcript" || frame.t === "voice.result") voice.push(frame);
     });
     await once(device, "open");
-    device.send(JSON.stringify({ t: "hello", v: 1, device: DEVICE }));
+    device.send(JSON.stringify(deviceHello(pairing)));
     const taskFor = (env: string) => [...tasks.values()].find((task) => task.env === env);
     const dispatches = (index: number) => upstream[index]!.rpcs.filter(({ tag }) =>
       tag === "orchestration.dispatchCommand" || tag === "orchestration.launchThread");
@@ -251,10 +250,10 @@ it("routes approvals and voice to each paired environment using only its operate
       expect(taskFor("first")?.request?.options).toBeUndefined();
       expect(taskFor("devbox")?.request?.options).toBeDefined();
     });
-    device.send(JSON.stringify({ t: "respond", task: offlineTask.id, request: offlineTask.request?.id, option: "accept" }));
+    device.send(JSON.stringify({ t: "respond", task: offlineTask.id, request: offlineTask.request?.id, offer: offlineTask.request?.offer, option: "accept" }));
     await vi.waitFor(() => expect(results[0]).toMatchObject({ ok: false }));
     const task = taskFor("devbox")!;
-    device.send(JSON.stringify({ t: "respond", task: task.id, request: task.request?.id, option: "accept" }));
+    device.send(JSON.stringify({ t: "respond", task: task.id, request: task.request?.id, offer: task.request?.offer, option: "accept" }));
     await vi.waitFor(() => expect(results[1]).toMatchObject({ ok: true }));
     expect(dispatches(0)).toEqual([]);
     expect(dispatches(1)).toEqual([expect.objectContaining({ scope: "orchestration:operate", payload: expect.objectContaining({
@@ -274,14 +273,16 @@ it("routes approvals and voice to each paired environment using only its operate
     };
     requestVoice("v_1", task.id);
     await vi.waitFor(() => expect(voice[0]).toMatchObject({ t: "voice.transcript", intent: "reply", actions: [{ id: "send" }] }));
-    device.send(JSON.stringify({ t: "voice.confirm", id: "v_1", action: "send" }));
+    const reply = voice[0];
+    device.send(JSON.stringify({ t: "voice.confirm", id: "v_1", action: "send",
+      offer: reply?.t === "voice.transcript" ? reply.offer : undefined }));
     await vi.waitFor(() => expect(voice[1]).toMatchObject({ t: "voice.result", ok: true }));
     requestVoice("v_2");
     await vi.waitFor(() => expect(voice[2]).toMatchObject({ t: "voice.transcript", intent: "new",
       projects: [{ name: "first: Workshop" }, { name: "devbox: Workshop" }] }));
     const offer = voice[2];
     const project = offer?.t === "voice.transcript" ? offer.projects?.[1]?.id : undefined;
-    device.send(JSON.stringify({ t: "voice.confirm", id: "v_2", action: "start", project }));
+    device.send(JSON.stringify({ t: "voice.confirm", id: "v_2", action: "start", project, offer: offer?.t === "voice.transcript" ? offer.offer : undefined }));
     await vi.waitFor(() => expect(voice[3]).toMatchObject({ t: "voice.result", ok: true }));
     expect(dispatches(0)).toEqual([]);
     expect(dispatches(1).slice(1)).toEqual([

@@ -43,10 +43,15 @@ function proof(url: URL, method: string, privateKey: string, token?: string): st
   return `${payload}.${sign("sha256", Buffer.from(payload), { key, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
 }
 
+function requireCredentialTransport(url: URL): void {
+  if (!allowsCredentials(url)) throw new CliError("Non-loopback T3 URLs require HTTPS");
+}
+
 export function authHeaders(url: URL, method: string, credential: T3Credential): Record<string, string> {
+  requireCredentialTransport(url);
   if (typeof credential === "string") return { authorization: `Bearer ${credential}` };
   const { token } = credential;
-  if (credential.origin !== url.origin || !allowsCredentials(url)) {
+  if (credential.origin !== url.origin) {
     throw new CliError("T3 pairing credential belongs to a different URL. Pair again for this URL.");
   }
   return credential.privateKey
@@ -55,6 +60,7 @@ export function authHeaders(url: URL, method: string, credential: T3Credential):
 }
 
 async function exchange(base: URL, scope: T3Scope, subject: string, privateKey: string, renewal: boolean, signal: AbortSignal) {
+  requireCredentialTransport(base);
   const url = new URL("/oauth/token", base);
   const purpose = renewal ? "renewal" : "pairing";
   const body = new URLSearchParams({
@@ -99,10 +105,11 @@ export function saveCredential(path: string, credential: PairedCredential): void
 export function credentialReader(path: string, scope: T3Scope): (base: URL, signal: AbortSignal) => Promise<T3Credential> {
   let renewing: Promise<void> | undefined;
   return async (base, signal) => {
+    requireCredentialTransport(base);
     const raw = await readPrivateTokenFile(path);
     if (TOKEN.test(raw)) return raw;
     const paired = decodeCredential(raw);
-    if (paired.origin !== base.origin || !allowsCredentials(base)) {
+    if (paired.origin !== base.origin) {
       throw new CliError("T3 pairing credential belongs to a different URL. Pair again for this URL.");
     }
     if (paired.scope !== scope) throw new CliError("T3 pairing credential has the wrong scope");

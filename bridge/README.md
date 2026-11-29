@@ -121,7 +121,8 @@ the bridge uses the reported expiration and requires a fresh code after it expir
 [T3 v0.1.11 token exchange](https://github.com/pingdotgg/t3code/blob/v0.1.11/apps/server/src/auth/http.ts)
 
 `run --t3-url <url>` remains a one-environment override and uses the default read token path unless
-`PEBBLE_T3_TOKEN_FILE` is set.
+`PEBBLE_T3_TOKEN_FILE` is set. Non-loopback T3 connections require HTTPS. Loopback HTTP
+also works for a local tunnel.
 
 ### Import linked T3 environments (experimental)
 
@@ -171,21 +172,41 @@ Run these commands from `bridge/`.
 | `bin/pebble voice test <wav>` | Transcribe a WAV locally and print the detected intent. |
 | `bin/pebble devices` | List paired devices and their grants, plus connection, focus and telemetry when available. |
 | `bin/pebble devices grant\|revoke <id> voice\|respond` | Manage a paired device's action grants. |
-| `bin/pebble provision --port <tty> --ssid <ssid> --wifi-pass-file <path> --bridge auto` | Provision over USB and save the random per-device token in `devices.json`. |
-| `bin/pebble provision --ble --ssid <ssid> --wifi-pass-file <path> --bridge auto` | Provision over Bluetooth LE with the PIN shown on the device. |
-| `bin/pebble ota <device-or-host>` | Stream the ESP-IDF app image and report upload progress. The default image is `firmware/build/agentpebble.bin` in the repository. |
-| `bin/pebble ota <device-or-host> --bin <path>` | Upload an app image from another build directory. |
+| `bin/pebble enroll --port <tty>` | Enroll or rotate a v2 device over USB. Optional `--bridge <host>:8787` sets a fixed bridge address. |
+| `bin/pebble provision --port <tty> --ssid <ssid> --wifi-pass-file <path>` | Set Wi-Fi over USB. |
+| `bin/pebble provision --ble --ssid <ssid> --wifi-pass-file <path>` | Set Wi-Fi over Bluetooth LE using the PIN on the device. |
+| `bin/pebble ota <device-or-host> [--bin <path>]` | Upload a signed app image and report progress. The default is `firmware/build/agentpebble.bin`. |
+| `bin/pebble info <device-or-host>` | Read authenticated firmware and device status. |
+| `bin/pebble reboot <device-or-host>` | Send an authenticated reboot request. |
+| `bin/pebble keys init\|path` | Create the signing key or print its path. Repeating `init` preserves the existing key. |
 | `bin/pebble logs <device> [--level W] [--tag wifi] [--since 5m]` | Follow device logs with optional minimum level, exact tag, and replay. |
 | `bin/pebble crashes [--decode --elf <path>]` | List stored crash reports, with optional address decoding. |
 | `bin/pebble state` | Print the current device state for debugging. |
 
-Provisioning accepts a Wi-Fi password from `PEBBLE_WIFI_PASS` or `--wifi-pass-file`. The file takes precedence. Use `--bridge <host>:8787` if the device cannot discover the daemon. For USB, close other serial monitors before provisioning. You can omit Wi-Fi or bridge settings to keep the device's current values.
+USB enrollment sends fresh link and administration keys and stages the new generation in
+`devices.json`. The bridge promotes it after receiving a matching device ID and generation over USB.
+If the acknowledgement is lost, retry with the same port and options. Close any serial monitor
+before running the command. For a first enrollment, `--bridge auto` enables mDNS discovery. Passing
+`--bridge <host>:8787` selects a fixed address. If omitted, enrollment uses the existing bridge
+address or automatic discovery when no address is configured.
 
-For BLE, put the device in provisioning mode and wait for `PROV_pebble-xxxx` and a six-digit PIN on its screen. The CLI prompts for the PIN without echoing it. For noninteractive use, pass `--pin-file <path>` with those six digits on one line, including any leading zeros. If multiple devices are nearby, select the displayed ID with `--device pebble-xxxx`. BLE requires `--ssid` and defaults to `--bridge auto`. For an open Wi-Fi network, leave `PEBBLE_WIFI_PASS` unset and omit `--wifi-pass-file`.
+Enrollment and provisioning accept a Wi-Fi password from `PEBBLE_WIFI_PASS` or
+`--wifi-pass-file`, with the file taking precedence. Omit the Wi-Fi options when enrolling a device
+with working Wi-Fi. For BLE, enter provisioning mode and use the PIN displayed with
+`PROV_pebble-xxxx`. The CLI reads the PIN without echoing it, or from `--pin-file` if supplied.
+Use `--device pebble-xxxx` if several devices advertise. BLE requires `--ssid` and the optional
+`@stoprocent/noble` dependency. On macOS, enable Bluetooth access for the terminal app running the CLI.
 
-BLE uses the optional native dependency `@stoprocent/noble` on Node.js 22 or newer. On macOS, turn on Bluetooth and grant access to the terminal app running the CLI under **System Settings → Privacy & Security → Bluetooth**. The command reports success after the device confirms Wi-Fi connectivity and stores the device token in `devices.json`.
+Management commands accept the registered device ID, a unique label, or a hostname or IP with an
+optional port. For a registered ID, the CLI uses the live session's peer address first and falls
+back to mDNS. The CLI authenticates the device before sending an upload and checks the signed
+response. Use `--allow-downgrade` only on eligible v2 development firmware. Use
+`ota --legacy-v1` only for the initial migration upload to a registered v1 device.
+See the [v1 migration commands](../docs/security-design.md#migration-from-v1).
 
-OTA accepts the registered `pebble-xxxx` ID, its `.local` hostname, or a known IP address. If only one device is registered you can supply its address directly. The bridge checks the device ID at `GET /info` before streaming the binary to `POST /ota`.
+The bridge uses TLS v2 by default. For a temporary migration bridge, use
+`bin/pebble run --legacy-v1 --legacy-device <pebble-xxxx>`. Repeat `--legacy-device` to include
+additional registered v1 devices. Legacy registrations carry no respond or voice grants.
 
 Run the development server and checks from the same directory.
 
@@ -198,7 +219,8 @@ node test/standalone-smoke.mjs
 npm run build
 ```
 
-`npm run dev` runs the TypeScript source with tsx. `bin/pebble` uses the compiled CLI when `dist/` exists and tsx otherwise.
+`npm run dev` runs the TypeScript source with tsx. `bin/pebble` uses the compiled CLI when
+`dist/` exists and tsx otherwise.
 
 ## Service
 
@@ -231,7 +253,7 @@ Terminals display coloured lines, with `NO_COLOR` supported. Pipes receive JSON 
 
 Authenticated devices can upload a crash report after their hello. Reports are stored as private
 JSON files under `<configDir>/crashes/<device>-<ts>.json`. To decode addresses, supply the ELF
-from exactly the crashing firmware build.
+from exactly the crashing firmware build. The bridge keeps up to eight reports per device and 64 total.
 
 ```sh
 bin/pebble crashes --decode --elf ../firmware/build/agentpebble.elf
@@ -250,9 +272,15 @@ The bridge merges detail records with any matching child shells, counts active c
 
 ## Security model
 
-T3 credentials stay on the host. The bridge keeps display fields and usage-limit windows from the shell, server-config and selected thread streams. It processes thread snapshots and events in memory and discards transcript content, subagent prompts and results, paths, provider account fields, and server settings. Request summaries and notices use generic text. Device focus is tracked per connection.
+T3 credentials stay on the host. The bridge projects task status, quotas and bounded request
+context. It redacts home paths, tokens, credential URLs and email addresses in the request
+projection. Device focus is tracked per connection.
 
-Devices authenticate by bearer token. The bridge stores their credentials in `devices.json` with mode `0600` and reloads the file for new connections and keepalive checks. Deleting a device entry revokes it. The device WebSocket and OTA HTTP traffic are plaintext on the LAN, so pair and operate on a trusted network. Use an HTTPS T3 URL when connecting across a network. The debug and log commands use a Unix socket inside the private config directory.
+Devices authenticate with their USB-enrolled TLS PSK. The bridge checks the registry on admission
+and when processing live traffic. Deleting an entry revokes the device's session. The private
+`devices.json` has mode `0600` and is replaced atomically. HTTP management uses a separate HMAC
+key. Its payloads remain visible on the LAN. Non-loopback T3 URLs require HTTPS. The local debug
+and log commands use a Unix socket in the private config directory.
 
 ### Respond from the device
 
@@ -273,13 +301,15 @@ separate read credential. T3's operate scope also permits starting and stopping 
 sending messages. Protect and revoke the credential as you would a T3 login.
 
 The device requires a hold to confirm. The bridge re-authenticates the device against the registry
-and verifies the current pending request and option it sent to that connection before dispatching.
-Approvals can offer Approve once and Deny. Session-wide approvals stay in T3.
+and consumes the single-use offer before dispatching. Offers expire after 120 seconds or when
+the request context changes. Approvals offer Approve once and Deny when the bridge can show
+the full scope. Session-wide and always-allow approvals stay in T3.
 Questions can offer up to four choices from one single-select prompt. Voice can answer a single
 free-text question. Multi-select, multi-question and user-only requests remain in T3. A parent that displays a child's pending
 request exposes it as a status indicator, while answering uses the child task's card. Options depend
 on the bounded thread-detail subscriptions described above. The bridge rate-limits requests and
-writes a content-free audit line with opaque task and option IDs to stderr.
+writes an audit line with opaque task and option IDs to stderr. The host notification reports
+the action and outcome.
 
 To disable responding, set `respond.enabled` to `false`. Removing the operate token file also removes
 the bridge's ability to dispatch. Use `t3 auth session list` and `t3 auth session revoke` to revoke
@@ -312,12 +342,12 @@ the device's `voice` grant and the target environment's operate credential. If t
 missing, use `bin/pebble t3-login --operate` for local discovery or
 `bin/pebble env pair <environment> --url <url> --scope operate` for an explicitly paired environment.
 The device shows the transcript and requires a hold to confirm. The bridge accepts that confirmation
-once, from the same connection, and checks the grant and target again before dispatch.
+once, from the same connection and within 120 seconds. It checks the offer, grant and target again
+before dispatch.
 The new-thread picker offers up to six projects across environments with operate credentials.
 New threads run in the selected project root with the project or T3 provider defaults.
 
-New pairings start with `display`. When older device records are migrated, paired devices also keep
-`respond` if `respond.enabled` was already on. Voice mutations always require an explicit grant.
+New pairings start with `display`. Grant `respond` or `voice` explicitly after migrating from v1.
 Use `bin/pebble devices revoke <id> voice` to withdraw a device's mutation grant. Reconnect the
 device after changing grants so its controls reflect the current permissions.
 
@@ -335,10 +365,10 @@ submits it. Set `voice.enabled` to `false` to disable the feature.
 ## Troubleshooting
 
 - **T3 offline.** Start T3 Code and check its URL. For a 401 or expired credential, run `bin/pebble t3-login` for local discovery or `bin/pebble env pair` with a fresh code for a paired environment. For a local read credential override, verify that `PEBBLE_T3_TOKEN_FILE` points to the intended profile.
-- **Device cannot find the bridge.** Check that multicast is available on the LAN and port 8787 is reachable. Provision a fixed address if mDNS is blocked.
-- **Device says re-pair.** Run USB or BLE provisioning again. If the token acknowledgement is lost, the bridge accepts the previous and pending tokens until the device confirms the new one.
-- **Provisioning lock after a crash.** If the PID in `provision.lock` is gone and no provision command is running, remove that lock file and retry.
-- **OTA address fails.** Use the device ID from `devices` or its current IP. The device needs its HTTP OTA service and a valid token.
+- **Device cannot find the bridge.** Check that multicast is available on the LAN and port 8787 is reachable. Use `enroll --bridge <host>:8787` to set a fixed address if mDNS is blocked.
+- **Device says re-pair.** Run `enroll --port <tty>`. If the acknowledgement was lost, rerun the same command to retry the pending generation.
+- **Registry lock after a crash.** If all enrollment and device grant commands have exited, remove a leftover `devices.lock` in the config directory and retry.
+- **OTA address fails.** Use the device ID from `devices` or its current IP. Check that the management HTTP port is reachable and that the device is enrolled with this bridge.
 - **Logs stay quiet.** The command waits for new `log` frames from the selected device.
 
 The phase rules adapt T3 Code v0.1.12 source at commit `ca81b7b97a1c4b91e5ac25768d0f6629f37732fd`. See the included [T3 Code MIT license](LICENSE.t3code).

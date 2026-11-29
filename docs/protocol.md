@@ -186,19 +186,20 @@ The transcript's `actions` contains the choices available for that session.
 | `{"t":"voice.start","id":"v_1","mode":"auto","task":"t_9f2c"}` | Starts recording. `mode` is `auto`, `reply`, `answer`, `status` or `new`. `task` is the focused task, if any. |
 | *(binary PCM frames)* | Audio. |
 | `{"t":"voice.end","id":"v_1"}` / `{"t":"voice.cancel","id":"v_1"}` | Released, or cancelled. |
-| `{"t":"voice.confirm","id":"v_1","action":"start","project":"p_2"}` | Sent after the hold-to-confirm. `action` is one of the offered action ids. `project` is required for `new`. |
+| `{"t":"voice.confirm","id":"v_1","action":"start","project":"p_2","offer":"<32 hex>"}` | Sent after the hold-to-confirm. `action` is one of the offered action ids. `project` is required for `new`. In transport v2, echo the transcript’s `offer`. |
 
 ### Bridge → device
 | Frame | Meaning |
 |---|---|
-| `{"t":"voice.transcript","id":"v_1","text":"≤ 280","intent":"reply","target":{"task":"t_9f2c","title":"…"},"actions":[{"id":"send","label":"Send"}]}` | Shows what the bridge heard and what it will do. `projects` (≤ 6, each with `id` and `name`) appears only for `new`. With `intent:"status"`, `actions` is empty: the bridge answers right away with `voice.reply`. |
+| `{"t":"voice.transcript","id":"v_1","text":"≤ 280","intent":"reply","target":{"task":"t_9f2c","title":"…"},"actions":[{"id":"send","label":"Send"}],"offer":"<32 hex>"}` | Shows what the bridge heard and what it will do. `projects` (≤ 6, each with `id` and `name`) appears only for `new`. With `intent:"status"`, `actions` is empty: the bridge answers right away with `voice.reply`. |
 | `{"t":"voice.reply","id":"v_1","text":"≤ 280"}` | A spoken or written answer, for status queries. It is followed by an optional audio stream. |
 | `{"t":"voice.result","id":"v_1","ok":true,"text":"Sent to agent-pebble"}` | Result of a confirmed action. On failure, `ok` is false and `error` says why. |
 | `{"t":"audio.start","id":"a_1","rate":16000}` … binary … `{"t":"audio.end","id":"a_1"}` | TTS playback, at most 20 s. |
 
 The bridge offers `send` for reply, `answer` for a free-text answer, and `start` for a new thread. The device
 uses the offered id in `voice.confirm` and requires a hold of at least 1 s after showing the transcript.
-Only the connection that recorded the audio may confirm it, once, within 60 s of the transcript. A session ID
+In transport v2 the transcript carries a single-use `offer` when it offers a mutation. Only the connection
+that recorded the audio may confirm it, once, within 120 s of the transcript. A session ID
 may be used once per connection, so a reboot can start again at `v_1`. The bridge uses the transcript and target
 that it offered and checks that the target is still current before dispatch. If no action
 is available, the bridge sends the transcript with no actions and a failed `voice.result`. The bridge may also
@@ -280,3 +281,6 @@ pebble.enroll {"v":2,"gen":3,"bridge_id":"…","device_id":"…","k_link":"…",
 - `voice.transcript` may carry an `offer`, which `voice.confirm` echoes. Voice mutations follow the same single-use rules.
 - `respond` adds `"offer"`. The bridge consumes the offer atomically before dispatching. Session-wide and always-allow
   options are never offered to devices.
+
+- Voice mutations use the same 120 s offer lifetime. The bridge binds the offer to the recording session,
+  transcript, action and task or offered projects, then rechecks the voice grant and live destination at dispatch.

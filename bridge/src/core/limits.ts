@@ -54,6 +54,8 @@ export function boundedTask(value: unknown): Task {
       summary: truncate(string(request.summary), 96),
       blocking: request.blocking !== false,
     };
+    if (typeof request.detail === "string") task.request.detail = truncate(request.detail, 280);
+    if (typeof request.context === "string") task.request.context = truncate(request.context, 24);
     const options = array(request.options).slice(0, 4).map(record).flatMap((option) => {
       const id = string(option.id);
       const label = truncate(string(option.label), 16);

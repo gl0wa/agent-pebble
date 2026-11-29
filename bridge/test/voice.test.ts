@@ -40,17 +40,21 @@ function setup({ text = "Please use the blue cones.", available = true, tts = fa
     device: "pebble-a1b2", authenticated: () => authenticated, canMutate: () => granted,
     canPlay: () => canPlay, send: (frame) => Boolean(frames.push(frame)),
   };
+  const offer = () => {
+    const frame = frames.findLast((frame) => !Buffer.isBuffer(frame) && frame.t === "voice.transcript");
+    return !Buffer.isBuffer(frame) && frame?.t === "voice.transcript" ? frame.offer : undefined;
+  };
   let id = "";
   let nextId = 0;
   return {
-    voice, peer, frames, transcribe, dispatch, synthesize, audit,
+    voice, peer, frames, transcribe, dispatch, synthesize, audit, offer,
     start: (mode: VoiceMode, focus: string | null = task.id, next?: string) => {
       nextId++;
       id = next ?? (nextId === 1 ? "v_test" : `v_test_${nextId}`);
       voice.receive(peer, { t: "voice.start", id, mode, task: focus ?? undefined });
     },
     end: () => voice.receive(peer, { t: "voice.end", id }),
-    frame: (t: string, fields = {}) => voice.receive(peer, { t, id, ...fields }),
+    frame: (t: string, fields = {}) => voice.receive(peer, { t, id, offer: offer(), ...fields }),
     audio: (bytes = 8) => voice.audio(peer, Buffer.alloc(bytes)),
     removeTask: () => { liveTask = undefined; },
     expireQuestion: () => { question = undefined; },
@@ -122,7 +126,7 @@ it("recognizes only a pending single free-text question with an answer capabilit
 
 it("requires a transcript and the offered action, then consumes the confirmation once", async () => {
   vi.useFakeTimers();
-  const demo = setup({ text: "🙂".repeat(150) });
+  const demo = setup({ text: "Use the blue cones." });
   demo.start("auto");
   demo.frame("voice.confirm", { action: "answer" });
   expect(demo.dispatch).not.toHaveBeenCalled();
@@ -131,10 +135,13 @@ it("requires a transcript and the offered action, then consumes the confirmation
   await vi.advanceTimersByTimeAsync(0);
   const transcript = demo.frames[0];
   expect(transcript).toMatchObject({
-    t: "voice.transcript", intent: "answer", target: { task: task.id, title: task.title }, actions: [{ id: "answer" }],
+    t: "voice.transcript", intent: "answer", offer: expect.stringMatching(/^[a-f0-9]{32}$/u), target: { task: task.id, title: task.title }, actions: [{ id: "answer" }],
   });
   if (Buffer.isBuffer(transcript) || transcript?.t !== "voice.transcript") throw new Error("Expected transcript");
   expect(Buffer.byteLength(transcript.text)).toBeLessThanOrEqual(280);
+  demo.frame("voice.confirm", { action: "answer", offer: undefined });
+  expect(demo.dispatch).not.toHaveBeenCalled();
+  expect(demo.frames.pop()).toMatchObject({ ok: false, error: "confirmation expired" });
   demo.frame("voice.confirm", { action: "answer" });
   demo.frame("voice.confirm", { action: "answer" });
   await vi.advanceTimersByTimeAsync(0);
@@ -228,7 +235,7 @@ it("discards zero-frame recordings and protects reused IDs until the device reco
   await vi.advanceTimersByTimeAsync(0);
   demo.frame("voice.confirm", { action: "send" });
   expect(demo.dispatch).not.toHaveBeenCalled();
-  demo.voice.receive(rebooted, { t: "voice.confirm", id: "v_1", action: "send" });
+  demo.voice.receive(rebooted, { t: "voice.confirm", id: "v_1", action: "send", offer: demo.offer() });
   await vi.advanceTimersByTimeAsync(0);
   expect(demo.dispatch).toHaveBeenCalledTimes(1);
 });
@@ -259,7 +266,7 @@ it("binds audio and confirmation to the original socket and drops on cancellatio
   demo.end();
   await vi.advanceTimersByTimeAsync(0);
   expect(demo.transcribe).toHaveBeenCalledWith(Buffer.alloc(2), expect.any(AbortSignal));
-  demo.voice.receive(other, { t: "voice.confirm", id: "v_test", action: "send" });
+  demo.voice.receive(other, { t: "voice.confirm", id: "v_test", action: "send", offer: demo.offer() });
   demo.frame("voice.cancel");
   demo.frame("voice.confirm", { action: "send" });
   demo.start("reply");
@@ -328,7 +335,7 @@ it("expires recordings after five idle seconds and caps active recordings at thi
   }
   expect(demo.transcribe).toHaveBeenCalledExactlyOnceWith(Buffer.alloc(64), expect.any(AbortSignal));
   expect(demo.frames.at(-1)).toMatchObject({ t: "voice.transcript" });
-  await vi.advanceTimersByTimeAsync(60_000);
+  await vi.advanceTimersByTimeAsync(120_000);
   demo.frame("voice.confirm", { action: "send" });
   expect(demo.frames.at(-1)).toMatchObject({ t: "voice.result", error: "confirmation expired" });
   expect(demo.dispatch).not.toHaveBeenCalled();
@@ -345,4 +352,16 @@ it("bounds PCM playback and paces every chunk by its duration", async () => {
   expect(wait.mock.calls.reduce((sum, [ms]) => sum + ms, 0)).toBe(20_000);
   expect(frames[0]).toMatchObject({ t: "audio.start", rate: 16_000 });
   expect(frames.at(-1)).toEqual({ t: "audio.end", id: (frames[0] as { id: string }).id });
+});
+
+it("shows a clipped transcript without offering to dispatch it", async () => {
+  vi.useFakeTimers();
+  const demo = setup({ text: "🙂".repeat(150) });
+  demo.start("reply");
+  demo.audio();
+  demo.end();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(demo.frames[0]).toMatchObject({ t: "voice.transcript", actions: [], offer: undefined });
+  expect(demo.frames[1]).toMatchObject({ t: "voice.result", ok: false, error: "transcript too long" });
+  expect(demo.dispatch).not.toHaveBeenCalled();
 });

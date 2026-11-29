@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import WebSocket from "ws";
 import { array, integer, record, string } from "../../core/protocol.js";
-import { authHeaders, T3_TIMEOUT_MS, type T3Credential } from "./auth.js";
+import { allowsCredentials, authHeaders, T3_TIMEOUT_MS, type T3Credential } from "./auth.js";
 
 const SHELL = "1";
 const CONFIG = "2";
@@ -35,12 +35,13 @@ export function parseT3Url(base: string): URL {
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
     throw new T3ConnectionError("T3 URL must be an HTTP or WebSocket URL without credentials, query or fragment");
   }
+  if (!allowsCredentials(url)) throw new T3ConnectionError("Non-loopback T3 URLs require HTTPS");
   return url;
 }
 
 async function getObject(base: URL, path: string, signal: AbortSignal, credential?: T3Credential, method = credential === undefined ? "GET" : "POST") {
   const operation = path === "/api/auth/session" ? "scope check" : credential === undefined ? "descriptor" : "ticket request";
-  const url = new URL(path, base);
+  const url = new URL(path, parseT3Url(base.href));
   const headers = credential === undefined ? undefined : {
     ...authHeaders(url, method, credential),
     "x-t3-orchestration-protocol": "2",
