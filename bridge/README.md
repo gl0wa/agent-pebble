@@ -367,6 +367,7 @@ submits it. Set `voice.enabled` to `false` to disable the feature.
 - **T3 offline.** Start T3 Code and check its URL. For a 401 or expired credential, run `bin/pebble t3-login` for local discovery or `bin/pebble env pair` with a fresh code for a paired environment. For a local read credential override, verify that `PEBBLE_T3_TOKEN_FILE` points to the intended profile.
 - **Device cannot find the bridge.** Check that multicast is available on the LAN and port 8787 is reachable. Use `enroll --bridge <host>:8787` to set a fixed address if mDNS is blocked.
 - **Device says re-pair.** Run `enroll --port <tty>`. If the acknowledgement was lost, rerun the same command to retry the pending generation.
+- **USB console times out on macOS.** Use the device's `/dev/cu.usbmodem…` callout port and close any serial monitor or flasher before retrying. USB enrollment and provisioning use macOS's `/bin/stty` and direct TTY reads to work around a SerialPort 13 read stall on Node 26. [Upstream report](https://github.com/serialport/node-serialport/issues/3151)
 - **Registry lock after a crash.** If all enrollment and device grant commands have exited, remove a leftover `devices.lock` in the config directory and retry.
 - **OTA address fails.** Use the device ID from `devices` or its current IP. Check that the management HTTP port is reachable and that the device is enrolled with this bridge.
 - **Logs stay quiet.** The command waits for new `log` frames from the selected device.
