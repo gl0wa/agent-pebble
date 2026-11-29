@@ -98,7 +98,8 @@ export async function provision(registry: DeviceRegistry, options: {
 
       const host = string(info.ip);
       const metadata = { board: truncate(string(info.board), 32), host: isIP(host) ? host : old?.host };
-      devices.set(id, { ...metadata, token: old?.token, pendingToken: token });
+      const grants = old?.grants ?? ["display" as const];
+      devices.set(id, { ...metadata, grants, token: old?.token, pendingToken: token });
       save();
       try {
         await sendCommand(serial, command);
@@ -111,7 +112,7 @@ export async function provision(registry: DeviceRegistry, options: {
         }
         throw error;
       }
-      devices.set(id, { ...metadata, token });
+      devices.set(id, { ...metadata, grants, token });
       save();
       return id;
     } finally {

@@ -211,13 +211,16 @@ function rollUpRequests(threads: ReadonlyMap<string, ThreadShell>): Map<string, 
 const DETAIL_LIMIT = 6;
 const SUBAGENT_GRACE_SECONDS = 60;
 
-export function activeThreadIds(threads: ReadonlyMap<string, ThreadShell>, watched: ReadonlySet<string>): string[] {
+export function activeThreadIds(
+  threads: ReadonlyMap<string, ThreadShell>, watched: ReadonlySet<string>, voiceFocus?: ReadonlySet<string>,
+): string[] {
   const requests = rollUpRequests(threads);
   return [...threads.values()].flatMap((thread) => {
     const phase = resolvePhase(thread, requests.get(thread.id));
     const waiting = phase === "waiting_approval" || phase === "waiting_input";
     return waiting || phase === "starting" || phase === "running" ? [{ thread, waiting }] : [];
   }).sort((a, b) =>
+    Number(voiceFocus?.has(b.thread.id) ?? false) - Number(voiceFocus?.has(a.thread.id) ?? false) ||
     Number(b.waiting) - Number(a.waiting) || Number(a.thread.child) - Number(b.thread.child) ||
     Number(watched.has(b.thread.id)) - Number(watched.has(a.thread.id)) ||
     b.thread.updatedAt - a.thread.updatedAt || a.thread.id.localeCompare(b.thread.id),

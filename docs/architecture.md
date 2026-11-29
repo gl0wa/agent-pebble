@@ -32,9 +32,23 @@
 ## Privacy and security principles
 
 - Orchestrator credentials stay on the host, in the OS keychain or a 0600 file. They never go to the device.
-- The device receives only what it displays: titles, project names, phase and quota percentages. It never
-  receives transcripts, diffs, paths, tool arguments or account identifiers.
+- The device receives only what it displays, including task and project names, phase, quota percentages
+  and its own opt-in voice transcript. It never receives orchestrator conversation history, diffs, paths,
+  tool arguments or account identifiers.
 - Each device has its own revocable token, issued over USB.
 - Nothing personal is committed: no Wi-Fi credentials, tokens, MAC addresses or user paths. Fixtures use invented data.
-- Later device → agent actions (answering approvals) need a separately granted operate credential on the bridge
+- Device actions that change orchestrator state need a separately granted operate credential on the bridge
   and confirmation on the device.
+
+## Voice
+
+The opt-in v1.2 pipeline keeps recording and playback on the device connection and runs Whisper and
+speech synthesis on the bridge host. The bridge can describe its own state without an LLM. For a
+reply, a free-text answer or a new thread, the device shows the transcript for hold-to-confirm and
+the bridge checks the device grant and target before dispatching with that environment's T3 operate session.
+
+Voice is off by default. Run `pebble voice setup` to download and verify the speech model, then
+enable it with `pebble config set voice.enabled true`. Reconnect the device to pick up the capability.
+Audio processing uses private temporary files, and the bridge audit records only the action, time,
+opaque task ID and outcome. Confirmed prompts and answers become normal T3 conversation content.
+[Bridge setup](../bridge/README.md#voice) · [Wire protocol](protocol.md#voice-v12-opt-in)

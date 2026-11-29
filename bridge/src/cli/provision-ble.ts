@@ -60,7 +60,8 @@ export async function provisionBle(registry: DeviceRegistry, options: {
       const id = gatt.id;
       const previous = devices.get(id);
       const token = previous?.pendingToken ?? registry.newToken();
-      devices.set(id, { ...previous, pendingToken: token });
+      const grants = previous?.grants ?? ["display" as const];
+      devices.set(id, { ...previous, grants, pendingToken: token });
       save();
       const request = crypt(Buffer.from(JSON.stringify({ token, bridge })));
       const reply = readJson(crypt(await gatt.exchange("pebble-token", request)), "pebble-token");
@@ -75,7 +76,7 @@ export async function provisionBle(registry: DeviceRegistry, options: {
       if (reply.ok !== true || reply.device !== id) throw new CliError("Invalid pebble-token acknowledgement from the device");
 
       // The custom endpoint commits immediately, even if Wi-Fi provisioning fails later.
-      devices.set(id, { ...previous, token, pendingToken: undefined });
+      devices.set(id, { ...previous, grants, token, pendingToken: undefined });
       save();
       const configure = async (type: Parameters<typeof wifiCommand>[0]) => {
         const data = await gatt.exchange("prov-config", crypt(wifiCommand(type, ssid, password)));
@@ -88,7 +89,7 @@ export async function provisionBle(registry: DeviceRegistry, options: {
         const { connected, host } = await configure(0);
         if (connected) {
           if (host) {
-            devices.set(id, { token, board: previous?.board, host });
+            devices.set(id, { token, board: previous?.board, grants, host });
             save();
           }
           return id;

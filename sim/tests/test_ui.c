@@ -582,6 +582,17 @@ static void test_voice(const char *board)
     run(16000);
     CHECK(pebble_app_debug_voice_state() == PA_V_ERR);
     CHECK(sent("{\"t\":\"voice.cancel\",\"id\":\"v_4\"}"));
+    run(7000);
+    talk(1, 1000, 0);
+    CHECK(pebble_app_debug_voice_state() == PA_V_THINK);
+    rx("{\"t\":\"voice.result\",\"id\":\"v_5\",\"ok\":false,\"error\":\"transcription timed out\"}");
+    CHECK(pebble_app_debug_voice_state() == PA_V_ERR);
+    run(7000);
+    talk(1, 1000, 0);
+    rx("{\"t\":\"voice.transcript\",\"id\":\"v_6\",\"text\":\"Ship it\",\"intent\":\"reply\",\"actions\":[]}");
+    CHECK(pebble_app_debug_voice_state() == PA_V_REPLY_WAIT);
+    rx("{\"t\":\"voice.result\",\"id\":\"v_6\",\"ok\":false,\"error\":\"voice grant required\"}");
+    CHECK(pebble_app_debug_voice_state() == PA_V_ERR);
     /* Answer buttons on the task: no mic there. */
     rx("{\"t\":\"task\",\"task\":{\"id\":\"t_v1\",\"phase\":\"waiting_approval\",\"request\":{\"id\":\"r_1\","
        "\"kind\":\"approval\",\"summary\":\"Run x\",\"options\":[{\"id\":\"accept\",\"label\":\"OK\"}]}}}");

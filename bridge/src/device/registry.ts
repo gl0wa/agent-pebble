@@ -3,13 +3,18 @@ import { closeSync, fstatSync, openSync, readFileSync, rmSync, writeFileSync } f
 import { isIP } from "node:net";
 import { join } from "node:path";
 import { CliError, prepareConfig, writePrivateFile } from "../config.js";
+import { readConfig } from "../core/config.js";
 import { record, string } from "../core/protocol.js";
+
+export const DEVICE_GRANTS = ["display", "respond", "voice"] as const;
+export type DeviceGrant = typeof DEVICE_GRANTS[number];
 
 export interface DeviceRecord {
   token?: string;
   pendingToken?: string;
   board?: string;
   host?: string;
+  grants?: DeviceGrant[];
 }
 
 export const DEVICE_ID = /^pebble-[a-f0-9]{4}$/u;
@@ -52,9 +57,13 @@ export class DeviceRegistry {
         const pending = token(raw.pendingToken);
         const host = string(raw.host);
         if (!DEVICE_ID.test(id) || (!active && !pending)) throw new Error();
+        const grants = raw.grants;
+        if (grants !== undefined && (!Array.isArray(grants) || !grants.includes("display") ||
+            grants.some((grant) => !DEVICE_GRANTS.includes(grant)))) throw new Error();
         devices.set(id, {
           token: active, pendingToken: pending, board: string(raw.board) || undefined,
           host: isIP(host) ? host : undefined,
+          grants: grants && [...new Set<DeviceGrant>(grants)],
         });
       }
       return devices;
@@ -74,6 +83,30 @@ export class DeviceRegistry {
     }
   }
 
+  hasGrant(id: string, header: string, grant: DeviceGrant): boolean {
+    const devices = this.read();
+    return this.authenticate(header, devices) === id && devices.get(id)?.grants?.includes(grant) === true;
+  }
+
+  async migrateGrants(): Promise<void> {
+    if ([...this.read().values()].some(({ grants }) => grants === undefined)) {
+      await this.provisioning(async () => {});
+    }
+  }
+
+  async setGrant(id: string, grant: Exclude<DeviceGrant, "display">, enabled: boolean): Promise<DeviceGrant[]> {
+    return this.provisioning(async (devices, save) => {
+      const device = devices.get(id);
+      if (!device) throw new CliError("Device was not found in the registry");
+      const grants = new Set<DeviceGrant>(device.grants ?? ["display"]);
+      if (enabled) grants.add(grant);
+      else grants.delete(grant);
+      device.grants = [...grants];
+      save();
+      return device.grants;
+    });
+  }
+
   async provisioning<T>(operation: (devices: Map<string, DeviceRecord>, save: () => void) => Promise<T>): Promise<T> {
     prepareConfig(this.dir);
     // Keep registry updates and the provisioning exchange together across CLI processes.
@@ -88,9 +121,16 @@ export class DeviceRegistry {
     try {
       writeFileSync(fd, `${process.pid}\n`);
       const devices = this.read();
-      return await operation(devices, () => {
+      const save = () => {
         writePrivateFile(join(this.dir, "devices.json"), JSON.stringify(Object.fromEntries(devices), null, 2) + "\n");
-      });
+      };
+      const legacy = [...devices.values()].filter(({ grants }) => grants === undefined);
+      if (legacy.length) {
+        const { respond } = readConfig(this.dir);
+        for (const device of legacy) device.grants = respond.enabled && device.token ? ["display", "respond"] : ["display"];
+        save();
+      }
+      return await operation(devices, save);
     } finally {
       closeSync(fd);
       rmSync(lock, { force: true });

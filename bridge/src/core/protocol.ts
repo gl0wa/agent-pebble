@@ -81,8 +81,22 @@ export interface DeviceSettings {
 export interface DeviceResponse { task: string; request: string; option: string }
 export type RespondError = "disabled" | "expired" | "invalid option" | "rate limited" | "already answered" | "dispatch failed";
 
+export const VOICE_INTENTS = ["reply", "answer", "status", "new"] as const;
+export type VoiceIntent = (typeof VOICE_INTENTS)[number];
+export type VoiceMode = VoiceIntent | "auto";
+export interface VoiceCapabilities { stt: true; tts: boolean; actions: readonly VoiceIntent[] }
+export interface VoiceProject { id: string; name: string }
+export type VoiceFrame =
+  | { t: "voice.transcript"; id: string; text: string; intent: VoiceIntent;
+      target?: { task: string; title: string }; actions: RequestOption[]; projects?: VoiceProject[] }
+  | { t: "voice.reply"; id: string; text: string }
+  | { t: "voice.result"; id: string; ok: true; text: string }
+  | { t: "voice.result"; id: string; ok: false; error: string }
+  | { t: "audio.start"; id: string; rate: 16000 }
+  | { t: "audio.end"; id: string };
+
 export type BridgeFrame =
-  | { t: "hello"; v: 1; bridge: string; now: number; utc_offset: number; envs: Env[] }
+  | { t: "hello"; v: 1; bridge: string; now: number; utc_offset: number; envs: Env[]; voice?: VoiceCapabilities }
   | StateFrame
   | { t: "task"; seq: number; task: Task }
   | { t: "task.del"; seq: number; id: string }
@@ -91,7 +105,8 @@ export type BridgeFrame =
   | { t: "ping"; now: number; utc_offset: number }
   | { t: "settings"; values: Partial<DeviceSettings> }
   | { t: "respond.result"; request: string; ok: true }
-  | { t: "respond.result"; request: string; ok: false; error: RespondError };
+  | { t: "respond.result"; request: string; ok: false; error: RespondError }
+  | VoiceFrame;
 
 export function nowSeconds(): number {
   return Math.floor(Date.now() / 1000);
