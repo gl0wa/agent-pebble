@@ -35,12 +35,15 @@ export function parseT3Url(base: string): URL {
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
     throw new T3ConnectionError("T3 URL must be an HTTP or WebSocket URL without credentials, query or fragment");
   }
+  const host = url.hostname;
+  const loopback = host === "localhost" || host === "[::1]" || /^127(?:\.\d{1,3}){3}$/u.test(host);
+  if (url.protocol === "http:" && !loopback) throw new T3ConnectionError("Non-loopback T3 URLs require HTTPS");
   return url;
 }
 
 async function getObject(base: URL, path: string, signal: AbortSignal, credential?: T3Credential, method = credential === undefined ? "GET" : "POST") {
   const operation = path === "/api/auth/session" ? "scope check" : credential === undefined ? "descriptor" : "ticket request";
-  const url = new URL(path, base);
+  const url = new URL(path, parseT3Url(base.href));
   const headers = credential === undefined ? undefined : {
     ...authHeaders(url, method, credential),
     "x-t3-orchestration-protocol": "2",

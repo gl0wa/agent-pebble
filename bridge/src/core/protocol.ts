@@ -25,7 +25,7 @@ export interface Task {
   started?: number;
   ended?: number;
   progress?: { done?: number; total?: number; label?: string };
-  request?: { id: string; kind: "approval" | "question" | "auth"; summary: string; blocking: boolean; options?: RequestOption[] };
+  request?: { id: string; kind: "approval" | "question" | "auth"; summary: string; blocking: boolean; detail?: string; offer?: string; context?: string; options?: RequestOption[] };
   children?: number;
   limit_reset?: number;
 }
@@ -78,7 +78,7 @@ export interface DeviceSettings {
   pickup_wake: boolean;
 }
 
-export interface DeviceResponse { task: string; request: string; option: string }
+export interface DeviceResponse { task: string; request: string; option: string; offer?: string }
 export type RespondError = "disabled" | "expired" | "invalid option" | "rate limited" | "already answered" | "dispatch failed";
 
 export const VOICE_INTENTS = ["reply", "answer", "status", "new"] as const;
@@ -88,7 +88,7 @@ export interface VoiceCapabilities { stt: true; tts: boolean; actions: readonly 
 export interface VoiceProject { id: string; name: string }
 export type VoiceFrame =
   | { t: "voice.transcript"; id: string; text: string; intent: VoiceIntent;
-      target?: { task: string; title: string }; actions: RequestOption[]; projects?: VoiceProject[] }
+      target?: { task: string; title: string }; offer?: string; actions: RequestOption[]; projects?: VoiceProject[] }
   | { t: "voice.reply"; id: string; text: string }
   | { t: "voice.result"; id: string; ok: true; text: string }
   | { t: "voice.result"; id: string; ok: false; error: string }
@@ -96,7 +96,7 @@ export type VoiceFrame =
   | { t: "audio.end"; id: string };
 
 export type BridgeFrame =
-  | { t: "hello"; v: 1; bridge: string; now: number; utc_offset: number; envs: Env[]; voice?: VoiceCapabilities }
+  | { t: "hello"; v: 1; bridge: string; bridge_id?: string; now: number; utc_offset: number; envs: Env[]; voice?: VoiceCapabilities }
   | StateFrame
   | { t: "task"; seq: number; task: Task }
   | { t: "task.del"; seq: number; id: string }

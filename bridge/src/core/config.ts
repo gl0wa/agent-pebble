@@ -1,6 +1,5 @@
-import { readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { CliError, prepareConfig, writePrivateFile } from "../config.js";
+import { CliError, prepareConfig, readPrivateFile, writePrivateFile } from "../config.js";
 import { PROVIDERS, SOURCES } from "../adapters/standalone/events.js";
 import { parseT3Url } from "../adapters/t3/rpc.js";
 import { WHISPER_MODELS } from "../voice/whisper.js";
@@ -159,7 +158,7 @@ export function configPath(dir: string): string {
 export function readConfig(dir: string): BridgeConfig {
   let json: string;
   try {
-    json = readFileSync(configPath(dir), "utf8");
+    json = readPrivateFile(configPath(dir), 64 * 1024);
   } catch (error) {
     if (record(error).code === "ENOENT") return validateConfig({});
     throw new CliError("Could not read config.json");
