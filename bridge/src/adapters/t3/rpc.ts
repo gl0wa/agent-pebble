@@ -94,6 +94,7 @@ export function subscribeT3(input: {
   chunk: (channel: "shell" | "config", values: unknown[]) => void;
   threadIds: () => ReadonlySet<string>;
   threadChunk: (threadId: string, values: unknown[] | null) => void;
+  onDetailRefresh?: (refresh: (() => void) | undefined) => void;
 }): Promise<void> {
   return new Promise((resolve, reject) => {
     if (input.signal.aborted) {
@@ -134,6 +135,7 @@ export function subscribeT3(input: {
         request(id, "orchestration.subscribeThread", { threadId, acceptBoundedSnapshot: true, acceptDeferredWork: true });
       }
     };
+    input.onDetailRefresh?.(syncDetails);
     const stop = () => socket.terminate();
     const timer = setInterval(() => {
       if (Date.now() - lastFrame >= 55_000) {
@@ -218,6 +220,7 @@ export function subscribeT3(input: {
     socket.on("close", (code) => {
       clearTimeout(syncTimeout);
       clearInterval(timer);
+      input.onDetailRefresh?.(undefined);
       input.signal.removeEventListener("abort", stop);
       if (input.signal.aborted) resolve();
       else reject(new T3ConnectionError(`${failure} (code ${code})`));
@@ -235,13 +238,43 @@ export interface RespondCommand {
   commandId: string;
   threadId: string;
   requestId: string;
-  decision?: "accept" | "decline" | "acceptForSession";
+  decision?: "accept" | "decline";
   answers?: Record<string, string>;
 }
 
+export interface ModelSelection { instanceId: string; model: string; options?: object }
+export type RuntimeMode = "approval-required" | "auto-accept-edits" | "auto" | "full-access";
+
+interface MessageCommand {
+  type: "message.dispatch";
+  commandId: string;
+  threadId: string;
+  messageId: string;
+  text: string;
+  attachments: [];
+  createdBy: "user";
+  creationSource: "mobile";
+  dispatchMode: { type: "start_immediately" };
+  deliveryIntent: "auto";
+}
+
+interface LaunchThread {
+  commandId: string;
+  creationSource: "mobile";
+  threadId: string;
+  projectId: string;
+  title: string;
+  generateTitle: boolean;
+  modelSelection: ModelSelection;
+  runtimeMode: RuntimeMode;
+  interactionMode: "default";
+  workspaceStrategy: { type: "root" };
+  initialMessage: { messageId: string; text: string; attachments: [] };
+}
+
 export type OperateRequest =
-  | { tag: "orchestration.dispatchCommand"; payload: { type: string; commandId: string } }
-  | { tag: "orchestration.launchThread"; payload: { threadId: string; commandId: string } };
+  | { tag: "orchestration.dispatchCommand"; payload: RespondCommand | MessageCommand }
+  | { tag: "orchestration.launchThread"; payload: LaunchThread };
 
 export async function operateRpc(
   url: URL, signal: AbortSignal, prepare: () => Promise<OperateRequest | undefined>, timeout = T3_TIMEOUT_MS,

@@ -722,6 +722,12 @@ static void on_frames(void)
             show_transcript();
         } else if (ours && v->last == PA_VF_REPLY && V.state != PA_V_IDLE && V.state != PA_V_REC) {
             show_reply();
+        } else if (ours && v->last == PA_VF_RESULT && !v->ok &&
+                   (V.state == PA_V_REC || V.state == PA_V_THINK || V.state == PA_V_REPLY_WAIT)) {
+            if (V.state == PA_V_REC) {
+                g_pa.hal->mic_capture(false);
+            }
+            show_error(v->error[0] ? v->error : "Failed");
         } else if (ours && v->last == PA_VF_RESULT && (V.state == PA_V_SENDING || V.state == PA_V_CARD)) {
             card_reset();
             pa_show(V.quote, true);

@@ -9,6 +9,7 @@ import { CliError, prepareConfig, t3TokenPath } from "../config.js";
 import { configPath, readConfig, saveConfig, validateConfig } from "../core/config.js";
 import { record } from "../core/protocol.js";
 import { BridgeUnavailable, controlRequest } from "../device/control.js";
+import { DeviceRegistry } from "../device/registry.js";
 import { readHiddenLine } from "./secret.js";
 
 export async function configCommand(dir: string, [command, ...args]: string[], print: (value: unknown) => void): Promise<void> {
@@ -40,6 +41,7 @@ export async function configCommand(dir: string, [command, ...args]: string[], p
     let value: unknown = raw;
     try { value = JSON.parse(raw!); } catch { /* Plain strings are accepted for HH:MM. */ }
     target[property] = value;
+    if (section === "respond") await new DeviceRegistry(dir).migrateGrants();
     saveConfig(dir, config);
   }
 }

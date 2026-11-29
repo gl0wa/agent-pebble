@@ -9,6 +9,8 @@ import { DeviceServer } from "../src/device/server.js";
 import { controlRequest, LocalControl } from "../src/device/control.js";
 import { StateStore } from "../src/core/state.js";
 import { record } from "../src/core/protocol.js";
+import { configCommand } from "../src/cli/config.js";
+import { saveConfig } from "../src/core/config.js";
 
 const device = "pebble-a1b2";
 let dir: string;
@@ -54,6 +56,18 @@ it("rejects unknown bearer tokens with HTTP 401", async () => {
   response.resume();
   socket.on("error", () => {});
   socket.terminate();
+});
+
+it.each([false, true])("migrates legacy device grants using the previous respond.enabled value (%s)", async (enabled) => {
+  saveConfig(dir, { respond: { enabled } });
+  await configCommand(dir, ["set", "respond.enabled", String(!enabled)], () => {});
+  const grants = enabled ? ["display", "respond"] : ["display"];
+  expect(registry.read().get(device)?.grants).toEqual(grants);
+  expect(registry.hasGrant(device, `Bearer ${token}`, "voice")).toBe(false);
+  expect(await registry.setGrant(device, "voice", true)).toEqual([...grants, "voice"]);
+  expect(registry.hasGrant(device, `Bearer ${token}`, "voice")).toBe(true);
+  expect(await registry.setGrant(device, "voice", false)).toEqual(grants);
+  expect(registry.authenticate(`Bearer ${token}`)).toBe(device);
 });
 
 it("sends hello then the current state and tracks authenticated device focus and status", async () => {

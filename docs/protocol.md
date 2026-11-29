@@ -11,7 +11,7 @@ default (e.g. unknown `phase` → treat as `idle`).
 
 ## Transport
 
-- WebSocket, text frames, one JSON object per frame, UTF-8.
+- WebSocket, text frames, one JSON object per frame, UTF-8. Opt-in voice also uses binary frames.
 - The **bridge is the server**; the **device is the client**.
   - Default port `8787`, path `/device`.
   - The bridge advertises mDNS `_agentpebble._tcp` with TXT `v=1`, `path=/device`. Devices may also have
@@ -109,7 +109,8 @@ uses it for its clock and quiet hours. It follows the bridge host's time zone.
 Answers a pending approval, or a multiple-choice question.
 
 The device may send it only when `request.options` is present, which means the bridge holds an
-operate-scoped credential and the user has enabled responding. The device MUST require a deliberate
+operate-scoped credential, the user has enabled responding, and the device has the `respond` grant.
+The device MUST require a deliberate
 gesture: hold-to-confirm for at least 1 s, never a single tap. The bridge then:
 - re-checks that the request is still pending and that the option id was offered;
 - maps the option id back to the orchestrator decision;
@@ -160,18 +161,24 @@ gesture: hold-to-confirm for at least 1 s, never a single tap. The bridge then:
 ## Voice (v1.2, opt-in)
 
 Push-to-talk from the device. Audio is transcribed **on the bridge host**; nothing goes to a cloud service unless
-the user configures one. An action that changes orchestrator state (reply, answer, new task) needs the bridge's
-operate credential and a hold-to-confirm on the device **after** the user has seen the transcript.
+the user configures one. An action that changes orchestrator state (reply, answer, new task) needs the target
+environment's operate credential, the device's `voice` grant, and a hold-to-confirm on the device **after** the
+user has seen the transcript.
 
 The bridge advertises support in `hello`: `"voice":{"stt":true,"tts":true,"actions":["reply","answer","status","new"]}`.
-Without that field, the device hides its mic button.
+Without that field, the device hides its mic button. `tts` indicates whether local speech synthesis is available.
+`actions` lists the device's supported intents. Devices without the `voice` grant are offered `status` only.
+The transcript's `actions` contains the choices available for that session.
 
 ### Audio transport
 - The voice session's audio uses **binary WebSocket frames**: raw PCM, 16-bit signed little-endian, mono,
   16 kHz, at most 4096 bytes per frame. Only one voice session and one playback stream can exist at a time, so binary
-  frames need no header. Device → bridge binary frames always belong to the open voice session. Bridge → device
-  binary frames always belong to the current `audio.start` stream.
-- A recording lasts at most 30 s, after which the device ends it. The bridge drops sessions that have been idle for more than 5 s.
+  frames need no header. Device → bridge binary frames always belong to the open voice session. The device
+  normally sends 40 ms (1280-byte) frames. Bridge → device binary frames always belong to the current
+  `audio.start` stream and are paced by the amount of audio sent. Playback is text-only during quiet hours,
+  when sound is off or when volume is zero.
+- A recording lasts at most 30 s, after which the device ends it. The bridge drops recordings that have received
+  no audio for 5 s, including when no audio has arrived since `voice.start`.
 
 ### Device → bridge
 | Frame | Meaning |
@@ -179,15 +186,23 @@ Without that field, the device hides its mic button.
 | `{"t":"voice.start","id":"v_1","mode":"auto","task":"t_9f2c"}` | Starts recording. `mode` is `auto`, `reply`, `answer`, `status` or `new`. `task` is the focused task, if any. |
 | *(binary PCM frames)* | Audio. |
 | `{"t":"voice.end","id":"v_1"}` / `{"t":"voice.cancel","id":"v_1"}` | Released, or cancelled. |
-| `{"t":"voice.confirm","id":"v_1","action":"send","project":"p_2"}` | Sent after the hold-to-confirm. `action` is one of the offered action ids. `project` is required for `new`. |
+| `{"t":"voice.confirm","id":"v_1","action":"start","project":"p_2"}` | Sent after the hold-to-confirm. `action` is one of the offered action ids. `project` is required for `new`. |
 
 ### Bridge → device
 | Frame | Meaning |
 |---|---|
-| `{"t":"voice.transcript","id":"v_1","text":"≤ 280","intent":"reply","target":{"task":"t_9f2c","title":"…"},"actions":[{"id":"send","label":"Send"}],"projects":[{"id":"p_2","name":"agent-pebble"}]}` | Shows what the bridge heard and what it will do. `projects` (≤ 6) appears only for `new`. With `intent:"status"`, `actions` is empty: the bridge answers right away with `voice.reply`. |
+| `{"t":"voice.transcript","id":"v_1","text":"≤ 280","intent":"reply","target":{"task":"t_9f2c","title":"…"},"actions":[{"id":"send","label":"Send"}]}` | Shows what the bridge heard and what it will do. `projects` (≤ 6, each with `id` and `name`) appears only for `new`. With `intent:"status"`, `actions` is empty: the bridge answers right away with `voice.reply`. |
 | `{"t":"voice.reply","id":"v_1","text":"≤ 280"}` | A spoken or written answer, for status queries. It is followed by an optional audio stream. |
 | `{"t":"voice.result","id":"v_1","ok":true,"text":"Sent to agent-pebble"}` | Result of a confirmed action. On failure, `ok` is false and `error` says why. |
 | `{"t":"audio.start","id":"a_1","rate":16000}` … binary … `{"t":"audio.end","id":"a_1"}` | TTS playback, at most 20 s. |
+
+The bridge offers `send` for reply, `answer` for a free-text answer, and `start` for a new thread. The device
+uses the offered id in `voice.confirm` and requires a hold of at least 1 s after showing the transcript.
+Only the connection that recorded the audio may confirm it, once, within 60 s of the transcript. A session ID
+may be used once per connection, so a reboot can start again at `v_1`. The bridge uses the transcript and target
+that it offered and checks that the target is still current before dispatch. If no action
+is available, the bridge sends the transcript with no actions and a failed `voice.result`. The bridge may also
+send a failed `voice.result` for recording or transcription errors.
 
 ### Intent resolution (bridge)
 - `mode` other than `auto` → that intent.

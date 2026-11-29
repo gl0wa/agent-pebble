@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, truncate, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,8 +10,9 @@ import WebSocket, { WebSocketServer } from "ws";
 import { credentialReader } from "../src/adapters/t3/auth.js";
 import { envCommand } from "../src/cli/config.js";
 import { readConfig, saveConfig } from "../src/core/config.js";
-import { record, type BridgeFrame, type Task } from "../src/core/protocol.js";
+import { record, type BridgeFrame, type Task, type VoiceFrame } from "../src/core/protocol.js";
 import { DeviceRegistry } from "../src/device/registry.js";
+import { WHISPER_MODELS } from "../src/voice/whisper.js";
 
 const ACCESS = "urn:ietf:params:oauth:token-type:access_token";
 const BOOTSTRAP = "urn:t3:params:oauth:token-type:environment-bootstrap";
@@ -109,15 +110,19 @@ async function mockT3(id: string, options: { ttl?: number; bearer?: boolean } = 
       rpcs.push({ tag: rpc.tag, scope, payload: rpc.payload });
       const chunk = (...values: unknown[]) => socket.send(JSON.stringify({ _tag: "Chunk", requestId: rpc.id, values }));
       if (rpc.tag === "orchestration.subscribeShell") {
-        const thread = { id: "sample-thread", title: "Arrange the cones", status: "running", pendingRuntimeRequest: approval };
-        chunk({ kind: "snapshot", snapshot: { snapshotSequence: 1, threads: [thread] } }, { kind: "synchronized" });
+        const thread = { id: "sample-thread", projectId: "sample-project", title: "Arrange the cones",
+          status: "running", pendingRuntimeRequest: approval };
+        const project = { id: "sample-project", title: "Workshop",
+          defaultModelSelection: { instanceId: "example", model: "example-model" } };
+        chunk({ kind: "snapshot", snapshot: { snapshotSequence: 1, threads: [thread], projects: [project] } }, { kind: "synchronized" });
       } else if (rpc.tag === "orchestration.subscribeThread") {
         chunk({ kind: "snapshot", projection: {
           runtimeRequests: [{ ...approval, status: "pending", responseCapability: { type: "live" } }],
           turnItems: [{ type: "approval_request", requestId: approval.id }],
         } });
-      } else if (rpc.tag === "orchestration.dispatchCommand") {
-        socket.send(JSON.stringify({ _tag: "Exit", requestId: rpc.id, exit: { _tag: "Success", value: { sequence: 2 } } }));
+      } else if (rpc.tag === "orchestration.dispatchCommand" || rpc.tag === "orchestration.launchThread") {
+        const value = { sequence: 2, threadId: record(rpc.payload).threadId };
+        socket.send(JSON.stringify({ _tag: "Exit", requestId: rpc.id, exit: { _tag: "Success", value } }));
       }
     });
   });
@@ -182,23 +187,29 @@ it("pairs via form POST, renews a DPoP credential once, and keeps the private da
   }
 });
 
-it("routes device approvals to the paired environment and removes its options when it goes offline", async () => {
+it("routes approvals and voice to each paired environment using only its operate credential", async () => {
   const upstream = await Promise.all([mockT3("sample-a", { bearer: true }), mockT3("sample-b")]);
   const root = await mkdtemp(join(tmpdir(), "pebble-environment-"));
   const dir = join(root, "agentpebble");
   let daemon: ReturnType<typeof spawn> | undefined;
   let device: WebSocket | undefined;
   try {
-    saveConfig(dir, { environments: [], respond: { enabled: true } });
+    saveConfig(dir, { environments: [], respond: { enabled: true }, voice: { enabled: true }, quotas: { codexAppServer: false } });
+    const models = join(dir, "models");
+    await mkdir(models);
+    const model = join(models, "ggml-base.en.bin");
+    await writeFile(model, "");
+    await truncate(model, WHISPER_MODELS["base.en"].bytes);
+    await writeFile(join(root, "whisper-cli"), "#!/bin/sh\nprintf 'Start the cone tests.\\n'\n", { mode: 0o700 });
     await pair(dir, "first", upstream[0]!);
     await pair(dir, "first", upstream[0]!, "operate");
     await pair(dir, "devbox", upstream[1]!);
     await pair(dir, "devbox", upstream[1]!, "operate");
     const registry = new DeviceRegistry(dir);
     const token = registry.newToken();
-    await registry.provisioning(async (devices, save) => { devices.set(DEVICE, { token }); save(); });
+    await registry.provisioning(async (devices, save) => { devices.set(DEVICE, { token, grants: ["display", "respond", "voice"] }); save(); });
     daemon = spawn(process.execPath, ["--import", "tsx", "src/cli/main.ts", "run", "--listen", "127.0.0.1", "--port", "0", "--no-mdns"],
-      { env: { ...process.env, XDG_CONFIG_HOME: root }, stdio: ["ignore", "pipe", "pipe"] });
+      { env: { ...process.env, XDG_CONFIG_HOME: root, PATH: `${root}:${process.env.PATH ?? ""}` }, stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
     let diagnostics = "";
     daemon.stdout?.on("data", (data) => { output += data.toString(); });
@@ -209,6 +220,7 @@ it("routes device approvals to the paired environment and removes its options wh
     const tasks = new Map<string, Task>();
     let envs: Extract<BridgeFrame, { t: "state" }>["envs"] = [];
     const results: Extract<BridgeFrame, { t: "respond.result" }>[] = [];
+    const voice: VoiceFrame[] = [];
     device.on("message", (data) => {
       const frame = JSON.parse(data.toString()) as BridgeFrame;
       if (frame.t === "state") {
@@ -218,11 +230,13 @@ it("routes device approvals to the paired environment and removes its options wh
       } else if (frame.t === "task") tasks.set(frame.task.id, frame.task);
       else if (frame.t === "task.del") tasks.delete(frame.id);
       else if (frame.t === "respond.result") results.push(frame);
+      else if (frame.t === "voice.transcript" || frame.t === "voice.result") voice.push(frame);
     });
     await once(device, "open");
     device.send(JSON.stringify({ t: "hello", v: 1, device: DEVICE }));
     const taskFor = (env: string) => [...tasks.values()].find((task) => task.env === env);
-    const dispatches = (index: number) => upstream[index]!.rpcs.filter(({ tag }) => tag === "orchestration.dispatchCommand");
+    const dispatches = (index: number) => upstream[index]!.rpcs.filter(({ tag }) =>
+      tag === "orchestration.dispatchCommand" || tag === "orchestration.launchThread");
     await vi.waitFor(() => {
       expect(taskFor("first")?.request?.options).toBeDefined();
       expect(taskFor("devbox")?.request?.options).toBeDefined();
@@ -246,9 +260,6 @@ it("routes device approvals to the paired environment and removes its options wh
     expect(dispatches(1)).toEqual([expect.objectContaining({ scope: "orchestration:operate", payload: expect.objectContaining({
       threadId: "sample-thread", requestId: "sample-request", decision: "accept",
     }) })]);
-    expect(upstream[1]!.rpcs.filter(({ tag }) => tag !== "orchestration.dispatchCommand")
-      .every(({ scope }) => scope === "orchestration:read")).toBe(true);
-
     await vi.waitFor(() => expect(diagnostics).toContain("[first] T3 orchestration protocol version mismatch"), { timeout: 2000 });
     expect(diagnostics).not.toMatch(/opaque-descriptor-field|example-code|synthetic-sample/u);
     upstream[0]!.setProtocol(2);
@@ -256,6 +267,31 @@ it("routes device approvals to the paired environment and removes its options wh
       expect(envs.find(({ id }) => id === "first")?.online).toBe(true);
       expect(taskFor("first")?.request?.options).toBeDefined();
     }, { timeout: 3000 });
+    const requestVoice = (id: string, target?: string) => {
+      device!.send(JSON.stringify({ t: "voice.start", id, mode: "auto", task: target }));
+      device!.send(Buffer.alloc(1280));
+      device!.send(JSON.stringify({ t: "voice.end", id }));
+    };
+    requestVoice("v_1", task.id);
+    await vi.waitFor(() => expect(voice[0]).toMatchObject({ t: "voice.transcript", intent: "reply", actions: [{ id: "send" }] }));
+    device.send(JSON.stringify({ t: "voice.confirm", id: "v_1", action: "send" }));
+    await vi.waitFor(() => expect(voice[1]).toMatchObject({ t: "voice.result", ok: true }));
+    requestVoice("v_2");
+    await vi.waitFor(() => expect(voice[2]).toMatchObject({ t: "voice.transcript", intent: "new",
+      projects: [{ name: "first: Workshop" }, { name: "devbox: Workshop" }] }));
+    const offer = voice[2];
+    const project = offer?.t === "voice.transcript" ? offer.projects?.[1]?.id : undefined;
+    device.send(JSON.stringify({ t: "voice.confirm", id: "v_2", action: "start", project }));
+    await vi.waitFor(() => expect(voice[3]).toMatchObject({ t: "voice.result", ok: true }));
+    expect(dispatches(0)).toEqual([]);
+    expect(dispatches(1).slice(1)).toEqual([
+      expect.objectContaining({ scope: "orchestration:operate", tag: "orchestration.dispatchCommand",
+        payload: expect.objectContaining({ type: "message.dispatch", text: "Start the cone tests." }) }),
+      expect.objectContaining({ scope: "orchestration:operate", tag: "orchestration.launchThread",
+        payload: expect.objectContaining({ projectId: "sample-project" }) }),
+    ]);
+    expect(upstream.flatMap(({ rpcs }) => rpcs).filter(({ tag }) => String(tag).includes("subscribe"))
+      .every(({ scope }) => scope === "orchestration:read")).toBe(true);
     expect(upstream.flatMap(({ errors }) => errors)).toEqual([]);
   } finally {
     device?.terminate();

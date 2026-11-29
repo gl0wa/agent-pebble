@@ -12,18 +12,20 @@ import { serviceCommand } from "./service.js";
 import { ota } from "./ota.js";
 import { provision } from "./provision.js";
 import { t3Login } from "./t3-login.js";
+import { voiceCommand } from "./voice.js";
 
 const usage = `Usage
   pebble run [--t3-url <url> | --mock <fixture.jsonl> [--loop]]
              [--listen <host>] [--port <number>] [--no-mdns]
   pebble t3-login [--operate]
+  pebble voice setup | test <wav> [--mode <mode>] [--focused [--free-text]]
   pebble config get [key] | set <key> <value> | path
   pebble env add <id> --url <url> [--token-file <path>] | remove <id> | list
   pebble env pair <id> --url <url> [--scope read|operate] [--name <name>] [--code-file <path>]
   pebble service install|uninstall|status|logs [--dry-run]
   pebble adapters install|uninstall claude|codex [--dry-run]
   pebble hook claude|codex
-  pebble devices
+  pebble devices [grant|revoke <pebble-xxxx> voice|respond]
   pebble provision --port <tty> [--ssid <ssid>] [--wifi-pass-file <path>]
                    [--bridge auto|host:port]
   pebble provision --ble --ssid <ssid> [--device <pebble-xxxx>] [--pin-file <path>]
@@ -61,6 +63,9 @@ async function main([command, ...args]: string[]): Promise<void> {
     case "config":
       await configCommand(dir, args, print);
       return;
+    case "voice":
+      await voiceCommand(dir, args, print);
+      return;
     case "env":
       await envCommand(dir, args, print);
       return;
@@ -80,13 +85,25 @@ async function main([command, ...args]: string[]): Promise<void> {
       return;
     }
     case "state":
-    case "devices":
+    case "devices": {
+      if (command === "devices" && args.length) {
+        const [action, id, grant, ...extra] = args;
+        if ((action !== "grant" && action !== "revoke") || !id ||
+            (grant !== "voice" && grant !== "respond") || extra.length) {
+          throw new CliError("Use pebble devices grant|revoke <id> voice|respond");
+        }
+        print({ id, grants: await registry.setGrant(id, grant, action === "grant") });
+        return;
+      }
+    }
       parseArgs({ args });
       try {
         for await (const value of controlRequest(dir, { command })) print(value);
       } catch (error) {
         if (command !== "devices" || !(error instanceof BridgeUnavailable)) throw error;
-        print([...registry.read()].map(([id, device]) => ({ id, board: device.board, connected: false })));
+        print([...registry.read()].map(([id, device]) => ({
+          id, board: device.board, connected: false, grants: device.grants ?? ["display"],
+        })));
       }
       return;
     case "provision": {

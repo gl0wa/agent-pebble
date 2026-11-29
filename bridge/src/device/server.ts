@@ -9,7 +9,8 @@ import {
 } from "../core/protocol.js";
 import type { BridgeFrame, DeviceResponse, DeviceSettings, Notice, RespondError, Task } from "../core/protocol.js";
 import type { StateStore } from "../core/state.js";
-import { DeviceRegistry } from "./registry.js";
+import type { VoicePeer, VoiceSessions } from "../voice/session.js";
+import { DeviceRegistry, type DeviceGrant } from "./registry.js";
 
 interface DeviceSession {
   id: string;
@@ -25,11 +26,13 @@ interface DeviceSession {
   logCount: number;
   crash: boolean;
   offers: Map<string, NonNullable<Task["request"]>>;
+  voice?: VoicePeer;
 }
 
 export interface DeviceStatus {
   id: string;
   connected: boolean;
+  grants: DeviceGrant[];
   host?: string;
   board?: string;
   fw?: string;
@@ -57,24 +60,30 @@ interface ServerOptions {
   notifications?: Notice["kind"][];
   crash?: (device: string, frame: Record<string, unknown>) => void;
   respond?: (input: DeviceResponse, canSend: () => boolean) => Promise<RespondError | undefined>;
+  voice?: VoiceSessions;
 }
 
 export const LOG_LEVELS = ["V", "D", "I", "W", "E"];
 const LOG_CAPACITY = 512;
 const WIRE_ID = /^[a-zA-Z0-9_-]{1,24}$/u;
 
-function send(socket: WebSocket, frame: BridgeFrame): void {
-  if (socket.readyState !== WebSocket.OPEN) return;
-  const json = JSON.stringify(frame);
-  if (Buffer.byteLength(json) > FRAME_BYTES) throw new Error("Device frame exceeded its wire budget");
-  if (socket.bufferedAmount > 256 * 1024) socket.terminate();
-  else socket.send(json);
+function send(socket: WebSocket, frame: BridgeFrame | Buffer): boolean {
+  if (socket.readyState !== WebSocket.OPEN) return false;
+  const data = Buffer.isBuffer(frame) ? frame : JSON.stringify(frame);
+  if (Buffer.byteLength(data) > FRAME_BYTES) throw new Error("Device frame exceeded its wire budget");
+  if (socket.bufferedAmount > 256 * 1024) {
+    socket.terminate();
+    return false;
+  }
+  socket.send(data);
+  return true;
 }
 
 export class DeviceServer {
   private readonly http = createServer((_req, res) => res.writeHead(404).end());
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: FRAME_BYTES });
   private readonly sessions = new Map<WebSocket, DeviceSession>();
+  private readonly voicePeers = new Map<string, VoicePeer>();
   private readonly responseRates = new Map<string, { started: number; count: number }>();
   private readonly history: ({ id: string; line: DeviceLog } | undefined)[] = new Array(LOG_CAPACITY);
   private logIndex = 0;
@@ -182,12 +191,13 @@ export class DeviceServer {
   devices(): DeviceStatus[] {
     const devices = new Map<string, DeviceStatus>();
     for (const [id, stored] of this.registry.read()) {
-      devices.set(id, { id, connected: false, board: stored.board, host: stored.host });
+      devices.set(id, { id, connected: false, grants: stored.grants ?? ["display"], board: stored.board, host: stored.host });
     }
     for (const session of this.sessions.values()) {
-      if (!session.hello || !devices.has(session.id)) continue;
+      const stored = devices.get(session.id);
+      if (!session.hello || !stored) continue;
       devices.set(session.id, {
-        id: session.id, connected: true, host: session.host,
+        ...stored, connected: true, host: session.host,
         board: session.board, fw: session.fw, focus: session.focus, status: session.status,
       });
     }
@@ -197,17 +207,35 @@ export class DeviceServer {
   private connect(socket: WebSocket, session: DeviceSession): void {
     this.publish(this.state.refresh());
     this.sessions.set(socket, session);
+    const voice = this.options.voice?.capabilities(this.hasGrant(session, "voice"));
+    if (voice) {
+      session.voice = {
+        device: session.id,
+        authenticated: () => socket.readyState === WebSocket.OPEN &&
+          this.voicePeers.get(session.id) === session.voice && this.authenticated(session),
+        canMutate: () => this.hasGrant(session, "voice"),
+        canPlay: () => this.soundAllowed(),
+        send: (frame) => send(socket, frame),
+      };
+    }
     socket.on("error", () => socket.terminate());
-    socket.on("close", () => this.sessions.delete(socket));
+    socket.on("close", () => {
+      if (session.voice) this.options.voice?.disconnect(session.voice);
+      if (this.voicePeers.get(session.id) === session.voice) this.voicePeers.delete(session.id);
+      this.sessions.delete(socket);
+    });
     socket.on("message", (data, binary) => {
-      if (binary) return;
+      if (binary) {
+        if (session.hello && session.voice && Buffer.isBuffer(data)) this.options.voice?.audio(session.voice, data);
+        return;
+      }
       try {
         this.receive(socket, session, record(JSON.parse(data.toString())));
       } catch {
         // Ignore malformed JSON and unknown device frames.
       }
     });
-    send(socket, { t: "hello", v: PROTOCOL_VERSION, bridge: BRIDGE_VERSION, ...clockFields(), envs: this.state.current.envs });
+    send(socket, { t: "hello", v: PROTOCOL_VERSION, bridge: BRIDGE_VERSION, ...clockFields(), envs: this.state.current.envs, voice });
     this.sendTo(socket, session, this.state.current);
     if (this.options.settings) send(socket, { t: "settings", values: this.options.settings });
   }
@@ -216,7 +244,14 @@ export class DeviceServer {
     if (frame.t === "state") session.offers.clear();
     if (frame.t === "task.del") session.offers.delete(frame.id);
     const tasks = frame.t === "state" ? frame.tasks : frame.t === "task" ? [frame.task] : [];
-    for (const { id, request } of tasks) {
+    if (tasks.some(({ request }) => request?.options?.length) && !this.hasGrant(session, "respond")) {
+      const readOnly = (task: Task): Task => task.request?.options ?
+        { ...task, request: { ...task.request, options: undefined } } : task;
+      if (frame.t === "state") frame = { ...frame, tasks: frame.tasks.map(readOnly) };
+      else if (frame.t === "task") frame = { ...frame, task: readOnly(frame.task) };
+    }
+    const offered = frame.t === "state" ? frame.tasks : frame.t === "task" ? [frame.task] : [];
+    for (const { id, request } of offered) {
       if (request?.options?.length) session.offers.set(id, request);
       else session.offers.delete(id);
     }
@@ -233,6 +268,10 @@ export class DeviceServer {
       session.hello = true;
       session.board = truncate(string(frame.board), 32);
       session.fw = truncate(string(frame.fw), 24);
+      const previous = this.voicePeers.get(session.id);
+      if (previous) this.options.voice?.disconnect(previous);
+      if (session.voice) this.voicePeers.set(session.id, session.voice);
+      else this.voicePeers.delete(session.id);
     } else if (!session.hello) {
       return;
     } else if (frame.t === "focus") {
@@ -254,6 +293,8 @@ export class DeviceServer {
       if (WIRE_ID.test(task) && WIRE_ID.test(request) && WIRE_ID.test(option)) {
         void this.respond(socket, session, { task, request, option });
       }
+    } else if (frame.t === "voice.start" || frame.t === "voice.end" || frame.t === "voice.cancel" || frame.t === "voice.confirm") {
+      if (session.voice) this.options.voice?.receive(session.voice, frame);
     } else if (frame.t === "status") {
       const batt = integer(frame.batt);
       session.status = {
@@ -273,6 +314,21 @@ export class DeviceServer {
     try { return this.registry.authenticate(session.auth) === session.id; } catch { return false; }
   }
 
+  private hasGrant(session: DeviceSession, grant: DeviceGrant): boolean {
+    try { return this.registry.hasGrant(session.id, session.auth, grant); } catch { return false; }
+  }
+
+  private soundAllowed(): boolean {
+    const settings = this.options.settings;
+    if (!settings) return true;
+    if (!settings.sound || !settings.volume) return false;
+    const { quiet_start: start, quiet_end: end } = settings;
+    if (start === end) return true;
+    const now = new Date();
+    const minute = now.getHours() * 60 + now.getMinutes();
+    return start < end ? minute < start || minute >= end : minute >= end && minute < start;
+  }
+
   private async respond(socket: WebSocket, session: DeviceSession, input: DeviceResponse): Promise<void> {
     if (!this.authenticated(session)) {
       socket.close(1008, "Device pairing revoked");
@@ -287,12 +343,13 @@ export class DeviceServer {
     const live = () => this.state.current.tasks.find(({ id }) => id === input.task)?.request;
     const offered = session.offers.get(input.task);
     const validOption = offered?.id === input.request && offered.options?.some(({ id }) => id === input.option);
-    const canSend = () => validOption === true && socket.readyState === WebSocket.OPEN && this.authenticated(session) &&
+    const canSend = () => validOption === true && socket.readyState === WebSocket.OPEN && this.hasGrant(session, "respond") &&
       session.offers.get(input.task)?.id === input.request && live()?.id === input.request &&
       live()?.options?.some(({ id }) => id === input.option) === true;
     let error: RespondError | undefined;
     const attempt = ++rate.count;
     if (attempt > 5) error = "rate limited";
+    else if (!this.hasGrant(session, "respond")) error = "disabled";
     else if (live()?.id !== input.request) error = "expired";
     else if (live()?.options?.length && !validOption) error = "invalid option";
     else {
