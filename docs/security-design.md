@@ -1,97 +1,115 @@
 # Security design: device transport v2
 
-Addresses H1–H3 and M1/M5/M7 from [the 2026-11 review](reviews/2026-11-security-architecture.md). **Status: design, amended by the [design review](reviews/2026-11-security-design-review.md).** Where the
-review and this text disagree, the **Decisions** section at the end wins, and the review's numbered
-recommendations are normative for the wire details.
+The [implementation contract](protocol.md#transport-v2-secure--implementation-contract)
+defines the wire format. The [design review](reviews/2026-11-security-design-review.md) supplies
+the detailed threat analysis. The decisions at the end record the scope of v2.
 
-## Goals and non-goals
-- A device talks only to the bridge it was paired with, and the bridge only to devices it paired. LAN peers,
-  rogue mDNS responders and on-path attackers can neither read the stream nor inject into it.
-- Credentials never cross the network in clear text, so captured traffic is useless.
-- Displaying, administering (OTA/debug) and operating (approvals, voice actions) are separate grants.
-- Only correctly signed firmware is accepted over OTA, and a bad image keeps its rollback path.
-- **Non-goal:** resisting someone who has physical possession of the device and can dump its flash. We reduce
-  that risk (revocation, optional NVS encryption, approvals off by default) and document what remains.
+## Identities and transport
 
-## Keys (per device, created at pairing, 32 random bytes each)
-| Key | Held by | Used for |
-|---|---|---|
-| `k_link` | device NVS, bridge `devices.json` | The WebSocket handshake and session keys. Never sent after pairing. |
-| `k_admin` | device NVS, bridge `devices.json` | Signing HTTP management requests (OTA, reboot, debug, BLE trigger). |
+USB enrollment creates a random 128-bit device identity and a stable bridge identity. Each device
+gets two independent 256-bit keys. The bridge stores them in the private, atomically updated
+`devices.json`.
 
-Pairing (USB `pebble.provision`, BLE `pebble-token`) writes both keys in one NVS transaction (M6). A physical
-connection or a PIN-protected BLE session is the trust anchor.
+| Key | Purpose |
+|---|---|
+| `k_link` | Authenticates a TLS 1.2 session using ECDHE-PSK with ChaCha20-Poly1305. |
+| `k_admin` | Authenticates HTTP management challenges, requests and responses. |
 
-## WebSocket session (protocol v2)
-1. The device connects to `ws://<bridge>/device` with `X-Pebble-Device: pebble-xxxx` and **no credential**. The mDNS
-   result is only an address hint.
-2. Bridge → device: `{"t":"auth.challenge","v":2,"nb":"<32 hex>"}`.
-3. Device → bridge: `{"t":"auth.response","nd":"<32 hex>","mac":HMAC-SHA256(k_link, "pebble/v2/device|" + id + "|" + nb + "|" + nd)}`.
-4. The bridge verifies in constant time. On success it sends `{"t":"auth.ok","mac":HMAC(k_link, "pebble/v2/bridge|" + id + "|" + nb + "|" + nd)}`.
-   The device verifies this before trusting anything. **That check authenticates the bridge (H1).**
-5. Session keys: HKDF-SHA256(ikm=`k_link`, salt=`nb‖nd`, info=`"pebble/v2/session"`) produces 64 bytes:
-   `k_b2d‖k_d2b`.
-6. Every later frame is a **binary** WS frame: `type(1) ‖ counter(8, BE) ‖ ChaCha20-Poly1305(ciphertext ‖ tag16)`.
-   - The nonce is `dir(4) ‖ counter(8)`, where `dir` is `"B2D\0"` or `"D2B\0"`. The AAD is `type ‖ counter`.
-   - `type` is `0x01` for a JSON frame (the v1 frame set, unchanged) and `0x02` for a PCM audio chunk.
-   - Counters start at 0 and must increase strictly; a gap, a replay or a failed tag closes the connection.
-7. Rekeying: the bridge may send `{"t":"rekey","link":"<hex>","admin":"<hex>"}` inside the session. The device commits
-   both keys atomically, replies `{"t":"rekey.ok"}`, and the bridge then commits.
-8. Limits are checked before decrypting: frames ≤ 16 KiB, a handshake within 5 s, at most 8 unauthenticated sockets
-   per IP and 32 in total, and audio ≤ 4 KiB per frame only while a voice or playback stream is open (M2).
+The device connects to `wss://<bridge>:8787/device` and checks the enrolled bridge identity inside
+the protected hello. The bridge binds the device hello and enrollment generation to the TLS PSK
+identity. It permits one session per device and caps admission at four in progress per IP, 16 total,
+and 10 seconds through the WebSocket upgrade. There are no tickets, session resumption or
+renegotiation. mDNS provides address hints. USB enrollment rotates keys and generations, and BLE
+provisioning sets Wi-Fi credentials.
 
-mbedTLS on the ESP32-S3 provides HMAC, HKDF and ChaCha20-Poly1305. The memory cost is small compared with TLS, which
-needs about 40 KB per session.
+## HTTP management and firmware signing
 
-## HTTP management API
-`Authorization: Pebble-HMAC id=pebble-xxxx,ts=<epoch>,nonce=<32 hex>,sig=<hex>`, where
-`sig = HMAC(k_admin, METHOD\nPATH?QUERY\nts\nnonce\nhex(sha256(body)))`.
-- The device rejects a request when |ts − now| > 300 s or the nonce has been seen (it keeps a ring of the last 64
-  nonces). Until its clock has synced it accepts only requests that arrive inside an authenticated bridge session.
-- `POST /ota` must carry `X-Content-SHA256`. The device hashes while streaming and calls
-  `esp_ota_set_boot_partition` only if both the hash and the image signature verify.
-- The CLI checks the device id against `/info` (signed) before uploading.
-- Slow-request protection: a 10 s receive timeout, one management request at a time, and OTA in its own task (M3).
+The CLI verifies a device-issued challenge before sending a signed request and verifies the
+status and exact response body before reporting the result. HMAC authenticates the exchange over
+HTTP. An observer on the network can still read the payloads or block delivery. The device validates
+the upload length and digest before selecting a boot slot.
 
-## Firmware signing (H2)
-- `CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT` + `CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT`, using the
-  ECDSA-P256 or RSA-3072 scheme that the ESP32-S3 supports without eFuses. **No eFuses are burned.**
-- The running app embeds the public key and verifies the next image with it.
-  - **Release builds** are signed in CI with a key kept in a protected GitHub environment.
-  - **Developer builds** are signed with a local key at `<configDir>/signing/dev.pem`, created by `pebble keys init`
-    and never committed.
-  - Moving a device between the release and developer keys needs one USB flash.
-- Board binding: the app description carries the board id. OTA rejects an image for a different board, or one older
-  than the running image unless `--allow-downgrade` is passed (a signed flag).
-- Marking an image valid requires local health: board init OK, display flushing, at least 30 s up and a **completed
-  v2 handshake** (`auth.ok` verified). A bare `hello` is not enough, and the result is logged.
-- Release builds compile without the debug endpoints (`CONFIG_PEBBLE_DEBUG_ENDPOINTS=n`, M7). Developer builds keep them.
+ESP32-S3 developer builds use update-only RSA-PSS-3072 signing without hardware secure boot or
+flash encryption. The running signed app verifies the next image against its signing key. The
+signed descriptor binds the board and firmware sequence. The device enforces its version floor
+unless an eligible developer build receives the signed `allow-downgrade` flag. An updated app
+needs 30 seconds of local health and either a completed v2 session or local confirmation to be
+marked valid. Moving between signing keys requires a USB flash.
 
-## Approvals and actions from the device (H3, M1)
-- Each device has **grants** in `devices.json`. The default is `["display"]`. Granting more is an explicit host
-  action: `pebble devices grant pebble-xxxx respond|voice|admin`, revoked with `pebble devices revoke …`.
-  Responding requires both `respond.enabled` and the device's `respond` grant.
-- Each offered request carries a single-use `challenge` (16 random bytes) bound to (device, request, options).
-  `respond` must echo it within 120 s. The bridge rechecks that the request is still live, then dispatches.
-- By default devices may only offer **Approve once** and **Deny**. Session-wide or always-allow decisions stay on the
-  computer unless `respond.allowSessionWide` is set.
-- Every device-originated action posts a host notification ("Approved on pebble-xxxx: <summary>") and an audit line.
-- **Context (M1):** approvals carry `summary`, the command or file path truncated to 96 characters, and `detail`, up to
-  280 characters, so the user knows what they are approving. This is the only transcript-derived content the device
-  receives, and only while an approval is pending. Turning off `respond.showDetails` hides it.
-- **Residual risk:** someone holding the device, or its flash contents, can approve whatever is pending while
-  they hold it. Mitigations: grants default off, revocation, the host notifications, and optional NVS encryption
-  (an HMAC-based NVS key, no flash encryption eFuses).
+The developer key is at `<configDir>/signing/dev-rsa3072.pem`. Keep it out of the repository and
+reuse it for future builds for the same devices. Release signing uses a separate protected key.
 
-## BLE provisioning (M5)
-- The PIN grows to 8 digits. After 5 failed sessions the device stops for that boot. The PIN is never served over
-  HTTP, and `/info` reports only `ble.state`.
+## Grants and approvals
 
-## Migration from v1
-- The bridge accepts v1 bearer connections only with `--legacy-v1`, and only for devices registered before v2.
-- A v1 device updated to v2 firmware uses its old 64-hex token as a one-time `k_link` seed. After the first v2
-  handshake the bridge immediately sends `rekey`, because the old token was exposed in clear text, and drops the old
-  token from the registry.
+Enrollment starts with the `display` grant. Grant `respond` or `voice` explicitly with
+`pebble devices grant <device-id> respond|voice`. Each mutation also requires an operate credential
+for the target T3 environment. Administration uses `k_admin` through the host CLI.
+
+Offers expire after 120 seconds and bind the device session, environment, request instance and
+options to the context shown. The bridge consumes the offer before dispatch, rechecks live
+authority and withholds action choices when the scope cannot be shown in full. Session-wide and
+always-allow decisions are available in T3. Voice confirmations bind the transcript and destination
+to the same recording session. Host notifications and audit lines record outcomes without raw
+commands, paths or transcripts.
+
+The no-eFuse profile keeps NVS encryption off. Physical flash access can expose pairing and Wi-Fi
+credentials. Revoke the lost device on the bridge and rotate affected keys and Wi-Fi credentials.
+If only a grant changes, the existing HTTP management key remains valid until USB re-enrollment.
+
+## MIGRATION from v1
+
+Use a firmware checkout that includes the v2 implementation and ESP-IDF 5.5. The example targets
+the Waveshare ESP32-S3. Use the board defaults for your actual ESP32-S3 device. For a device that
+already requires signed updates, build with its existing signing key or recover over USB.
+
+1. Create the development signing key and build with update-only verification. Run from the
+   repository root with the ESP-IDF environment loaded.
+
+   ```sh
+   bridge/bin/pebble keys init
+   signing_key=$(bridge/bin/pebble keys path)
+   migration_build=$(mktemp -d)
+   cat > "$migration_build/signing.defaults" <<EOF
+   CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT=y
+   CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT=y
+   CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME=y
+   CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES=y
+   CONFIG_SECURE_BOOT_SIGNING_KEY="$signing_key"
+   EOF
+   idf.py -C firmware -B "$migration_build/build" \
+     "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.ws_amoled_175c;$migration_build/signing.defaults" build
+   ```
+
+2. Upload the signed app while the device is still running v1. Replace `<legacy-id>` with the
+   registered `pebble-xxxx` ID. Start the updated bridge in a separate terminal with
+   `bridge/bin/pebble run --legacy-v1 --legacy-device <legacy-id>` if you need the v1 WebSocket
+   connection during migration. Otherwise start the updated bridge with the usual command.
+   Use your regular config directory and one daemon on the device port. The legacy WebSocket
+   carries display data with both mutation grants disabled.
+
+   ```sh
+   bridge/bin/pebble ota --legacy-v1 <legacy-id> --bin "$migration_build/build/agentpebble.bin"
+   ```
+
+3. After reboot, enroll over USB as soon as the console is available and close any serial monitor
+   before running the command. The device needs a v2 bridge on its configured address. Preserved
+   Wi-Fi settings can be changed with `--ssid` and `--wifi-pass-file` if needed.
+
+   ```sh
+   bridge/bin/pebble enroll --port <tty>
+   bridge/bin/pebble devices
+   bridge/bin/pebble info <device-id>
+   ```
+
+   Wait for the enrolled device to connect and for the image to become valid. If the enrollment
+   reply is lost, retry on the same USB port with the same options. The bridge resends the pending
+   device ID, generation and keys. A matching acknowledgement promotes the record and removes the
+   associated v1 registration. If the device rolls back before confirming the new image, recover
+   over USB.
+
+4. Retire v1 by starting the bridge with `bridge/bin/pebble run` or the standard user service.
+   Remove any migration flags from the service command. Omit `--legacy-v1` on future OTA uploads.
+   Reapply any desired `respond` and `voice` grants to the new device ID.
 
 ## Decisions after the design review (binding)
 
