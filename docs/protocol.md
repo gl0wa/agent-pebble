@@ -5,7 +5,7 @@ simulator). The bridge normalises one or more orchestrators (T3 Code first) into
 orchestrator-agnostic model. Devices never talk to orchestrators directly and never hold
 orchestrator credentials.
 
-Status: **v1 draft**. Breaking changes bump `v`. Unknown fields and unknown frame types MUST be
+Status: **v1.1 draft**. v1.1 adds `utc_offset`, `settings`, `respond`/`respond.result`, `crash` and `request.options`; every addition is optional. Breaking changes bump `v`. Unknown fields and unknown frame types MUST be
 ignored by both sides (forward compatibility). Unknown enum values MUST be rendered as a neutral
 default (e.g. unknown `phase` → treat as `idle`).
 
@@ -66,7 +66,27 @@ default (e.g. unknown `phase` → treat as `idle`).
   full-screen alert and plays a cue, then replies `ack` when the user dismisses it.
 
 ### `ping`
-`{"t":"ping","now":1764400115}`. The device replies `pong`.
+`{"t":"ping","now":1764400115,"utc_offset":60}`. The device replies `pong`.
+
+**v1.1:** `hello` and `ping` carry `utc_offset`, the host's current UTC offset in minutes, DST included. The device
+uses it for its clock and quiet hours. It follows the bridge host's time zone.
+
+### `settings` (v1.1)
+```json
+{"t":"settings","values":{"sound":true,"volume":60,"quiet_start":1320,"quiet_end":480,
+ "brightness":80,"dim_s":300,"off_s":1800,"ambient":true,"pickup_wake":true}}
+```
+- The bridge sends this after `state` on connect, and again whenever its config changes. The device persists the values
+  through `hal->kv_set` and applies them immediately.
+- `values` is a partial update: missing keys keep their current value.
+- `quiet_start`/`quiet_end` are minutes after local midnight; the window may wrap past midnight, and
+  `quiet_start == quiet_end` means no quiet hours. During quiet hours there are no sounds or haptics, and the screen stays dim. A
+  `needs_approval`/`needs_input`/`failed` notification still shows, without sound.
+
+### `respond.result` (v1.1)
+`{"t":"respond.result","request":"r_1","ok":true}`, or `{"t":"respond.result","request":"r_1","ok":false,"error":"expired"}`.
+- This is the bridge's answer to a device `respond`. The device shows success or failure.
+- On success, the task's `request` disappears with the next `task` update.
 
 ### `ota` (later; reserved)
 `{"t":"ota","version":"0.2.0","url":"http://…/fw.bin","sha256":"…","size":2345678}`
@@ -82,8 +102,24 @@ default (e.g. unknown `phase` → treat as `idle`).
 | `status` | `{"t":"status","batt":87,"charging":false,"rssi":-58,"heap":123456,"uptime":3600}` | Every 60 s; for the bridge UI and logs. |
 | `log` | `{"t":"log","lvl":"W","tag":"wifi","msg":"…"}` | Optional remote log line (rate-limited). |
 
-Reserved for later: `respond` (answer an approval or question). It requires a separate operate-scoped
-credential on the bridge and on-device confirmation.
+### `respond` (v1.1, opt-in)
+```json
+{"t":"respond","task":"t_9f2c","request":"r_1","option":"accept"}
+```
+Answers a pending approval, or a multiple-choice question.
+
+The device may send it only when `request.options` is present, which means the bridge holds an
+operate-scoped credential and the user has enabled responding. The device MUST require a deliberate
+gesture: hold-to-confirm for at least 1 s, never a single tap. The bridge then:
+- re-checks that the request is still pending and that the option id was offered;
+- maps the option id back to the orchestrator decision;
+- replies `respond.result`;
+- logs the action (task id, option and time, without content).
+
+### `crash` (v1.1)
+`{"t":"crash","reason":"panic","fw":"0.1.1","pc":"0x42001234","bt":["0x4200…","0x4037…"],"task":"lvgl","at":1764400000}`
+- Sent once after `hello`, if the previous boot ended abnormally (panic, task or interrupt watchdog, or brownout).
+- The bridge stores it under `<config>/crashes/` for decoding with the ELF.
 
 ## Types
 
@@ -101,7 +137,7 @@ credential on the bridge and on-device confirmation.
 | `started` | int? | Start of the current or latest run. |
 | `ended` | int? | Run settled at. |
 | `progress` | object? | `{"done":3,"total":7,"label":"Tests"}`; all fields optional. |
-| `request` | object? | `{"id":"r_1","kind":"approval\|question\|auth","summary":"≤ 96","blocking":true}` |
+| `request` | object? | `{"id":"r_1","kind":"approval\|question\|auth","summary":"≤ 96","blocking":true,"options":[{"id":"accept","label":"Approve"},{"id":"decline","label":"Deny"}]}`. `options` (v1.1, ≤ 4, labels ≤ 16) is present only when the device may `respond`. |
 | `children` | int? | Number of active child tasks (subagents). |
 | `limit_reset` | int? | When phase is `limited`: the time the limit resets. |
 

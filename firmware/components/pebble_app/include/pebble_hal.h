@@ -74,6 +74,9 @@ typedef struct pebble_hal {
     /* Persist small settings (brightness, last screen). Return false if unsupported. */
     bool (*kv_set)(const char *key, const char *value);
     bool (*kv_get)(const char *key, char *out, size_t out_len);
+    /* v1.1: if the previous boot ended abnormally, return a complete `crash` frame (JSON,
+     * docs/protocol.md) once; the app sends it right after `hello`. Return NULL otherwise. */
+    const char *(*crash_report)(void);
 } pebble_hal_t;
 
 #ifdef __cplusplus

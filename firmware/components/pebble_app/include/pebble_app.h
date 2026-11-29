@@ -43,6 +43,14 @@ void pebble_app_on_ota_progress(uint8_t percent);
 /* Physical button (e.g. PWR key short press). */
 void pebble_app_on_button(void);
 
+typedef enum {
+    PEBBLE_WAKE_PICKUP = 0, /* IMU detected the device being picked up / tilted */
+    PEBBLE_WAKE_BUTTON,     /* reserved: on_button() already implies a wake */
+} pebble_wake_t;
+
+/* Wake the display from dim/ambient/off as if the user touched it (v1.1). */
+void pebble_app_on_wake(pebble_wake_t reason);
+
 #ifdef __cplusplus
 }
 #endif

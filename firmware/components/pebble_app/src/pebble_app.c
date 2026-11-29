@@ -116,6 +116,16 @@ void pebble_app_on_button(void)
     }
 }
 
+void pebble_app_on_wake(pebble_wake_t reason)
+{
+    (void)reason;
+    if (g_pa.dimmed || g_pa.off) {
+        pa_ui_wake();
+    } else {
+        lv_display_trigger_activity(g_pa.disp);
+    }
+}
+
 /* ---- debug hooks used by the simulator and tests ---------------------------------------- */
 
 void pebble_app_debug_show_page(int page)
