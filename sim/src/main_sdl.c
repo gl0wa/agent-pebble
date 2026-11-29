@@ -96,7 +96,8 @@ static void help(void)
            "      w no Wi-Fi  s searching  x auth failed  k connected  u OTA update\n"
            "      b button  left/right page  enter dismiss  h help  q quit\n"
            "      o approval with options (hold a button 1.2 s)  y / n answer it ok / with an error\n"
-           "      m pick-up wake  e ambient on (dim after 5 s)  z quiet hours now  0 settings reset\n");
+           "      m pick-up wake  e ambient on (dim after 5 s)  z quiet hours now  0 settings reset\n"
+           "      v BLE Wi-Fi setup screen (or hold 3 s on Home's status area / anywhere on No Wi-Fi)\n");
 }
 
 static void inject_options(void)
@@ -188,6 +189,7 @@ static void handle_key(SDL_Keycode k)
     case SDLK_y: answer(true); break;
     case SDLK_n: answer(false); break;
     case SDLK_m: pebble_app_on_wake(PEBBLE_WAKE_PICKUP); break;
+    case SDLK_v: pebble_app_on_connection(PEBBLE_CONN_PROVISIONING, HAL_SIM_PROV_DETAIL); break;
     case SDLK_e: send_frame("{\"t\":\"settings\",\"values\":{\"ambient\":true,\"dim_s\":5,\"off_s\":120}}"); break;
     case SDLK_z: quiet_now(); break;
     case SDLK_0:
@@ -323,6 +325,14 @@ int main(int argc, char **argv)
     help();
 
     for (;;) {
+        static uint32_t prov_at;
+        if (hal_sim_take_prov_request()) {
+            prov_at = SDL_GetTicks() + 1500; /* the device would reboot into provisioning */
+        }
+        if (prov_at && SDL_GetTicks() >= prov_at) {
+            prov_at = 0;
+            pebble_app_on_connection(PEBBLE_CONN_PROVISIONING, HAL_SIM_PROV_DETAIL);
+        }
         uint32_t idle = lv_timer_handler();
         uint32_t now = lv_tick_get();
         if (have_sc) {

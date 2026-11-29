@@ -230,7 +230,10 @@ int pebble_app_debug_power(void)
 
 bool pebble_app_debug_option_center(int i, int32_t *x, int32_t *y)
 {
-    pa_resp_ui_t *r = g_pa.ov.shown ? &g_pa.ov.resp : g_pa.detail.open ? &g_pa.detail.resp : NULL;
+    pa_resp_ui_t *r = g_pa.prov.sheet_state ? &g_pa.prov.sheet_resp
+                      : g_pa.ov.shown        ? &g_pa.ov.resp
+                      : g_pa.detail.open     ? &g_pa.detail.resp
+                                             : NULL;
     if (!r || i < 0 || i >= r->n || lv_obj_has_flag(r->root, LV_OBJ_FLAG_HIDDEN) ||
         lv_obj_has_flag(r->btn[i], LV_OBJ_FLAG_HIDDEN)) {
         return false;
@@ -256,6 +259,21 @@ bool pebble_app_debug_child_center(int i, int32_t *x, int32_t *y)
     *x = (a.x1 + a.x2) / 2;
     *y = (a.y1 + a.y2) / 2;
     return true;
+}
+
+int pebble_app_debug_prov_sheet(void)
+{
+    return g_pa.prov.sheet_state;
+}
+
+bool pebble_app_debug_prov_shown(void)
+{
+    return g_pa.prov.shown;
+}
+
+const char *pebble_app_debug_prov_payload(void)
+{
+    return g_pa.prov.payload;
 }
 
 const char *pebble_app_debug_detail_task(void)

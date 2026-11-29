@@ -4,7 +4,7 @@
  *
  *   pebble_shot --scenario protocol/fixtures/busy.jsonl --t 4000 --out busy.png [--board rect320x240]
  *               [--page 1] [--detail first|<task id>] [--dismiss]
- *   shots.txt options: page=N detail=ID dismiss button act=MS hold=OPT:MS kid=N wake
+ *   shots.txt options: page=N detail=ID dismiss button act=MS hold=OPT:MS[@AT] kid=N wake press=X,Y:MS
  *   pebble_shot --shots sim/shots.txt [--check | --update] [--out-dir DIR] [--sheet sheet.png] [--only NAME]
  *   pebble_shot --lint-fixtures protocol/fixtures
  *
@@ -44,8 +44,11 @@ typedef struct {
     int32_t act_ms;      /* -1 = t_ms - 700 */
     int hold_opt;        /* -1 = none: press option button N for hold_ms */
     uint32_t hold_ms;
+    uint32_t hold_at;    /* hold=OPT:MS@AT starts the hold at AT instead of act time */
     int kid;             /* -1 = none: tap subagent row N in detail */
     bool wake;           /* pebble_app_on_wake(PICKUP) at act time */
+    int32_t press_x, press_y; /* press=X,Y:MS a raw touch at act time (press_ms 0 = none) */
+    uint32_t press_ms;
 } shot_t;
 
 /* Scripted touch: pressed at (x, y) while from <= t < to. */
@@ -152,8 +155,9 @@ static void log_cb(lv_log_level_t level, const char *buf)
     fputs(buf, stderr);
 }
 
-static int render(const shot_t *s, img_t *out, bool quiet)
+static int render(const shot_t *s_in, img_t *out, bool quiet)
 {
+    shot_t sh = *s_in, *s = &sh;
     const sim_board_t *b = sim_board_find(s->board);
     if (!b) {
         fprintf(stderr, "unknown board %s\n", s->board);
@@ -197,6 +201,7 @@ static int render(const shot_t *s, img_t *out, bool quiet)
     /* UI actions happen shortly before the capture so their transitions have settled. */
     uint32_t act_at = s->act_ms >= 0 ? (uint32_t)s->act_ms : s->t_ms > 700 ? s->t_ms - 700 : 0;
     bool acted = false;
+    uint32_t prov_at = 0;
     for (uint32_t t = 0;; t += STEP_MS) {
         if (t > s->t_ms) {
             t = s->t_ms;
@@ -222,7 +227,7 @@ static int render(const shot_t *s, img_t *out, bool quiet)
             }
             lv_timer_handler();
             int32_t x, y;
-            if (s->hold_opt >= 0) {
+            if (s->hold_opt >= 0 && !s->hold_at) {
                 if (pebble_app_debug_option_center(s->hold_opt, &x, &y)) {
                     s_touch.x = x;
                     s_touch.y = y;
@@ -231,6 +236,12 @@ static int render(const shot_t *s, img_t *out, bool quiet)
                 } else {
                     fprintf(stderr, "%s: no option button %d\n", s->name, s->hold_opt);
                 }
+            }
+            if (s->press_ms) {
+                s_touch.x = s->press_x;
+                s_touch.y = s->press_y;
+                s_touch.from = t + 40;
+                s_touch.to = t + 40 + s->press_ms;
             }
             if (s->kid >= 0) {
                 if (pebble_app_debug_child_center(s->kid, &x, &y)) {
@@ -245,6 +256,25 @@ static int render(const shot_t *s, img_t *out, bool quiet)
         }
         if (acted && s->dismiss) {
             pebble_app_debug_dismiss(); /* keep overlays away from the capture */
+        }
+        if (s->hold_at && t >= s->hold_at && s->hold_opt >= 0) {
+            int32_t hx, hy;
+            if (pebble_app_debug_option_center(s->hold_opt, &hx, &hy)) {
+                s_touch.x = hx;
+                s_touch.y = hy;
+                s_touch.from = t + 5;
+                s_touch.to = t + 5 + s->hold_ms;
+            } else {
+                fprintf(stderr, "%s: no option button %d at %u ms\n", s->name, s->hold_opt, (unsigned)t);
+            }
+            s->hold_at = 0;
+        }
+        if (hal_sim_take_prov_request()) {
+            prov_at = t + 400; /* the device "reboots" into provisioning */
+        }
+        if (prov_at && t >= prov_at) {
+            prov_at = 0;
+            pebble_app_on_connection(PEBBLE_CONN_PROVISIONING, HAL_SIM_PROV_DETAIL);
         }
         lv_timer_handler();
         if (t == s->t_ms) {
@@ -343,8 +373,18 @@ static bool parse_shot_line(char *line, shot_t *s)
             s->hold_opt = atoi(tok[i] + 5);
             const char *c = strchr(tok[i], ':');
             s->hold_ms = c ? (uint32_t)strtoul(c + 1, NULL, 10) : 1500;
+            const char *at = strchr(tok[i], '@');
+            s->hold_at = at ? (uint32_t)strtoul(at + 1, NULL, 10) : 0;
         } else if (strncmp(tok[i], "kid=", 4) == 0) {
             s->kid = atoi(tok[i] + 4);
+        } else if (strncmp(tok[i], "press=", 6) == 0) { /* press=X,Y:MS */
+            int x = 0, y = 0;
+            unsigned ms = 0;
+            if (sscanf(tok[i] + 6, "%d,%d:%u", &x, &y, &ms) == 3) {
+                s->press_x = x;
+                s->press_y = y;
+                s->press_ms = ms;
+            }
         } else if (strcmp(tok[i], "wake") == 0) {
             s->wake = true;
         } else {

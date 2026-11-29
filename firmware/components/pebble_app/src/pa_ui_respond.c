@@ -81,6 +81,11 @@ bool pa_respond_active_for(const char *req)
 
 static void fire(pa_resp_ui_t *r, int i)
 {
+    if (r->on_fire) { /* a local action (e.g. start Wi-Fi setup), not a bridge `respond` */
+        pa_haptic(40);
+        r->on_fire(i);
+        return;
+    }
     pa_strlcpy_utf8(R.task, r->task, sizeof(R.task));
     pa_strlcpy_utf8(R.req, r->req, sizeof(R.req));
     pa_strlcpy_utf8(R.option, r->opt[i], sizeof(R.option));
@@ -155,7 +160,7 @@ static void btn_event(lv_event_t *e)
     uint32_t now = pa_ms();
     if (code == LV_EVENT_PRESSED) {
         pa_ui_wake();
-        if (R.state == PA_RESP_PENDING) {
+        if (!r->on_fire && R.state == PA_RESP_PENDING) {
             return;
         }
         r->hold = (int8_t)i;
@@ -303,6 +308,23 @@ static void status(pa_resp_ui_t *r, const char *sym, uint32_t col, const char *t
     pa_text_color(r->st_lbl, lv_color_hex(spin ? PA_C_TEXT2 : col == PA_C_OK ? PA_C_TEXT : col), 0);
 }
 
+static void style_button(pa_resp_ui_t *r, int i, const char *icon, uint32_t col, const char *label, bool reset)
+{
+    lv_color_t c = lv_color_hex(col);
+    /* Style writes invalidate even when unchanged: only restyle on a different colour. */
+    if (!lv_color_eq(lv_obj_get_style_arc_color(r->ring[i], LV_PART_INDICATOR), c)) {
+        pa_bg_color(r->disc[i], lv_color_mix(c, lv_color_black(), 52), 0);
+        lv_obj_set_style_border_color(r->disc[i], lv_color_mix(c, lv_color_black(), 110), 0);
+        pa_text_color(r->icon[i], c, 0);
+        lv_obj_set_style_arc_color(r->ring[i], c, LV_PART_INDICATOR);
+    }
+    pa_label_set(r->icon[i], icon);
+    pa_label_set(r->lbl[i], label);
+    if (reset || r->hold != i) {
+        ring_set(r, i, 0);
+    }
+}
+
 /* Four answers on a round face: a 2 x 2 grid of smaller buttons instead of 3 + 1. */
 static void layout_for(pa_resp_ui_t *r, uint8_t n)
 {
@@ -361,19 +383,7 @@ bool pa_resp_ui_bind(pa_resp_ui_t *r, const pa_task_t *t)
         }
         uint32_t col;
         const char *ic = option_icon(r->opt[i], r->opt_label[i], i, &col);
-        lv_color_t c = lv_color_hex(col);
-        /* Style writes invalidate even when unchanged: only restyle on a different colour. */
-        if (!lv_color_eq(lv_obj_get_style_arc_color(r->ring[i], LV_PART_INDICATOR), c)) {
-            pa_bg_color(r->disc[i], lv_color_mix(c, lv_color_black(), 52), 0);
-            lv_obj_set_style_border_color(r->disc[i], lv_color_mix(c, lv_color_black(), 110), 0);
-            pa_text_color(r->icon[i], c, 0);
-            lv_obj_set_style_arc_color(r->ring[i], c, LV_PART_INDICATOR);
-        }
-        pa_label_set(r->icon[i], ic);
-        pa_label_set(r->lbl[i], r->opt_label[i]);
-        if (req_changed || (r->hold != i)) {
-            ring_set(r, i, 0);
-        }
+        style_button(r, i, ic, col, r->opt_label[i], req_changed);
     }
     char msg[96];
     switch (st) {
@@ -399,4 +409,35 @@ bool pa_resp_ui_bind(pa_resp_ui_t *r, const pa_task_t *t)
     pa_show(r->hint, lv_label_get_text(r->hint)[0] != 0);
     r->state = st;
     return true;
+}
+
+void pa_resp_ui_custom(pa_resp_ui_t *r, uint8_t n, const char *const *labels, const char *const *icons,
+                       const uint32_t *colors)
+{
+    pa_show(r->root, true);
+    bool fresh = !r->custom_shown;
+    r->custom_shown = true;
+    r->n = (uint8_t)LV_MIN(n, PA_MAX_OPTIONS);
+    layout_for(r, r->n);
+    pa_show(r->row, r->n > 0);
+    for (int i = 0; i < PA_MAX_OPTIONS; i++) {
+        pa_show(r->btn[i], i < r->n);
+        if (i < r->n) {
+            pa_strlcpy_utf8(r->opt_label[i], labels[i], sizeof(r->opt_label[i]));
+            style_button(r, i, icons[i], colors[i], labels[i], fresh);
+        }
+    }
+    pa_show(r->status, false);
+    pa_label_set(r->hint, "HOLD TO CONFIRM");
+    pa_show(r->hint, true);
+}
+
+void pa_resp_ui_message(pa_resp_ui_t *r, bool spin, bool ok, const char *text)
+{
+    pa_show(r->root, true);
+    r->custom_shown = false;
+    r->hold = -1;
+    pa_show(r->row, false);
+    pa_show(r->hint, false);
+    status(r, ok ? LV_SYMBOL_OK : LV_SYMBOL_CLOSE, ok ? PA_C_OK : PA_C_ERR, text, spin);
 }

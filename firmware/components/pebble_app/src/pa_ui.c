@@ -226,7 +226,8 @@ void pa_ui_show_page(uint8_t page, bool anim)
 static void status_refresh(void)
 {
     const pa_model_t *m = &g_pa.model;
-    static const char *const names[] = {"No Wi-Fi", "Searching", "Connecting", "", "Re-pair", "Updating"};
+    static const char *const names[PA_CONN_COUNT] = {"No Wi-Fi", "Searching", "Connecting", "",
+                                                     "Re-pair",  "Updating",  "Wi-Fi setup"};
     bool show = m->conn != PA_CONN_CONNECTED && g_pa.page != PA_PAGE_HOME && g_pa.L.round;
     if (!show) {
         lv_obj_add_flag(g_pa.status, LV_OBJ_FLAG_HIDDEN);
@@ -235,7 +236,7 @@ static void status_refresh(void)
     lv_obj_remove_flag(g_pa.status, LV_OBJ_FLAG_HIDDEN);
     uint32_t c = m->conn == PA_CONN_AUTH_FAILED ? PA_C_ERR : PA_C_ATT;
     pa_bg_color(g_pa.status_dot, lv_color_hex(c), 0);
-    pa_label_set(g_pa.status_lbl, names[(unsigned)m->conn < 6 ? m->conn : 0]);
+    pa_label_set(g_pa.status_lbl, names[(unsigned)m->conn < PA_CONN_COUNT ? m->conn : 0]);
 }
 
 static void status_create(lv_obj_t *parent)
@@ -319,6 +320,9 @@ static void power_policy(void)
     bool needs_user = g_pa.home.attention > 0 || (g_pa.ov.shown && g_pa.ov.sticky);
     bool off = s->off_s && idle_s >= s->off_s && !needs_user;
     bool low = !off && s->dim_s && idle_s >= s->dim_s;
+    if (pa_prov_keeps_awake()) {
+        off = low = false; /* the PIN and QR must stay readable */
+    }
     set_power(off ? PA_PWR_OFF : low ? (s->ambient ? PA_PWR_AMBIENT : PA_PWR_DIM) : PA_PWR_ACTIVE);
 }
 
@@ -369,6 +373,7 @@ static void hdr_create(void)
     lv_obj_set_style_max_width(g_pa.hdr_status, 96, 0);
     lv_obj_align(g_pa.hdr_status, LV_ALIGN_RIGHT_MID, -10, 0);
     g_pa.hdr_dot = pa_circle(g_pa.hdr, 8, lv_color_hex(PA_C_OK));
+    pa_prov_attach_header(g_pa.hdr); /* long-press the status for Wi-Fi setup (Home only) */
 }
 
 static void hdr_refresh(void)
@@ -397,11 +402,12 @@ static void hdr_refresh(void)
     }
     pa_label_set(g_pa.hdr_title, title);
 
-    static const char *const names[] = {"No Wi-Fi", "Searching", "Connecting", "", "Re-pair", "Updating"};
+    static const char *const names[PA_CONN_COUNT] = {"No Wi-Fi", "Searching", "Connecting", "",
+                                                     "Re-pair",  "Updating",  "Wi-Fi setup"};
     char st[64] = "";
     uint32_t dc = PA_C_OK;
     if (m->conn != PA_CONN_CONNECTED) {
-        snprintf(st, sizeof(st), "%s", names[(unsigned)m->conn < 6 ? m->conn : 0]);
+        snprintf(st, sizeof(st), "%s", names[(unsigned)m->conn < PA_CONN_COUNT ? m->conn : 0]);
         dc = m->conn == PA_CONN_AUTH_FAILED ? PA_C_ERR : PA_C_ATT;
     } else if (m->n_envs) {
         int on = 0;
@@ -465,11 +471,12 @@ static void sec_timer_cb(lv_timer_t *t)
     burn_in_shift(now);
     send_status(now);
     pa_respond_tick();
+    pa_prov_tick();
     if (g_pa.pwr == PA_PWR_AMBIENT) {
         pa_ambient_tick();
     } else if (g_pa.pwr != PA_PWR_OFF) {
         hdr_refresh();
-        if (!g_pa.detail.open && !g_pa.ov.shown) {
+        if (!g_pa.detail.open && !g_pa.ov.shown && !pa_prov_covers()) {
             pa_home_tick(); /* covered: refreshed on the next sync instead */
         }
         if (g_pa.page == PA_PAGE_TASKS) {
@@ -493,7 +500,7 @@ static void anim_timer_cb(lv_timer_t *t)
         return;
     }
     /* Home is fully hidden under the detail view and notification cards: don't animate it there. */
-    if (g_pa.page == PA_PAGE_HOME && !g_pa.detail.open && !g_pa.ov.shown) {
+    if (g_pa.page == PA_PAGE_HOME && !g_pa.detail.open && !g_pa.ov.shown && !pa_prov_covers()) {
         pa_home_anim(ms);
     }
     if (g_pa.detail.open) {
@@ -543,17 +550,25 @@ void pa_ui_sync(void)
     if (ch & (PA_CH_CONN | PA_CH_OTA)) {
         pa_overlay_conn();
     }
+    if (ch & PA_CH_CONN) {
+        if (g_pa.model.conn == PA_CONN_PROVISIONING) {
+            pa_ui_wake();
+        }
+        pa_prov_refresh();
+    }
     if (g_pa.pwr == PA_PWR_AMBIENT) {
         pa_ambient_tick();
     }
     status_refresh();
     hdr_refresh();
+    pa_prov_refresh();
 }
 
 void pa_ui_refresh_chrome(void)
 {
     status_refresh();
     hdr_refresh();
+    pa_prov_refresh();
 }
 
 static void scr_gesture(lv_event_t *e)
@@ -603,6 +618,7 @@ void pa_ui_create(void)
     hdr_create();
     pa_overlay_create();
     pa_ambient_create();
+    pa_prov_create();
     place_dots();
 
     g_pa.anim_timer = lv_timer_create(anim_timer_cb, PEBBLE_CFG_ANIM_PERIOD_MS, NULL);

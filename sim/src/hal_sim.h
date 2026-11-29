@@ -40,3 +40,9 @@ void hal_sim_kv_preset(const char *key, const char *value);
 bool hal_sim_kv_lookup(const char *key, char *out, size_t n);
 /* Crash frame returned once by crash_report() (simulates an abnormal previous boot). */
 void hal_sim_set_crash(const char *json);
+/* start_provisioning(): how often it was called; take (and clear) a pending request; remove the
+ * hook to test boards without BLE provisioning. */
+uint32_t hal_sim_prov_calls(void);
+bool hal_sim_take_prov_request(void);
+void hal_sim_set_provisioning_hook(bool on);
+#define HAL_SIM_PROV_DETAIL "PROV_pebble-sim 246810"

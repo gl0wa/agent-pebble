@@ -6,7 +6,7 @@ Each line is one JSON object:
 | Line | Meaning | Who reads it |
 |---|---|---|
 | `{"after_ms":N,"frame":{…}}` | A bridge → device frame (`docs/protocol.md`), sent N ms after the previous line | everyone |
-| `{"after_ms":N,"sim":{"conn":"searching","detail":"…"}}` | Device-side connection change: `no_wifi`, `searching`, `connecting`, `connected`, `auth_failed`, `updating` | simulator only |
+| `{"after_ms":N,"sim":{"conn":"searching","detail":"…"}}` | Device-side connection change: `no_wifi`, `searching`, `connecting`, `connected`, `auth_failed`, `updating`, `provisioning` | simulator only |
 | `{"after_ms":N,"sim":{"ota":42}}` / `{"sim":{"button":true}}` | OTA progress / hardware button | simulator only |
 | `{"after_ms":N,"sim":{"wake":"pickup"}}` | IMU pick-up (`pebble_app_on_wake`) | simulator only |
 | `{"after_ms":N,"sim":{"crash":{…crash frame…}}}` | The HAL reports this crash at the next connect | simulator only |
@@ -33,6 +33,8 @@ the simulator starts it as connected.
 | `respond_error` | Approval with 2 `options`, `respond.result` error "Request expired" |
 | `respond_question` | A question with 4 `options` |
 | `crash` | Previous boot panicked: the device sends `crash` right after `hello` |
+| `no_wifi` | Just "No Wi-Fi" (the long-press to start Bluetooth setup is driven from `sim/shots.txt`) |
+| `provisioning` | No Wi-Fi, then BLE provisioning with `PROV_pebble-a1b2 123456` (`sim.conn` `provisioning`) |
 
 All `hello`/`ping` frames except in `edge_cases` carry `utc_offset` (v1.1). Fixtures that answer a
 `respond` replay their `respond.result` on a fixed timeline; a device that did not respond ignores it.

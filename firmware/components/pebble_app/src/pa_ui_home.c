@@ -141,6 +141,8 @@ static void create_rect_lists(lv_obj_t *tile)
     }
 }
 
+static int s_rect_rows; /* task rows shown on rect Home */
+
 static int rect_rank(const pa_task_t *t)
 {
     if (pa_task_needs_user(t)) {
@@ -237,6 +239,7 @@ static void refresh_rect_lists(int64_t now)
         pa_text_color(H.row_meta[i], pa_phase_is_active(t->phase) && !att ? lv_color_hex(PA_C_TEXT2) : pc,
                                     0);
     }
+    s_rect_rows = n;
     char more[24] = "";
     int shown = LV_MIN(n, fit);
     if (n > shown) {
@@ -363,6 +366,7 @@ void pa_home_create(lv_obj_t *tile)
     H.mood = PA_MOOD_IDLE;
     H.flash = PA_MOOD_COUNT;
     H.shown = PA_MOOD_COUNT;
+    pa_prov_attach_home(tile); /* long-press for Wi-Fi setup */
 }
 
 /* ---- refresh ---------------------------------------------------------------------------- */
@@ -604,6 +608,10 @@ void pa_home_refresh(uint32_t changes, const pa_transitions_t *tr)
             snprintf(third, sizeof(third), "Re-provision over USB");
             third_col = PA_C_ERR;
             break;
+        case PA_CONN_PROVISIONING:
+            snprintf(word, sizeof(word), "Wi-Fi setup");
+            snprintf(sub, sizeof(sub), "Bluetooth setup running");
+            break;
         case PA_CONN_UPDATING:
         default:
             snprintf(word, sizeof(word), "Updating");
@@ -611,6 +619,10 @@ void pa_home_refresh(uint32_t changes, const pa_transitions_t *tr)
         }
         if (m->n_tasks && m->conn != PA_CONN_AUTH_FAILED) {
             snprintf(third, sizeof(third), "Showing last known state");
+        }
+        if (m->conn == PA_CONN_NO_WIFI && g_pa.hal->start_provisioning) {
+            snprintf(third, sizeof(third), "Hold 3 s for Bluetooth setup");
+            third_col = PA_C_RUN;
         }
     } else if (s.attention) {
         mood = PA_MOOD_ATT;
@@ -719,6 +731,11 @@ void pa_home_refresh(uint32_t changes, const pa_transitions_t *tr)
     pa_label_set(H.sub, sub);
     pa_text_color(H.sub, lv_color_hex(sub_col), 0);
     pa_label_set(H.third, third);
+    if (!L->round) {
+        /* No rows (e.g. No Wi-Fi): the hint line takes their place. */
+        pa_show(H.third, s_rect_rows == 0 && third[0]);
+        lv_obj_align(H.third, LV_ALIGN_TOP_LEFT, 12, ROW_Y0 + 4);
+    }
     pa_text_color(H.third, lv_color_hex(third_col), 0);
     pa_label_set(H.top, top);
     pa_text_color(H.top, lv_color_hex(top_col), 0);

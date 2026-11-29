@@ -38,6 +38,8 @@ typedef struct {
     int32_t bd;       /* button disc diameter (current) */
     int32_t bd_full, cell, w;
     bool no_hint;     /* the host screen shows "hold to confirm" itself (rect detail: in the header) */
+    void (*on_fire)(int option); /* set: a local action instead of a bridge `respond` */
+    bool custom_shown;
     uint8_t state;    /* pa_resp_state_t last rendered */
 } pa_resp_ui_t;
 
@@ -58,6 +60,20 @@ typedef struct {
     uint8_t shift_i;
     int32_t breathe_last;
 } pa_ambient_t;
+
+enum { PA_PROV_SHEET_NONE = 0, PA_PROV_SHEET_ASK, PA_PROV_SHEET_STARTING };
+
+/* BLE Wi-Fi setup: provisioning screen, long-press detector and confirm sheet (pa_ui_prov.c). */
+typedef struct {
+    lv_obj_t *root, *title, *qr_box, *qr, *noqr, *pin_cap, *pin, *name, *howto, *left;
+    lv_obj_t *hit, *hdr_hit, *lp_ring, *sheet, *sh_cancel;
+    pa_resp_ui_t sheet_resp;
+    char payload[192];
+    uint32_t t0, lp_t0, sheet_t0;
+    lv_point_t lp_p0;
+    bool shown, lp_active;
+    uint8_t sheet_state;
+} pa_prov_t;
 
 /* Moon glyph (quiet hours): a disc with an offset black disc cut out. */
 typedef struct {
@@ -166,6 +182,7 @@ typedef struct {
     pa_quotas_t quotas;
     pa_overlay_t ov;
     pa_ambient_t amb;
+    pa_prov_t prov;
     pa_moon_t amb_moon;
     pa_respond_t resp;
     lv_timer_t *anim_timer, *sec_timer;
@@ -244,10 +261,23 @@ void pa_ambient_leave(void);
 void pa_ambient_tick(void);         /* 1 Hz: clock, glyphs, pixel shift */
 void pa_ambient_anim(uint32_t ms);  /* attention breathing only */
 
+/* Wi-Fi setup (pa_ui_prov.c) */
+void pa_prov_create(void);
+void pa_prov_attach_home(lv_obj_t *tile);
+void pa_prov_attach_header(lv_obj_t *hdr);
+void pa_prov_refresh(void);         /* connection / page changed */
+void pa_prov_tick(void);            /* 1 Hz: countdown, sheet timeouts */
+bool pa_prov_keeps_awake(void);
+bool pa_prov_covers(void);          /* the QR screen or the sheet hides Home */
+
 /* Respond (pa_ui_respond.c) */
 void pa_resp_ui_create(pa_resp_ui_t *r, lv_obj_t *parent, int32_t w, bool compact);
 /* Bind to a task (NULL hides). Returns true if anything is shown. */
 bool pa_resp_ui_bind(pa_resp_ui_t *r, const pa_task_t *t);
+/* Local-action mode (on_fire set): show these buttons / a status line instead. */
+void pa_resp_ui_custom(pa_resp_ui_t *r, uint8_t n, const char *const *labels, const char *const *icons,
+                       const uint32_t *colors);
+void pa_resp_ui_message(pa_resp_ui_t *r, bool spin, bool ok, const char *text);
 void pa_respond_result(void);      /* model->resp changed */
 void pa_respond_tick(void);        /* timeouts, clearing the success state */
 bool pa_respond_active_for(const char *req); /* pending/ok/error state shown for this request */

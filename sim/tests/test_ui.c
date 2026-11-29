@@ -391,6 +391,103 @@ static void test_subagents(void)
     shutdown();
 }
 
+/* Press at (x, y) for `ms` (moving by dx at half time if dx != 0), then settle. */
+static void press_at(int32_t x, int32_t y, uint32_t ms)
+{
+    s_touch.x = x;
+    s_touch.y = y;
+    s_touch.from = s_t + 10;
+    s_touch.to = s_t + 10 + ms;
+    run(ms + 120);
+}
+
+static void test_provisioning(const char *board)
+{
+    bool round = strcmp(board, "round466") == 0;
+    int32_t cx = round ? 233 : 160, cy = round ? 300 : 140;
+    boot(board, true, false);
+    pebble_app_on_connection(PEBBLE_CONN_NO_WIFI, NULL);
+    run(100);
+
+    /* Taps and short holds do nothing; 3 s opens the sheet (never starts by itself). */
+    press_at(cx, cy, 80);
+    press_at(cx, cy, 2500);
+    CHECK(pebble_app_debug_prov_sheet() == 0);
+    press_at(cx, cy, 3300);
+    CHECK(pebble_app_debug_prov_sheet() == 1);
+    CHECK(hal_sim_prov_calls() == 0);
+    /* Cancel by tapping outside the button; it also closes by itself after 30 s. */
+    press_at(round ? 233 : 300, round ? 440 : 225, 80);
+    CHECK(pebble_app_debug_prov_sheet() == 0);
+    press_at(cx, cy, 3300);
+    CHECK(pebble_app_debug_prov_sheet() == 1);
+    run(31000);
+    CHECK(pebble_app_debug_prov_sheet() == 0);
+
+    /* A drag during the hold cancels it. */
+    s_touch.x = cx;
+    s_touch.y = cy;
+    s_touch.from = s_t + 10;
+    s_touch.to = s_t + 3500;
+    run(1000);
+    s_touch.x = cx + 40;
+    run(2700);
+    CHECK(pebble_app_debug_prov_sheet() == 0);
+
+    /* Sheet: tap and a short hold on Start do nothing; a 1.2 s hold calls the HAL once. */
+    press_at(cx, cy, 3300);
+    CHECK(pebble_app_debug_prov_sheet() == 1);
+    CHECK(hold_option(0, 100));
+    CHECK(hold_option(0, 900));
+    CHECK(hal_sim_prov_calls() == 0);
+    CHECK(hold_option(0, 1400));
+    CHECK(hal_sim_prov_calls() == 1);
+    CHECK(pebble_app_debug_prov_sheet() == 2);
+    hal_sim_take_prov_request();
+
+    /* Firmware reports provisioning: QR + PIN screen, payload for the ESP app, countdown, stays on. */
+    pebble_app_on_connection(PEBBLE_CONN_PROVISIONING, "PROV_pebble-a1b2 123456");
+    run(100);
+    CHECK(pebble_app_debug_prov_shown());
+    CHECK(pebble_app_debug_prov_sheet() == 0);
+    CHECK(strcmp(pebble_app_debug_prov_payload(),
+                 "{\"ver\":\"v1\",\"name\":\"PROV_pebble-a1b2\",\"pop\":\"123456\",\"transport\":\"ble\"}") == 0);
+    CHECK(strcmp(lv_label_get_text(g_pa.prov.pin), "123 456") == 0);
+    CHECK(!lv_obj_has_flag(g_pa.prov.qr, LV_OBJ_FLAG_HIDDEN));
+    CHECK(strcmp(lv_label_get_text(g_pa.prov.left), "10:00 left") == 0);
+    run(62000);
+    CHECK(strncmp(lv_label_get_text(g_pa.prov.left), "8:5", 3) == 0); /* 1 Hz tick phase */
+    run(400000); /* way past dim_s/off_s */
+    CHECK(pebble_app_debug_power() == PA_PWR_ACTIVE);
+    /* A detail without a PIN: no QR, never a bogus one. */
+    pebble_app_on_connection(PEBBLE_CONN_PROVISIONING, "PROV_pebble-a1b2");
+    run(50);
+    CHECK(pebble_app_debug_prov_payload()[0] == 0);
+    CHECK(lv_obj_has_flag(g_pa.prov.qr, LV_OBJ_FLAG_HIDDEN));
+    pebble_app_on_connection(PEBBLE_CONN_SEARCHING, NULL);
+    run(50);
+    CHECK(!pebble_app_debug_prov_shown());
+    shutdown();
+
+    /* Connected Home: only the status area reacts; the rest of Home does not. */
+    boot(board, true, true);
+    rx("{\"t\":\"hello\",\"v\":1,\"now\":" NOW ",\"utc_offset\":60}");
+    press_at(cx, round ? 233 : 150, 3300);
+    CHECK(pebble_app_debug_prov_sheet() == 0);
+    press_at(round ? 233 : 280, round ? 60 : 15, 3300);
+    CHECK(pebble_app_debug_prov_sheet() == 1);
+    shutdown();
+
+    /* Without hal->start_provisioning the gesture does nothing. */
+    boot(board, true, false);
+    hal_sim_set_provisioning_hook(false);
+    pebble_app_on_connection(PEBBLE_CONN_NO_WIFI, NULL);
+    run(100);
+    press_at(cx, cy, 3300);
+    CHECK(pebble_app_debug_prov_sheet() == 0);
+    shutdown();
+}
+
 int main(void)
 {
     test_settings_persist();
@@ -400,6 +497,8 @@ int main(void)
     test_respond("rect320x240");
     test_crash();
     test_subagents();
+    test_provisioning("round466");
+    test_provisioning("rect320x240");
     printf("%d checks, %d failed\n", s_checks, s_fail);
     return s_fail ? 1 : 0;
 }

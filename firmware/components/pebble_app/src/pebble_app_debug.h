@@ -25,6 +25,9 @@ bool pebble_app_debug_option_center(int i, int32_t *x, int32_t *y);
 /* Screen centre of subagent row i in task detail (scrolls it into view). */
 bool pebble_app_debug_child_center(int i, int32_t *x, int32_t *y);
 const char *pebble_app_debug_detail_task(void); /* NULL when detail is closed */
+int pebble_app_debug_prov_sheet(void);           /* 0 none, 1 asking, 2 starting */
+bool pebble_app_debug_prov_shown(void);          /* the provisioning (QR/PIN) screen is up */
+const char *pebble_app_debug_prov_payload(void); /* QR payload, "" if none */
 
 #ifdef __cplusplus
 }

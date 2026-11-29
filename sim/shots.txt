@@ -55,3 +55,14 @@ rect_respond_error   rect320x240  respond_error    4400   detail=t_r01 dismiss a
 rect_ambient         rect320x240  ambient          8000
 rect_quotas          rect320x240  busy             4000   page=2
 rect_conn_searching  rect320x240  disconnected     3200
+# BLE Wi-Fi setup
+prov_screen          round466     provisioning     4000
+prov_longpress       round466     no_wifi          3000   act=1000 press=233,300:4000
+prov_sheet           round466     no_wifi          4600   act=1000 press=233,300:3500
+prov_sheet_hold      round466     no_wifi          5600   act=1000 press=233,300:3500 hold=0:3000@4800
+prov_started         round466     no_wifi          7200   act=1000 press=233,300:3500 hold=0:1400@4800
+prov_status_hold     round466     busy             3000   act=1000 press=233,60:4000
+rect_prov_screen     rect320x240  provisioning     4000
+rect_no_wifi         rect320x240  no_wifi          1000
+rect_prov_sheet      rect320x240  no_wifi          4600   act=1000 press=160,140:3500
+rect_prov_started    rect320x240  no_wifi          7200   act=1000 press=160,140:3500 hold=0:1400@4800

@@ -9,7 +9,9 @@
 #include "hal_sim.h"
 #include "pebble_app.h"
 
-static const char *const k_conn_names[] = {"no_wifi", "searching", "connecting", "connected", "auth_failed", "updating"};
+static const char *const k_conn_names[] = {"no_wifi",     "searching", "connecting",  "connected",
+                                           "auth_failed", "updating",  "provisioning"};
+#define N_CONN ((int)(sizeof(k_conn_names) / sizeof(k_conn_names[0])))
 
 static scen_event_t *push(scenario_t *s)
 {
@@ -66,7 +68,7 @@ static void parse_line(scenario_t *s, const char *line, uint32_t *t)
             e->at_ms = *t;
             e->kind = SCEN_CONN;
             e->conn = -1;
-            for (int i = 0; i < 6; i++) {
+            for (int i = 0; i < N_CONN; i++) {
                 if (strcmp(c->valuestring, k_conn_names[i]) == 0) {
                     e->conn = i;
                 }

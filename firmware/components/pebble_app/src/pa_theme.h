@@ -19,6 +19,7 @@ extern "C" {
 #define PA_C_TRACK    0x16191E
 #define PA_C_SURFACE  0x0D0F12
 #define PA_C_SURFACE2 0x15181D
+#define PA_C_QR_LIGHT 0xE8EAED /* QR code background: scanners need dark-on-light */
 
 /* One accent per state. */
 #define PA_C_RUN   0x3FA7FF

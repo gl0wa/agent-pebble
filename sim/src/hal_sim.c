@@ -29,6 +29,8 @@ static char s_tx_log[8192]; /* every frame sent, newline-separated (tests) */
 static uint32_t s_sounds, s_haptics;
 static uint8_t s_volume = 255;
 static char s_crash[512];
+static uint32_t s_prov_calls;
+static bool s_prov_pending;
 static bool s_crash_sent;
 
 #define KV_N 32
@@ -158,6 +160,17 @@ static void sim_volume(uint8_t v)
     s_volume = v;
 }
 
+/* The firmware would reboot into BLE provisioning; the simulators fake that with a connection
+ * change a moment later (see hal_sim_take_prov_request). */
+static void sim_start_provisioning(void)
+{
+    s_prov_calls++;
+    s_prov_pending = true;
+    if (!s_quiet) {
+        printf("[hal] start_provisioning\n");
+    }
+}
+
 static const char *sim_crash(void)
 {
     if (!s_crash[0] || s_crash_sent) {
@@ -182,6 +195,8 @@ const pebble_hal_t *hal_sim_init(const sim_board_t *board, bool fake_clock, bool
     s_volume = 255;
     s_crash[0] = 0;
     s_crash_sent = false;
+    s_prov_calls = 0;
+    s_prov_pending = false;
     snprintf(s_board_id, sizeof(s_board_id), "sim_%s", board->name);
     memset(&s_hal, 0, sizeof(s_hal));
     s_hal.info.board_id = s_board_id;
@@ -204,6 +219,7 @@ const pebble_hal_t *hal_sim_init(const sim_board_t *board, bool fake_clock, bool
     s_hal.kv_set = sim_kv_set;
     s_hal.set_volume = sim_volume;
     s_hal.crash_report = sim_crash;
+    s_hal.start_provisioning = sim_start_provisioning;
     return &s_hal;
 }
 
@@ -232,3 +248,11 @@ void hal_sim_set_crash(const char *json)
     snprintf(s_crash, sizeof(s_crash), "%s", json ? json : "");
     s_crash_sent = false;
 }
+uint32_t hal_sim_prov_calls(void) { return s_prov_calls; }
+bool hal_sim_take_prov_request(void)
+{
+    bool p = s_prov_pending;
+    s_prov_pending = false;
+    return p;
+}
+void hal_sim_set_provisioning_hook(bool on) { s_hal.start_provisioning = on ? sim_start_provisioning : NULL; }

@@ -29,7 +29,9 @@ page, enter dismisses, `h` prints help.
 v1.1: `o` adds an approval with options (hold a button for 1.2 s; the `respond` frame is printed),
 then `y`/`n` answers it with `respond.result` ok / "Request expired". `m` is an IMU pick-up wake,
 `e` turns ambient on (dim after 5 s), `z` starts a one-hour quiet window now, `0` resets those
-settings. The sim HAL keeps `kv_set` values in memory (printed as `[hal] kv …`).
+settings. `v` shows the BLE Wi-Fi setup screen; holding 3 s on Home's status area (or anywhere on
+"No Wi-Fi", `w`) opens the setup sheet. The sim HAL keeps `kv_set` values in memory (printed as
+`[hal] kv …`).
 
 ## Headless: `pebble_shot`
 
@@ -47,9 +49,12 @@ sim/build/pebble_shot --shots sim/shots.txt --only home_busy --bench 3000 --part
 ```
 
 `shots.txt` options after `name board fixture t_ms`: `page=N`, `detail=ID|first`, `dismiss`, `button`,
-`act=MS` (when actions happen; default `t_ms - 700`), `hold=OPT:MS` (press answer button OPT of the
-visible card/detail for MS through a scripted touch pointer), `kid=N` (tap subagent row N), `wake`
-(IMU pick-up). Every shot boots with an empty kv store.
+`act=MS` (when actions happen; default `t_ms - 700`), `hold=OPT:MS[@AT]` (press button OPT of the
+visible Wi-Fi setup sheet, card or detail for MS through a scripted touch pointer, at act time or at
+AT), `press=X,Y:MS` (a raw touch), `kid=N` (tap subagent row N), `wake` (IMU pick-up). Every shot
+boots with an empty kv store. The sim HAL implements `start_provisioning`: about 0.4 s later
+(`pebble_shot`) or 1.5 s later (`pebble_sim`) it reports `provisioning` with
+`PROV_pebble-sim 246810`, as if the device had rebooted into setup.
 
 `--bench MS` keeps running for MS more simulated milliseconds and reports:
 - redrawn pixels per frame, to catch full-screen redraws;
@@ -76,6 +81,11 @@ pebble_app README):
 | `rect_home_busy` | 29 | 7.9 k (10.2 %) |
 | `rect_detail_subagents` | 29.7 | 0.5 k (0.6 %) |
 | `home_busy` (unchanged path) | 29 | 25 k (11.6 %) |
+| `prov_screen` (QR + countdown) | 0.7 | 6.0 k (2.8 %), the countdown once a second |
+| `rect_prov_screen` | 0.7 | 3.1 k (4.0 %) |
+| `prov_sheet` (idle) | 0 | nothing |
+| `prov_sheet_hold` (ring filling) | 67 | 0.7 k (0.3 %) |
+| `prov_longpress` (finger ring over Home) | 35 | 12 k (5.5 %), Home's orb still animates under it |
 
 Run these from the repo root. `sim/shots.txt` lists the golden shots, which are stored in
 `sim/ref/<board>/<name>.png`. Renders go to `sim/build/shots/`, and failing comparisons also write a

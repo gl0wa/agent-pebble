@@ -120,13 +120,18 @@ Run these commands from `bridge/`.
 | `bin/pebble adapters install\|uninstall claude\|codex [--dry-run]` | Add or remove AgentPebble's standalone CLI hooks. |
 | `bin/pebble devices` | List paired devices and show connection, focus and telemetry when available. |
 | `bin/pebble provision --port <tty> --ssid <ssid> --wifi-pass-file <path> --bridge auto` | Provision over USB and save the random per-device token in `devices.json`. |
+| `bin/pebble provision --ble --ssid <ssid> --wifi-pass-file <path> --bridge auto` | Provision over Bluetooth LE with the PIN shown on the device. |
 | `bin/pebble ota <device-or-host>` | Stream the ESP-IDF app image and report upload progress. The default image is `firmware/build/agentpebble.bin` in the repository. |
 | `bin/pebble ota <device-or-host> --bin <path>` | Upload an app image from another build directory. |
 | `bin/pebble logs <device> [--level W] [--tag wifi] [--since 5m]` | Follow device logs with optional minimum level, exact tag, and replay. |
 | `bin/pebble crashes [--decode --elf <path>]` | List stored crash reports, with optional address decoding. |
 | `bin/pebble state` | Print the current device state for debugging. |
 
-Provisioning accepts a Wi-Fi password from `PEBBLE_WIFI_PASS` or `--wifi-pass-file`. The file takes precedence. Omit Wi-Fi or bridge settings to keep the device's current values. Use `--bridge <host>:8787` if the device cannot discover the daemon. Close other serial monitors before provisioning.
+Provisioning accepts a Wi-Fi password from `PEBBLE_WIFI_PASS` or `--wifi-pass-file`. The file takes precedence. Use `--bridge <host>:8787` if the device cannot discover the daemon. For USB, close other serial monitors before provisioning. You can omit Wi-Fi or bridge settings to keep the device's current values.
+
+For BLE, put the device in provisioning mode and wait for `PROV_pebble-xxxx` and a six-digit PIN on its screen. The CLI prompts for the PIN without echoing it. For noninteractive use, pass `--pin-file <path>` with those six digits on one line, including any leading zeros. If multiple devices are nearby, select the displayed ID with `--device pebble-xxxx`. BLE requires `--ssid` and defaults to `--bridge auto`. For an open Wi-Fi network, leave `PEBBLE_WIFI_PASS` unset and omit `--wifi-pass-file`.
+
+BLE uses the optional native dependency `@stoprocent/noble` on Node.js 22 or newer. On macOS, turn on Bluetooth and grant access to the terminal app running the CLI under **System Settings → Privacy & Security → Bluetooth**. The command reports success after the device confirms Wi-Fi connectivity and stores the device token in `devices.json`.
 
 OTA accepts the registered `pebble-xxxx` ID, its `.local` hostname, or a known IP address. If only one device is registered you can supply its address directly. The bridge checks the device ID at `GET /info` before streaming the binary to `POST /ota`.
 
@@ -231,7 +236,7 @@ the server credential.
 
 - **T3 offline.** Start T3 Code and check its URL. A 401 from the ticket endpoint usually calls for renewing the session with `bin/pebble t3-login`. Verify that `PEBBLE_T3_TOKEN_FILE` points to the intended profile.
 - **Device cannot find the bridge.** Check that multicast is available on the LAN and port 8787 is reachable. Provision a fixed address if mDNS is blocked.
-- **Device says re-pair.** Run USB provisioning again. A lost USB reply leaves the previous and pending tokens usable until provisioning succeeds.
+- **Device says re-pair.** Run USB or BLE provisioning again. If the token acknowledgement is lost, the bridge accepts the previous and pending tokens until the device confirms the new one.
 - **Provisioning lock after a crash.** If the PID in `provision.lock` is gone and no provision command is running, remove that lock file and retry.
 - **OTA address fails.** Use the device ID from `devices` or its current IP. The device needs its HTTP OTA service and a valid token.
 - **Logs stay quiet.** The command waits for new `log` frames from the selected device.

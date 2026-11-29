@@ -12,7 +12,8 @@ through `include/pebble_app.h` and `include/pebble_hal.h`.
 | `pa_ui.c` | Tileview navigation, page dots, status pill (round) / header bar (rect), timers, power states (active, dim, ambient, off), quiet hours, burn-in shift |
 | `pa_ui_home.c`, `pa_ui_tasks.c`, `pa_ui_detail.c`, `pa_ui_quotas.c`, `pa_ui_overlay.c` | Screens |
 | `pa_ui_ambient.c` | Always-on ambient face |
-| `pa_ui_respond.c` | Hold-to-confirm answer buttons and the respond status (shared by detail and the notification card) |
+| `pa_ui_respond.c` | Hold-to-confirm buttons and the respond status (detail, the notification card, and local actions such as Wi-Fi setup) |
+| `pa_ui_prov.c` | BLE Wi-Fi setup: the long-press to start it, its confirm sheet, and the QR/PIN screen |
 | `pa_config.h` | Tunables, overridable with `-D` or at runtime via `hal->kv_get` (see the key table below) |
 | `pa_debug.c` | Touch events as `log` frames (always on, at most 4/s). With `-DPEBBLE_APP_DEBUG_FRAMES`: a dev-only `{"t":"_dbg","mask":N}` frame for remote navigation plus an invalidation report |
 
@@ -47,6 +48,28 @@ through `include/pebble_app.h` and `include/pebble_hal.h`.
   `sound` is off (haptics also follow the local `haptic` key). `hal->set_volume` (optional) receives
   `volume`, or 0 when `sound` is off, at boot and on every settings change. Hold-to-confirm uses a
   short haptic tick, or `PEBBLE_SOUND_TICK` on boards without haptics.
+
+## Wi-Fi setup over Bluetooth
+
+See `docs/provisioning.md`, "BLE provisioning".
+
+- **Starting it** needs `hal->start_provisioning` (without it the gesture does nothing). Hold 3 s on
+  Home's status area (round: the clock / hosts line at the top; rect: the right half of the header,
+  Home page only), or anywhere on Home while it shows "No Wi-Fi", where a blue hint says so. A ring
+  fills at the finger from 0.5 s; moving more than 18 px, lifting early or a swipe cancels. Then a
+  confirm sheet opens ("Set up Wi-Fi?") whose only action is a hold-to-confirm Start button (the
+  respond widget, 1.2 s). Tapping elsewhere or "Cancel" closes it, as do 30 s without a decision.
+  Only then does the app call `hal->start_provisioning()` and show "Starting Bluetooth setup...".
+- **While `PEBBLE_CONN_PROVISIONING`** (detail `"<adv name> <PIN>"`): a full screen (rect: under the
+  header) with a QR code for the Espressif ESP BLE Provisioning app
+  (`{"ver":"v1","name":"…","pop":"…","transport":"ble"}`), the PIN grouped as `123 456`, the device
+  name, "Open ESP BLE Provisioning app > scan", and a countdown from 10:00 (from when the state was
+  entered). The screen never dims or turns off meanwhile and Home stops animating under it. A
+  detail without a numeric PIN shows the name and no QR.
+- **Cost:** the QR is an LVGL I1 canvas (`LV_USE_QRCODE` in `lv_conf.h`), rendered once per
+  session: about 4.2 KB of heap at 180 px (round) and 2.3 KB at 136 px (rect), plus two
+  short-lived buffers of about 0.2 KB while encoding. Flash: qrcodegen 6.4 KB + lv_qrcode 1.4 KB +
+  `pa_ui_prov.c` 4.0 KB. Only the countdown redraws, once a second.
 
 ## Settings and kv keys
 

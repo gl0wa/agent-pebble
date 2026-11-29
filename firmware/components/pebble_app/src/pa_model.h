@@ -139,6 +139,8 @@ typedef enum {
     PA_CONN_CONNECTED,
     PA_CONN_AUTH_FAILED,
     PA_CONN_UPDATING,
+    PA_CONN_PROVISIONING, /* BLE Wi-Fi setup; detail = "<adv name> <PIN>" */
+    PA_CONN_COUNT
 } pa_conn_t;
 
 /* Bits of pa_model_t.changed. */

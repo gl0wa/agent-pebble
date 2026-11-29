@@ -76,7 +76,7 @@ export class DeviceRegistry {
 
   async provisioning<T>(operation: (devices: Map<string, DeviceRecord>, save: () => void) => Promise<T>): Promise<T> {
     prepareConfig(this.dir);
-    // Keep registry updates and the USB exchange together across CLI processes.
+    // Keep registry updates and the provisioning exchange together across CLI processes.
     const lock = join(this.dir, "provision.lock");
     let fd: number;
     try {
