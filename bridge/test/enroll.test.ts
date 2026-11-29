@@ -6,21 +6,21 @@ import { provision } from "../src/cli/provision.js";
 import { DeviceRegistry, hex } from "../src/device/registry.js";
 
 const usb = vi.hoisted(() => ({ write: vi.fn<(line: string) => string | undefined>(), close: vi.fn() }));
-vi.mock("serialport", () => ({
-  SerialPort: class extends EventEmitter {
-    isOpen = false;
-    open(callback: () => void) { this.isOpen = true; callback(); }
-    close(callback: () => void) { this.isOpen = false; usb.close(); callback(); }
-    write(line: string, callback: () => void) {
-      const response = usb.write(line);
-      callback();
-      if (response !== undefined) {
-        this.emit("data", Buffer.from("I (0) demo: console ready\n"));
-        this.emit("data", Buffer.from(response.slice(0, 8)));
-        this.emit("data", Buffer.from(response.slice(8)));
+vi.mock("../src/cli/serial.js", () => ({
+  openConsolePort: async () => ({
+    serial: new class extends EventEmitter {
+      write(line: string, callback: () => void) {
+        const response = usb.write(line);
+        callback();
+        if (response !== undefined) {
+          this.emit("data", Buffer.from("I (0) demo: console ready\n"));
+          this.emit("data", Buffer.from(response.slice(0, 8)));
+          this.emit("data", Buffer.from(response.slice(8)));
+        }
       }
-    }
-  },
+    }(),
+    close: async () => { usb.close(); },
+  }),
 }));
 
 const label = "pebble-a1b2";

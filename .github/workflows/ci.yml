@@ -34,6 +34,10 @@ jobs:
           cache-dependency-path: bridge/package-lock.json
       - run: npm ci
       - run: npm run typecheck
+      - name: Install socat for USB console tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y socat
       - run: npm test
       - name: Test web flasher serial protocol
         working-directory: web

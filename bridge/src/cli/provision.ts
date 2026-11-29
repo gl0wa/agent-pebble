@@ -2,13 +2,13 @@ import { readFile } from "node:fs/promises";
 import { record, string } from "../core/protocol.js";
 import { DEVICE_ID } from "../device/registry.js";
 import { CliError } from "../config.js";
-import type { SerialPort } from "serialport";
+import { openConsolePort, type ConsolePort } from "./serial.js";
 
 const CONSOLE_TIMEOUT_MS = 2100;
 
 export class DeviceRejected extends CliError {}
 
-function sendCommand(serial: SerialPort, command: string): Promise<Record<string, unknown>> {
+function sendCommand(serial: ConsolePort, command: string): Promise<Record<string, unknown>> {
   validateConsoleCommand(command);
   return new Promise((resolve, reject) => {
     let buffered = "";
@@ -72,17 +72,13 @@ export async function readWifiPassword(file?: string): Promise<string | undefine
 }
 
 export async function withConsole<T>(port: string, action: (send: ConsoleCommand) => Promise<T>): Promise<T> {
-  const { SerialPort } = await import("serialport");
-  const serial = new SerialPort({ path: port, baudRate: 115200, autoOpen: false });
+  const { serial, close } = await openConsolePort(port);
   // The port can report errors asynchronously between commands.
   serial.on("error", () => {});
-  await new Promise<void>((resolve, reject) => {
-    serial.open((error) => error ? reject(new CliError("Could not open the USB console")) : resolve());
-  });
   try {
     return await action((command) => sendCommand(serial, command));
   } finally {
-    if (serial.isOpen) await new Promise<void>((resolve) => serial.close(() => resolve()));
+    await close();
   }
 }
 
