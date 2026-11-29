@@ -3,9 +3,10 @@ import { createConnection, createServer } from "node:net";
 import type { Socket } from "node:net";
 import { join } from "node:path";
 import { CliError, prepareConfig } from "../config.js";
-import { record } from "../core/protocol.js";
+import { integer, record, string } from "../core/protocol.js";
 import type { StateStore } from "../core/state.js";
 import { DEVICE_ID } from "./registry.js";
+import { LOG_LEVELS } from "./server.js";
 import type { DeviceLog, DeviceServer } from "./server.js";
 
 function controlPath(dir: string): string {
@@ -79,7 +80,7 @@ export class LocalControl {
         if (request.command === "state") this.reply(socket, { value: this.state.current });
         else if (request.command === "devices") this.reply(socket, { value: this.devices.devices() });
         else if (request.command === "logs" && typeof request.device === "string" && DEVICE_ID.test(request.device)) {
-          this.followLogs(socket, request.device);
+          this.followLogs(socket, request.device, request);
         } else this.reply(socket, { error: "Unknown bridge control request" });
       } catch {
         this.reply(socket, { error: "Bridge control request failed" });
@@ -92,19 +93,28 @@ export class LocalControl {
     socket.end(JSON.stringify(payload) + "\n");
   }
 
-  private followLogs(socket: Socket, device: string): void {
+  private followLogs(socket: Socket, device: string, request: Record<string, unknown>): void {
     if (!this.devices.devices().some((entry) => entry.id === device)) {
       this.reply(socket, { error: "Device is not registered with this bridge" });
       return;
     }
+    const since = integer(request.since);
+    const level = request.level === undefined ? 0 : LOG_LEVELS.indexOf(string(request.level));
+    const tag = typeof request.tag === "string" ? request.tag : undefined;
+    if (level < 0 || (request.since !== undefined && since === undefined)) {
+      this.reply(socket, { error: "Invalid log filter" });
+      return;
+    }
     socket.setTimeout(0);
     const listener = (id: string, line: DeviceLog) => {
-      if (device !== id) return;
-      if (socket.writableLength > 64 * 1024) socket.destroy();
+      if (device !== id || LOG_LEVELS.indexOf(line.lvl) < level || (tag !== undefined && tag !== line.tag)) return;
+      if (socket.destroyed) return;
+      if (socket.writableLength > 1024 * 1024) socket.destroy();
       else socket.write(JSON.stringify({ value: line }) + "\n");
     };
     this.devices.logs.on("log", listener);
     socket.once("close", () => this.devices.logs.off("log", listener));
+    if (since !== undefined) for (const line of this.devices.replayLogs(device, since)) listener(device, line);
   }
 }
 

@@ -1,4 +1,4 @@
-import { array, integer, PHASES, record, string } from "./protocol.js";
+import { array, integer, NOTICE_KINDS, PHASES, record, string } from "./protocol.js";
 import type { Env, Notice, Phase, Quota, Task } from "./protocol.js";
 
 export function truncate(value: string, maxBytes: number): string {
@@ -54,6 +54,12 @@ export function boundedTask(value: unknown): Task {
       summary: truncate(string(request.summary), 96),
       blocking: request.blocking !== false,
     };
+    const options = array(request.options).slice(0, 4).map(record).flatMap((option) => {
+      const id = string(option.id);
+      const label = truncate(string(option.label), 16);
+      return /^[a-zA-Z0-9_-]{1,24}$/u.test(id) && label ? [{ id, label }] : [];
+    });
+    if (options.length) task.request.options = options;
   }
   return task;
 }
@@ -95,7 +101,7 @@ export function boundedNotice(value: unknown): Notice {
     id: truncate(string(notice.id), 24),
     task: truncate(string(notice.task), 24),
     level: choice(notice.level, ["info", "attention", "error"], "info"),
-    kind: choice(notice.kind, ["completed", "failed", "needs_approval", "needs_input", "limited", "info"], "info"),
+    kind: choice(notice.kind, NOTICE_KINDS, "info"),
     title: truncate(string(notice.title), 64),
     text: truncate(string(notice.text), 96),
     at: integer(notice.at) ?? 0,

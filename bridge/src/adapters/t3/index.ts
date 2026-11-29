@@ -1,18 +1,31 @@
+import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { AdapterEvent, OrchestratorAdapter } from "../adapter.js";
+import { opaqueId } from "../../core/notifications.js";
 import { array, integer, nowSeconds, record, string } from "../../core/protocol.js";
 import { CliError } from "../../config.js";
-import type { Quota } from "../../core/protocol.js";
+import type { DeviceResponse, Quota, RespondError } from "../../core/protocol.js";
 import { activeThreadIds, normaliseThreads, readProvider, readSubagent, readThread } from "./normalise.js";
 import type { ProviderUsage, Subagent, ThreadShell } from "./normalise.js";
-import { describeT3, resolveT3Url, subscribeT3, T3ConnectionError, ticketUrl } from "./rpc.js";
+import { describeT3, dispatchResponse, resolveT3Url, sessionScopes, subscribeT3, T3ConnectionError, ticketUrl } from "./rpc.js";
+import { ThreadRequests } from "./requests.js";
 
 export interface T3Options {
   id: string;
   name: string;
   url?: string;
   token: () => Promise<string>;
+  operateToken?: () => Promise<string | undefined>;
+  delegatedNamespace?: (environmentId: string) => string | undefined;
+  onIdentity?: () => void;
   warn?: (message: string) => void;
+}
+
+interface OperateSession {
+  base: URL;
+  signal: AbortSignal;
+  credential?: { token: string };
+  probe?: Promise<void>;
 }
 
 export class T3Adapter implements OrchestratorAdapter {
@@ -24,12 +37,93 @@ export class T3Adapter implements OrchestratorAdapter {
   private readonly subagents = new Map<string, Map<string, Subagent>>();
   private watched = new Set<string>();
   private readonly providers = new Map<string, ProviderUsage>();
+  private readonly requests = new Map<string, ThreadRequests>();
+  private readonly targets = new Map<string, ThreadShell>();
+  private readonly responding = new Set<string>();
+  private readonly answered = new Set<string>();
+  private operate?: OperateSession;
+  private emit?: (event: AdapterEvent) => void;
 
   constructor(private readonly options: T3Options) {
     this.id = options.id;
   }
 
+  get identity(): string | undefined { return this.environmentId; }
+
+  get namespace(): string { return JSON.stringify([this.id, this.environmentId]); }
+
+  refresh(): void {
+    if (this.emit && this.environmentId) this.publish(this.emit, this.environmentId, false, false);
+  }
+
+  refreshOperate(): void {
+    const operate = this.operate;
+    if (!operate || operate.probe) return;
+    operate.probe = this.probeOperate(operate).finally(() => { operate.probe = undefined; });
+  }
+
+  invalidateOperate(): void {
+    if (!this.operate?.credential) return;
+    this.operate.credential = undefined;
+    this.refresh();
+  }
+
+  async respond(input: DeviceResponse, canSend: () => boolean): Promise<RespondError | undefined> {
+    const operate = this.operate;
+    const credential = operate?.credential;
+    if (!operate || !credential) return "disabled";
+    const { token } = credential;
+    const authorized = () => this.operate === operate && operate.credential === credential;
+    const target = this.targets.get(input.task);
+    const pending = target?.request;
+    if (!target || !pending || opaqueId("r", this.namespace, pending.id) !== input.request) return "expired";
+    const { id: threadId } = target;
+    const { id: requestId } = pending;
+    const key = input.request;
+    const choices = () => this.requests.get(threadId)?.choices(requestId, pending.kind) ?? [];
+    if (this.responding.has(key) || this.answered.has(key)) return "already answered";
+    if (!this.requests.get(threadId)?.isPending(requestId)) return "expired";
+    const choice = choices().find(({ id }) => id === input.option);
+    if (!choice) return "invalid option";
+    this.responding.add(key);
+    try {
+      if (await this.options.operateToken?.() !== token || !authorized()) {
+        return "disabled";
+      }
+      const url = await ticketUrl(operate.base, token, operate.signal);
+      const { decision, answers } = choice;
+      const sent = await dispatchResponse(url, {
+        type: "runtime-request.respond", commandId: randomUUID(), threadId, requestId, decision, answers,
+      }, operate.signal, async () => await this.options.operateToken?.() === token && authorized() && canSend() &&
+        this.targets.get(input.task)?.request?.id === requestId && choices().includes(choice));
+      if (!sent) return "expired";
+      if (this.targets.get(input.task)?.request?.id === requestId) this.answered.add(key);
+      this.refresh();
+    } catch {
+      if (!choices().length || this.targets.get(input.task)?.request?.id !== requestId) return "expired";
+      this.refreshOperate();
+      return "dispatch failed";
+    } finally {
+      this.responding.delete(key);
+    }
+  }
+
+  private async probeOperate(operate: OperateSession): Promise<void> {
+    let authorized: string | undefined;
+    try {
+      const token = await this.options.operateToken?.();
+      if (token && (await sessionScopes(operate.base, token, operate.signal)).includes("orchestration:operate") &&
+        token === await this.options.operateToken?.()) authorized = token;
+    } catch {
+      // Scope validation fails closed. Read-only activity remains available.
+    }
+    if (this.operate !== operate || operate.signal.aborted || operate.credential?.token === authorized) return;
+    operate.credential = authorized ? { token: authorized } : undefined;
+    this.refresh();
+  }
+
   async run(emit: (event: AdapterEvent) => void, signal: AbortSignal): Promise<void> {
+    this.emit = emit;
     const env = (online: boolean) => emit({
       kind: "snapshot",
       envs: [{ id: this.id, name: this.options.name, kind: "t3", online }],
@@ -38,6 +132,8 @@ export class T3Adapter implements OrchestratorAdapter {
     let lastFailure: string | undefined;
     env(false);
     while (!signal.aborted) {
+      const connection = new AbortController();
+      const connectionSignal = AbortSignal.any([signal, connection.signal]);
       try {
         const base = await resolveT3Url(this.options.url);
         const identity = await describeT3(base, signal);
@@ -47,16 +143,33 @@ export class T3Adapter implements OrchestratorAdapter {
           this.threads.clear();
           this.subagents.clear();
           this.providers.clear();
+          this.answered.clear();
           emit({ kind: "snapshot", tasks: [], quotas: [] });
         }
-        this.environmentId = identity;
+        if (this.environmentId !== identity) {
+          this.environmentId = identity;
+          this.options.onIdentity?.();
+        }
 
-        const url = await ticketUrl(base, await this.options.token(), signal);
+        const readToken = await this.options.token();
+        const scopes = await sessionScopes(base, readToken, signal);
+        if (scopes.length !== 1 || scopes[0] !== "orchestration:read") {
+          throw new T3ConnectionError("Subscriptions require an orchestration:read-only T3 session");
+        }
+        const url = await ticketUrl(base, readToken, signal);
         await subscribeT3({
           url, signal, cursor: this.cursor,
           threadIds: () => this.watched,
           threadChunk: (threadId, values) => {
-            if (this.updateSubagents(threadId, values)) this.publish(emit, identity, false, false);
+            const changed = this.updateSubagents(threadId, values);
+            if (this.options.operateToken) {
+              if (values) {
+                const requests = this.requests.get(threadId) ?? new ThreadRequests();
+                requests.update(values);
+                this.requests.set(threadId, requests);
+              } else this.requests.delete(threadId);
+            }
+            if (changed || this.options.operateToken) this.publish(emit, identity, false, false);
           },
           chunk: (channel, values) => {
             if (channel === "config") {
@@ -97,10 +210,16 @@ export class T3Adapter implements OrchestratorAdapter {
             }
             if (changed || synchronized) {
               this.watched = new Set(activeThreadIds(this.threads, this.watched));
+              for (const id of this.requests.keys()) if (!this.watched.has(id)) this.requests.delete(id);
               const pruned = this.pruneSubagents(nowSeconds());
               if (changed || pruned) this.publish(emit, identity, false, baseline);
             }
             if (synchronized) {
+              if (this.options.operateToken && !this.operate &&
+                  ["127.0.0.1", "[::1]", "localhost"].includes(base.hostname)) {
+                this.operate = { base, signal: connectionSignal };
+                this.refreshOperate();
+              }
               env(true);
               backoff = 1000;
               lastFailure = undefined;
@@ -108,9 +227,12 @@ export class T3Adapter implements OrchestratorAdapter {
           },
         });
       } catch (error) {
+        connection.abort();
+        this.operate = undefined;
+        this.requests.clear();
         if (signal.aborted) break;
         this.watched.clear();
-        if (this.pruneSubagents(nowSeconds()) && this.environmentId) {
+        if ((this.pruneSubagents(nowSeconds()) || this.options.operateToken) && this.environmentId) {
           this.publish(emit, this.environmentId, false, false);
         }
         env(false);
@@ -120,6 +242,10 @@ export class T3Adapter implements OrchestratorAdapter {
         lastFailure = message;
         await delay(backoff + Math.floor(Math.random() * 250), undefined, { signal }).catch(() => {});
         backoff = Math.min(backoff * 2, 30_000);
+      } finally {
+        connection.abort();
+        this.operate = undefined;
+        this.requests.clear();
       }
     }
   }
@@ -239,12 +365,31 @@ export class T3Adapter implements OrchestratorAdapter {
         }
       }
     }
-    emit({
-      kind: "snapshot", baseline, resync: baseline && !includeQuotas,
-      tasks: normaliseThreads({
-        environmentId: identity, env: this.id, projects: this.projects,
+    const tasks = normaliseThreads({
+        environmentId: identity, env: this.id, namespace: this.namespace,
+        delegatedNamespace: (env) => env === identity ? this.namespace : this.options.delegatedNamespace?.(env),
+        projects: this.projects,
         threads: this.threads, providers: this.providers, subagents: this.subagents, now: nowSeconds(),
-      }),
+    });
+    this.targets.clear();
+    const current = new Set<string>();
+    for (const thread of this.threads.values()) {
+      if (!thread.request) continue;
+      this.targets.set(opaqueId("t", this.namespace, thread.id), thread);
+      current.add(opaqueId("r", this.namespace, thread.request.id));
+    }
+    for (const id of this.answered) if (!current.has(id)) this.answered.delete(id);
+    if (this.operate?.credential) {
+      for (const { task } of tasks) {
+        const thread = this.targets.get(task.id);
+        const pending = thread?.request;
+        if (!thread || !pending || !task.request || pending.userOnly || this.answered.has(task.request.id)) continue;
+        const options = this.requests.get(thread.id)?.choices(pending.id, pending.kind);
+        if (options?.length) task.request.options = options.map(({ id, label }) => ({ id, label }));
+      }
+    }
+    emit({
+      kind: "snapshot", baseline, resync: baseline && !includeQuotas, tasks,
       quotas: includeQuotas ? [...quotaByDriver.values()] : undefined,
     });
   }

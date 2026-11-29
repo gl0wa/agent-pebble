@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -23,19 +23,20 @@ export function prepareConfig(dir: string): void {
   if ((stat.mode & 0o777) !== 0o700) chmodSync(dir, 0o700);
 }
 
-export function writePrivateFile(path: string, contents: string): void {
+export function writePrivateFile(path: string, contents: string, replace = true): void {
   const temporary = join(dirname(path), `.pebble-${randomBytes(12).toString("hex")}.tmp`);
   try {
     writeFileSync(temporary, contents, { mode: 0o600, flag: "wx" });
-    renameSync(temporary, path);
+    if (replace) renameSync(temporary, path);
+    else linkSync(temporary, path);
   } finally {
     rmSync(temporary, { force: true });
   }
 }
 
-export async function readT3Token(): Promise<string> {
+export async function readT3Token(path = t3TokenPath()): Promise<string> {
   try {
-    const file = await open(t3TokenPath(), "r");
+    const file = await open(path, "r");
     try {
       const stat = await file.stat();
       if (!stat.isFile() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0 || stat.size > 8192) {
@@ -48,6 +49,6 @@ export async function readT3Token(): Promise<string> {
       await file.close();
     }
   } catch {
-    throw new CliError("T3 token is missing, invalid or accessible to other users. Run pebble t3-login or check PEBBLE_T3_TOKEN_FILE");
+    throw new CliError("T3 token file is missing, invalid or accessible to other users");
   }
 }

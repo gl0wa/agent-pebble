@@ -1,0 +1,307 @@
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import WebSocket, { WebSocketServer } from "ws";
+import { expect, it, vi } from "vitest";
+import { T3Adapter } from "../src/adapters/t3/index.js";
+import { record } from "../src/core/protocol.js";
+import type { BridgeFrame, Task } from "../src/core/protocol.js";
+import { StateStore } from "../src/core/state.js";
+import { DeviceRegistry } from "../src/device/registry.js";
+import { DeviceServer } from "../src/device/server.js";
+
+const DEVICE = "pebble-a1b2";
+const READ = "synthetic-read";
+const OPERATE = "synthetic-operate";
+const THREAD = "thread-example";
+const approval = { id: "request-approval", kind: "command" };
+const question = { id: "request-question", kind: "user_input" };
+const freeText = { id: "request-text", kind: "user_input" };
+const basicApproval = { id: "request-basic", kind: "file-change" };
+
+async function fixture(config: { enabled?: boolean; token?: string; reject?: boolean } = {}) {
+  const options = { enabled: true, token: OPERATE as string | undefined, reject: false, ...config };
+  const tickets = new Map<string, string>();
+  const credentials: [string, string][] = [];
+  const calls: { credential: string; tag: unknown; payload: unknown }[] = [];
+  const audit: unknown[] = [];
+  const dir = await mkdtemp("/tmp/pebble-respond-");
+  let pending: { id: string; kind: string } | null = approval;
+  let sequence = 0;
+  let shell: ((event: unknown) => void) | undefined;
+  let detail: ((event: unknown) => void) | undefined;
+  const runtime = ({ id, kind }: NonNullable<typeof pending>, status = "pending") => ({
+    id, kind, status, responseCapability: { type: "live" },
+  });
+  const turnItem = ({ id, kind }: NonNullable<typeof pending>) => kind !== "user_input"
+    ? { type: "approval_request", requestId: id, requestKind: kind, options: id === basicApproval.id ? undefined :
+        ["accept", "decline", "acceptForSession", "acceptAlways", "cancel"].map((decision) => ({ decision })) }
+    : { type: "user_input_request", requestId: id, questions: [{
+      id: "colour", question: "Which colour?", options: id === freeText.id ? [] : [
+        { label: "Blue", value: "blue-1" }, { label: "Orange" },
+      ],
+    }] };
+  const thread = () => ({
+    id: THREAD, title: "Arrange the cones", projectId: "synthetic-project", status: "running", pendingRuntimeRequest: pending,
+  });
+  const http = createServer((request, response) => {
+    const path = request.url ?? "";
+    const bearer = (request.headers.authorization ?? "").replace(/^Bearer /u, "");
+    if (bearer) credentials.push([path, bearer]);
+    if (path === "/.well-known/t3/environment") {
+      response.end(JSON.stringify({ environmentId: "synthetic-environment", orchestrationProtocolVersion: 2 }));
+    } else if (path === "/api/auth/session") {
+      response.end(JSON.stringify({ authenticated: true, scopes: [bearer === OPERATE ? "orchestration:operate" : "orchestration:read"] }));
+    } else if (path === "/api/auth/websocket-ticket" && (bearer === READ || bearer === OPERATE)) {
+      const ticket = String(tickets.size + 1);
+      tickets.set(ticket, bearer);
+      response.end(JSON.stringify({ ticket }));
+    } else response.writeHead(401).end();
+  });
+  const t3 = new WebSocketServer({ server: http });
+  t3.on("connection", (socket, request) => {
+    const credential = tickets.get(new URL(request.url ?? "/", "http://localhost").searchParams.get("wsTicket") ?? "") ?? "";
+    socket.on("message", (data) => {
+      const rpc = record(JSON.parse(data.toString()));
+      if (rpc._tag !== "Request") return;
+      calls.push({ credential, tag: rpc.tag, payload: rpc.payload });
+      const send = (...values: unknown[]) => socket.send(JSON.stringify({ _tag: "Chunk", requestId: rpc.id, values }));
+      if (rpc.tag === "orchestration.subscribeShell") {
+        shell = send;
+        send({ kind: "snapshot", snapshot: { snapshotSequence: sequence, threads: [thread()] } }, { kind: "synchronized" });
+      } else if (rpc.tag === "orchestration.subscribeThread") {
+        detail = send;
+        send({ kind: "snapshot", projection: { runtimeRequests: pending ? [runtime(pending)] : [],
+          turnItems: pending ? [turnItem(pending)] : [] } });
+      } else if (rpc.tag === "orchestration.dispatchCommand") {
+        if (options.reject) {
+          socket.send(JSON.stringify({ _tag: "Exit", requestId: rpc.id, exit: { _tag: "Failure", cause: { diagnostic: "Private diagnostic" } } }));
+          return;
+        }
+        socket.send(JSON.stringify({ _tag: "Exit", requestId: rpc.id, exit: { _tag: "Success", value: { sequence: ++sequence } } }));
+      }
+    });
+  });
+  http.listen(0, "127.0.0.1");
+  await once(http, "listening");
+  const info = http.address();
+  if (!info || typeof info === "string") throw new Error("No test T3 address");
+
+  const state = new StateStore();
+  const control = new AbortController();
+  const adapter = new T3Adapter({
+    id: "local", name: "Local", url: `http://127.0.0.1:${info.port}`,
+    token: async () => READ, operateToken: async () => options.enabled ? options.token : undefined,
+  });
+  const registry = new DeviceRegistry(dir);
+  const token = registry.newToken();
+  await registry.provisioning(async (devices, save) => {
+    devices.set(DEVICE, { token });
+    save();
+  });
+  const devices = new DeviceServer(registry, state, (line) => audit.push(JSON.parse(line)), {
+    respond: (input, canSend) => options.enabled ? adapter.respond(input, canSend) : Promise.resolve("disabled"),
+  });
+  const port = await devices.start({ host: "127.0.0.1", port: 0, advertise: false });
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/device`, { headers: { authorization: `Bearer ${token}` } });
+  let current: Task | undefined;
+  const results: Extract<BridgeFrame, { t: "respond.result" }>[] = [];
+  socket.on("message", (data) => {
+    const frame = JSON.parse(data.toString()) as BridgeFrame;
+    if (frame.t === "state") current = frame.tasks[0];
+    else if (frame.t === "task") current = frame.task;
+    else if (frame.t === "task.del") current = undefined;
+    else if (frame.t === "respond.result") results.push(frame);
+  });
+  await once(socket, "open");
+  socket.send(JSON.stringify({ t: "hello", v: 1, device: DEVICE }));
+  const running = adapter.run((event) => devices.publish(state.apply(adapter.id, event)), control.signal);
+
+  return {
+    calls, results, audit, credentials, state, t3,
+    current: () => current,
+    respond: (task: Task, option: string) => socket.send(JSON.stringify({
+      t: "respond", task: task.id, request: task.request?.id, option,
+    })),
+    async revokeDevice() {
+      await registry.provisioning(async (devices, save) => {
+        devices.delete(DEVICE);
+        save();
+      });
+      return { closed: once(socket, "close") };
+    },
+    expire() {
+      if (!pending) throw new Error("No pending request");
+      detail?.({ kind: "event", event: { type: "runtime-request.updated", payload: runtime(pending, "expired") } });
+    },
+    replace(next: typeof pending) {
+      pending = next;
+      if (next) {
+        // T3 can emit the turn item and request in either order.
+        detail?.({ kind: "event", event: { type: "turn-item.updated", payload: turnItem(next) } });
+        detail?.({ kind: "event", event: { type: "runtime-request.updated", payload: runtime(next) } });
+      }
+      shell?.({ kind: "thread.updated", sequence: ++sequence, location: "active", thread: thread() });
+    },
+    async close() {
+      socket.terminate();
+      control.abort();
+      await Promise.all([running, devices.close()]);
+      for (const client of t3.clients) client.terminate();
+      await new Promise<void>((resolve) => t3.close(() => resolve()));
+      await new Promise<void>((resolve) => http.close(() => resolve()));
+      await rm(dir, { force: true, recursive: true });
+    },
+  };
+}
+
+it("dispatches only offered choices via a separate operate connection and audits opaque ids", async () => {
+  const demo = await fixture();
+  try {
+    await vi.waitFor(() => expect(demo.current()?.request?.options).toEqual([
+      { id: "accept", label: "Approve" }, { id: "decline", label: "Deny" }, { id: "always", label: "Always" },
+    ]));
+    const task = demo.current()!;
+    demo.respond(task, "acceptAlways");
+    await vi.waitFor(() => expect(demo.results[0]).toMatchObject({ ok: false, error: "invalid option" }));
+    demo.respond(task, "always");
+    demo.respond(task, "always");
+    await vi.waitFor(() => expect(demo.results.filter(({ ok }) => ok)).toHaveLength(1));
+    expect(demo.results.some((result) => !result.ok && result.error === "already answered")).toBe(true);
+    const dispatched = demo.calls.filter(({ tag }) => tag === "orchestration.dispatchCommand");
+    expect(dispatched).toEqual([{ credential: OPERATE, tag: "orchestration.dispatchCommand", payload: {
+      type: "runtime-request.respond", commandId: expect.stringMatching(/^[a-f0-9-]{36}$/u),
+      threadId: THREAD, requestId: approval.id, decision: "acceptForSession",
+    } }]);
+    expect(demo.calls.filter(({ tag }) => tag !== "orchestration.dispatchCommand").every(({ credential }) => credential === READ)).toBe(true);
+    expect(demo.audit).toContainEqual({
+      t: "respond.audit", at: expect.any(Number), device: DEVICE, task: task.id, option: "always", outcome: "ok",
+    });
+    expect(JSON.stringify(demo.audit)).not.toMatch(/acceptAlways|Arrange the cones|request-approval|synthetic-operate/u);
+    demo.replace(null);
+    await vi.waitFor(() => expect(demo.current()?.request).toBeUndefined());
+    demo.respond(task, "accept");
+    await vi.waitFor(() => expect(demo.results[3]).toMatchObject({ ok: false, error: "expired" }));
+    expect(demo.calls.filter(({ tag }) => tag === "orchestration.dispatchCommand")).toHaveLength(1);
+  } finally {
+    await demo.close();
+  }
+});
+
+it("dispatches a single-choice question with the exact question ID and provider value", async () => {
+  const demo = await fixture();
+  try {
+    await vi.waitFor(() => expect(demo.current()?.request?.options).toBeDefined());
+    demo.replace(question);
+    await vi.waitFor(() => expect(demo.current()?.request?.options?.map(({ label }) => label)).toEqual(["Blue", "Orange"]));
+    const task = demo.current()!;
+    const option = task.request!.options![0]!;
+    expect(option.id).toMatch(/^o_[a-f0-9]{22}$/u);
+    demo.respond(task, option.id);
+    await vi.waitFor(() => expect(demo.results[0]).toMatchObject({ ok: true }));
+    expect(demo.calls.find(({ tag }) => tag === "orchestration.dispatchCommand")?.payload).toEqual({
+      type: "runtime-request.respond", commandId: expect.any(String), threadId: THREAD, requestId: question.id,
+      answers: { colour: "blue-1" },
+    });
+    demo.replace(freeText);
+    await vi.waitFor(() => expect(demo.current()?.request?.id).not.toBe(task.request?.id));
+    expect(demo.current()?.request).toMatchObject({ kind: "question" });
+    expect(demo.current()?.request?.options).toBeUndefined();
+    demo.replace(basicApproval);
+    await vi.waitFor(() => expect(demo.current()?.request?.options?.map(({ id }) => id)).toEqual(["accept", "decline"]));
+  } finally {
+    await demo.close();
+  }
+});
+
+it("rejects expiry seen on the detail stream before the shell catches up", async () => {
+  const demo = await fixture();
+  try {
+    await vi.waitFor(() => expect(demo.current()?.request?.options).toBeDefined());
+    const task = demo.current()!;
+    demo.expire();
+    await vi.waitFor(() => expect(demo.current()?.request?.options).toBeUndefined());
+    demo.respond(task, "accept");
+    await vi.waitFor(() => expect(demo.results[0]).toMatchObject({ ok: false, error: "expired" }));
+    expect(demo.calls.every(({ credential }) => credential === READ)).toBe(true);
+  } finally {
+    await demo.close();
+  }
+});
+
+it("rechecks device pairing before acting on an option from an existing connection", async () => {
+  const demo = await fixture();
+  try {
+    await vi.waitFor(() => expect(demo.current()?.request?.options).toBeDefined());
+    const { closed } = await demo.revokeDevice();
+    demo.respond(demo.current()!, "accept");
+    await expect(closed).resolves.toMatchObject([1008, expect.any(Buffer)]);
+    expect(demo.calls.every(({ credential }) => credential === READ)).toBe(true);
+  } finally {
+    await demo.close();
+  }
+});
+
+it.each([
+  { description: "disabled config", enabled: false, token: OPERATE },
+  { description: "missing operate token", enabled: true, token: undefined },
+  { description: "read-only token substituted for operate", enabled: true, token: READ },
+])("advertises no options and refuses responses with $description", async ({ enabled, token }) => {
+  const demo = await fixture({ enabled, token });
+  try {
+    await vi.waitFor(() => {
+      expect(demo.current()?.request).toBeDefined();
+      expect(demo.state.current.envs[0]?.online).toBe(true);
+      expect(demo.calls.some(({ tag }) => tag === "orchestration.subscribeThread")).toBe(true);
+      if (enabled && token) expect(demo.credentials).toContainEqual(["/api/auth/session", token]);
+    });
+    expect(demo.current()?.request?.options).toBeUndefined();
+    demo.respond(demo.current()!, "accept");
+    await vi.waitFor(() => expect(demo.results[0]).toMatchObject({ ok: false, error: "disabled" }));
+    expect(demo.calls.every(({ credential }) => credential === READ)).toBe(true);
+  } finally {
+    await demo.close();
+  }
+});
+
+it("returns a sanitized error when T3 rejects dispatch and rate-limits device retries", async () => {
+  const demo = await fixture({ reject: true });
+  try {
+    await vi.waitFor(() => expect(demo.current()?.request?.options).toBeDefined());
+    const task = demo.current()!;
+    demo.respond(task, "accept");
+    await vi.waitFor(() => expect(demo.results[0]).toMatchObject({ ok: false, error: "dispatch failed" }));
+    for (let index = 0; index < 6; index++) demo.respond(task, "bogus");
+    await vi.waitFor(() => expect(demo.results.filter((result) => !result.ok && result.error === "rate limited")).toHaveLength(2));
+    expect(JSON.stringify([demo.results, demo.audit])).not.toMatch(/Private diagnostic|bogus/u);
+  } finally {
+    await demo.close();
+  }
+});
+
+it("isolates an offline environment and namespaces ids even when two aliases reach the same T3 server", async () => {
+  const demo = await fixture();
+  const controller = new AbortController();
+  const failing = new T3Adapter({ id: "offline", name: "Offline", url: "http://127.0.0.1:1", token: async () => READ });
+  const address = demo.t3.address();
+  if (!address || typeof address === "string") throw new Error("No test T3 address");
+  const alias = new T3Adapter({
+    id: "alias", name: "Alias", url: `http://127.0.0.1:${address.port}`, token: async () => READ,
+  });
+  const adapters = [failing, alias].map((adapter) => adapter.run((event) => demo.state.apply(adapter.id, event), controller.signal));
+  try {
+    await vi.waitFor(() => expect(demo.state.current.envs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "offline", online: false }),
+      expect.objectContaining({ id: "local", online: true }),
+      expect.objectContaining({ id: "alias", online: true }),
+    ])));
+    const tasks = demo.state.current.tasks;
+    expect(tasks.map(({ env }) => env).sort()).toEqual(["alias", "local"]);
+    expect(new Set(tasks.map(({ id }) => id)).size).toBe(2);
+    expect(new Set(tasks.map(({ request }) => request?.id)).size).toBe(2);
+  } finally {
+    controller.abort();
+    await Promise.all(adapters);
+    await demo.close();
+  }
+});

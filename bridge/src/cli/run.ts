@@ -1,0 +1,180 @@
+import { watch } from "node:fs";
+import { join } from "node:path";
+import { parseArgs } from "node:util";
+import { ReplayAdapter } from "../adapters/replay.js";
+import { T3Adapter } from "../adapters/t3/index.js";
+import { CliError, prepareConfig, readT3Token, t3TokenPath } from "../config.js";
+import { readConfig, settingsForDevice } from "../core/config.js";
+import type { EnvironmentConfig } from "../core/config.js";
+import { DEVICE_PORT } from "../core/protocol.js";
+import { StateStore } from "../core/state.js";
+import { LocalControl } from "../device/control.js";
+import { storeCrash } from "../device/crashes.js";
+import type { DeviceRegistry } from "../device/registry.js";
+import { DeviceServer } from "../device/server.js";
+
+export function onSignals(controller: AbortController): () => void {
+  const stop = () => controller.abort();
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  return () => {
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
+  };
+}
+
+interface RunningEnvironment {
+  config: EnvironmentConfig;
+  adapter: T3Adapter;
+  stop: AbortController;
+}
+
+export async function run(dir: string, registry: DeviceRegistry, args: string[], warn: (message: string) => void): Promise<void> {
+  const { values } = parseArgs({ args, options: {
+    mock: { type: "string" }, loop: { type: "boolean" }, "t3-url": { type: "string" },
+    listen: { type: "string" }, port: { type: "string" }, "no-mdns": { type: "boolean" },
+  } });
+  if ((values.loop && !values.mock) || (values.mock && values["t3-url"])) {
+    throw new CliError("Use --loop with --mock, or run with --t3-url for a T3 environment");
+  }
+  const port = values.port === undefined ? DEVICE_PORT : Number(values.port);
+  if ((values.port !== undefined && !/^\d+$/u.test(values.port)) || !Number.isInteger(port) || port > 65535) {
+    throw new CliError("Invalid bridge port");
+  }
+
+  prepareConfig(dir);
+  let config = readConfig(dir);
+  let configValid = true;
+  const state = new StateStore();
+  const active = new Map<string, RunningEnvironment>();
+  const jobs = new Set<Promise<void>>();
+  const controller = new AbortController();
+  const removeSignalHandlers = onSignals(controller);
+  const localOperatePath = join(dir, "t3-operate-token");
+  const enabled = () => configValid && config.respond.enabled;
+  const stillEnabled = (environment: EnvironmentConfig) => {
+    try {
+      const latest = readConfig(dir);
+      return latest.respond.enabled && latest.environments.some((entry) => JSON.stringify(entry) === JSON.stringify(environment));
+    } catch {
+      return false;
+    }
+  };
+  const server = new DeviceServer(registry, state, warn, {
+    settings: settingsForDevice(config.device),
+    notifications: config.notifications,
+    crash: (device, frame) => storeCrash(dir, device, frame),
+    respond: async (input, canSend) => {
+      if (!enabled()) return "disabled";
+      const env = state.current.tasks.find(({ id }) => id === input.task)?.env;
+      const target = env && active.get(env);
+      if (!target || !stillEnabled(target.config)) return "disabled";
+      return target.adapter.respond(input, () => enabled() && stillEnabled(target.config) && canSend());
+    },
+  });
+  const control = new LocalControl(dir, state, server);
+  const publish = (source: string, event: Parameters<StateStore["apply"]>[1]) => server.publish(state.apply(source, event));
+  const refreshLineage = () => active.forEach(({ adapter }) => adapter.refresh());
+  const addJob = (job: Promise<void>) => {
+    jobs.add(job);
+    void job.then(() => jobs.delete(job), () => jobs.delete(job));
+  };
+
+  const reconcile = () => {
+    if (values.mock) return;
+    const legacyUrl = values["t3-url"];
+    const desired = legacyUrl ? [{ id: "t3", name: "T3 Code", kind: "t3" as const, url: legacyUrl }] : config.environments;
+    let removed = false;
+    for (const [id, running] of active) {
+      if (desired.some((env) => JSON.stringify(env) === JSON.stringify(running.config))) continue;
+      running.stop.abort();
+      active.delete(id);
+      server.publish(state.remove(id));
+      removed = true;
+    }
+    if (removed) refreshLineage();
+    for (const entry of desired) {
+      if (active.has(entry.id)) continue;
+      const stop = new AbortController();
+      const readPath = entry.tokenFile ?? (entry.url && !legacyUrl ? join(dir, `${entry.id}-token`) : t3TokenPath());
+      const readOperate = () => readT3Token(localOperatePath).catch(() => undefined);
+      const adapter = new T3Adapter({
+        ...entry, warn,
+        token: async () => {
+          const token = await readT3Token(readPath);
+          if (readPath === localOperatePath || token === await readOperate()) {
+            throw new CliError("Subscriptions need a separate read-only T3 credential");
+          }
+          return token;
+        },
+        operateToken: entry.url ? undefined : () => enabled() && stillEnabled(entry) ? readOperate() : Promise.resolve(undefined),
+        delegatedNamespace: (identity) => {
+          const matches = [...active.values()].filter(({ adapter }) => adapter.identity === identity);
+          return matches.length === 1 ? matches[0]?.adapter.namespace : undefined;
+        },
+        onIdentity: refreshLineage,
+      });
+      active.set(entry.id, { config: entry, adapter, stop });
+      addJob(adapter.run((event) => {
+        if (!stop.signal.aborted) publish(entry.id, event);
+      }, stop.signal).catch(() => {
+        if (!stop.signal.aborted) {
+          warn(`[${entry.id}] T3 adapter stopped unexpectedly`);
+          publish(entry.id, { kind: "snapshot", envs: [{ id: entry.id, name: entry.name, kind: entry.kind, online: false }] });
+        }
+      }));
+    }
+  };
+  const refreshCredentials = () => active.forEach(({ adapter }) => adapter.refreshOperate());
+  const reload = () => {
+    try {
+      config = readConfig(dir);
+    } catch (error) {
+      if (configValid) warn(error instanceof CliError ? error.message : "Could not reload config.json");
+      configValid = false;
+      active.forEach(({ adapter }) => adapter.invalidateOperate());
+      return;
+    }
+    configValid = true;
+    if (!enabled()) active.forEach(({ adapter }) => adapter.invalidateOperate());
+    server.configure(settingsForDevice(config.device), config.notifications);
+    reconcile();
+    refreshCredentials();
+  };
+  let watcher: ReturnType<typeof watch> | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  let reloadTimer: NodeJS.Timeout | undefined;
+  try {
+    await control.start();
+    const bound = await server.start({ host: values.listen, port, advertise: !values["no-mdns"] });
+    const stopped = controller.signal.aborted ? Promise.resolve() : new Promise<void>((resolve) =>
+      controller.signal.addEventListener("abort", () => resolve(), { once: true }));
+    watcher = watch(dir, (_event, name) => {
+      if (name === "t3-operate-token") {
+        active.forEach(({ adapter }) => adapter.invalidateOperate());
+        refreshCredentials();
+      }
+      if (name !== null && name !== "config.json") return;
+      clearTimeout(reloadTimer);
+      reloadTimer = setTimeout(reload, 50);
+    });
+    watcher.on("error", () => warn("Config directory watcher failed"));
+    timer = setInterval(refreshCredentials, 15_000);
+    process.stdout.write(`AgentPebble bridge listening on port ${bound}\n`);
+    reconcile();
+    if (values.mock) {
+      const replay = new ReplayAdapter(values.mock, values.loop);
+      await Promise.race([stopped, replay.run((event) => publish(replay.id, event), controller.signal).then(() => stopped)]);
+    } else {
+      await stopped;
+    }
+  } finally {
+    watcher?.close();
+    clearTimeout(timer);
+    clearTimeout(reloadTimer);
+    controller.abort();
+    active.forEach(({ stop }) => stop.abort());
+    await Promise.allSettled([control.close(), server.close(), ...jobs]);
+    removeSignalHandlers();
+  }
+}

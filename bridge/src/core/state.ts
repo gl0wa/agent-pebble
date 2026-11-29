@@ -35,6 +35,11 @@ export class StateStore {
     return this.state;
   }
 
+  remove(source: string): BridgeFrame[] {
+    this.sources.delete(source);
+    return this.refresh();
+  }
+
   apply(source: string, event: AdapterEvent): BridgeFrame[] {
     if (event.kind === "notify") return [boundedNotice(event.notice)];
     const now = this.now();

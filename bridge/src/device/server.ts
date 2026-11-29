@@ -5,9 +5,9 @@ import Bonjour from "bonjour-service";
 import WebSocket, { WebSocketServer } from "ws";
 import { truncate } from "../core/limits.js";
 import {
-  BRIDGE_VERSION, DEVICE_PATH, DEVICE_PORT, FRAME_BYTES, integer, nowSeconds, PROTOCOL_VERSION, record, string,
+  BRIDGE_VERSION, clockFields, DEVICE_PATH, DEVICE_PORT, FRAME_BYTES, integer, nowSeconds, PROTOCOL_VERSION, record, string,
 } from "../core/protocol.js";
-import type { BridgeFrame } from "../core/protocol.js";
+import type { BridgeFrame, DeviceResponse, DeviceSettings, Notice, RespondError, Task } from "../core/protocol.js";
 import type { StateStore } from "../core/state.js";
 import { DeviceRegistry } from "./registry.js";
 
@@ -23,6 +23,8 @@ interface DeviceSession {
   lastSeen: number;
   logWindow: number;
   logCount: number;
+  crash: boolean;
+  offers: Map<string, NonNullable<Task["request"]>>;
 }
 
 export interface DeviceStatus {
@@ -50,6 +52,17 @@ export interface DeviceLog {
   msg: string;
 }
 
+interface ServerOptions {
+  settings?: DeviceSettings;
+  notifications?: Notice["kind"][];
+  crash?: (device: string, frame: Record<string, unknown>) => void;
+  respond?: (input: DeviceResponse, canSend: () => boolean) => Promise<RespondError | undefined>;
+}
+
+export const LOG_LEVELS = ["V", "D", "I", "W", "E"];
+const LOG_CAPACITY = 512;
+const WIRE_ID = /^[a-zA-Z0-9_-]{1,24}$/u;
+
 function send(socket: WebSocket, frame: BridgeFrame): void {
   if (socket.readyState !== WebSocket.OPEN) return;
   const json = JSON.stringify(frame);
@@ -62,6 +75,9 @@ export class DeviceServer {
   private readonly http = createServer((_req, res) => res.writeHead(404).end());
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: FRAME_BYTES });
   private readonly sessions = new Map<WebSocket, DeviceSession>();
+  private readonly responseRates = new Map<string, { started: number; count: number }>();
+  private readonly history: ({ id: string; line: DeviceLog } | undefined)[] = new Array(LOG_CAPACITY);
+  private logIndex = 0;
   readonly logs = new EventEmitter<{ log: [id: string, line: DeviceLog] }>();
   private advertisement?: Bonjour;
   private timer?: NodeJS.Timeout;
@@ -70,6 +86,7 @@ export class DeviceServer {
     private readonly registry: DeviceRegistry,
     private readonly state: StateStore,
     private readonly warn: (message: string) => void = () => {},
+    private readonly options: ServerOptions = {},
   ) {
     this.http.on("upgrade", (request, socket, head) => {
       if (request.url?.split("?")[0] !== DEVICE_PATH) {
@@ -91,7 +108,10 @@ export class DeviceServer {
 
       const host = request.socket.remoteAddress?.replace(/^::ffff:/u, "");
       this.wss.handleUpgrade(request, socket, head, (client) => {
-        this.connect(client, { id, auth, host, hello: false, focus: null, lastSeen: Date.now(), logWindow: 0, logCount: 0 });
+        this.connect(client, {
+          id, auth, host, hello: false, focus: null, lastSeen: Date.now(), logWindow: 0, logCount: 0,
+          crash: false, offers: new Map(),
+        });
       });
     });
   }
@@ -143,8 +163,20 @@ export class DeviceServer {
       }
     }
     for (const frame of frames) {
-      for (const socket of this.sessions.keys()) send(socket, frame);
+      if (frame.t === "notify" && this.options.notifications && !this.options.notifications.includes(frame.kind)) continue;
+      for (const [socket, session] of this.sessions) this.sendTo(socket, session, frame);
     }
+  }
+
+  configure(settings: DeviceSettings, notifications: Notice["kind"][]): void {
+    this.options.settings = settings;
+    this.options.notifications = notifications;
+    this.publish([{ t: "settings", values: settings }]);
+  }
+
+  replayLogs(device: string, since: number): DeviceLog[] {
+    return [...this.history.slice(this.logIndex), ...this.history.slice(0, this.logIndex)]
+      .flatMap((entry) => entry?.id === device && entry.line.at >= since ? [entry.line] : []);
   }
 
   devices(): DeviceStatus[] {
@@ -175,8 +207,20 @@ export class DeviceServer {
         // Ignore malformed JSON and unknown device frames.
       }
     });
-    send(socket, { t: "hello", v: PROTOCOL_VERSION, bridge: BRIDGE_VERSION, now: nowSeconds(), envs: this.state.current.envs });
-    send(socket, this.state.current);
+    send(socket, { t: "hello", v: PROTOCOL_VERSION, bridge: BRIDGE_VERSION, ...clockFields(), envs: this.state.current.envs });
+    this.sendTo(socket, session, this.state.current);
+    if (this.options.settings) send(socket, { t: "settings", values: this.options.settings });
+  }
+
+  private sendTo(socket: WebSocket, session: DeviceSession, frame: BridgeFrame): void {
+    if (frame.t === "state") session.offers.clear();
+    if (frame.t === "task.del") session.offers.delete(frame.id);
+    const tasks = frame.t === "state" ? frame.tasks : frame.t === "task" ? [frame.task] : [];
+    for (const { id, request } of tasks) {
+      if (request?.options?.length) session.offers.set(id, request);
+      else session.offers.delete(id);
+    }
+    send(socket, frame);
   }
 
   private receive(socket: WebSocket, session: DeviceSession, frame: Record<string, unknown>): void {
@@ -198,6 +242,18 @@ export class DeviceServer {
       }
     } else if (frame.t === "log") {
       this.log(session, frame);
+    } else if (frame.t === "crash") {
+      if (!session.crash && this.authenticated(session)) {
+        session.crash = true;
+        try { this.options.crash?.(session.id, frame); } catch { this.warn("Could not save a device crash report"); }
+      }
+    } else if (frame.t === "respond") {
+      const task = string(frame.task);
+      const request = string(frame.request);
+      const option = string(frame.option);
+      if (WIRE_ID.test(task) && WIRE_ID.test(request) && WIRE_ID.test(option)) {
+        void this.respond(socket, session, { task, request, option });
+      }
     } else if (frame.t === "status") {
       const batt = integer(frame.batt);
       session.status = {
@@ -213,19 +269,67 @@ export class DeviceServer {
     session.lastSeen = Date.now();
   }
 
+  private authenticated(session: DeviceSession): boolean {
+    try { return this.registry.authenticate(session.auth) === session.id; } catch { return false; }
+  }
+
+  private async respond(socket: WebSocket, session: DeviceSession, input: DeviceResponse): Promise<void> {
+    if (!this.authenticated(session)) {
+      socket.close(1008, "Device pairing revoked");
+      return;
+    }
+    const rate = this.responseRates.get(session.id) ?? { started: 0, count: 0 };
+    if (Date.now() - rate.started >= 10_000) {
+      rate.started = Date.now();
+      rate.count = 0;
+    }
+    this.responseRates.set(session.id, rate);
+    const live = () => this.state.current.tasks.find(({ id }) => id === input.task)?.request;
+    const offered = session.offers.get(input.task);
+    const validOption = offered?.id === input.request && offered.options?.some(({ id }) => id === input.option);
+    const canSend = () => validOption === true && socket.readyState === WebSocket.OPEN && this.authenticated(session) &&
+      session.offers.get(input.task)?.id === input.request && live()?.id === input.request &&
+      live()?.options?.some(({ id }) => id === input.option) === true;
+    let error: RespondError | undefined;
+    const attempt = ++rate.count;
+    if (attempt > 5) error = "rate limited";
+    else if (live()?.id !== input.request) error = "expired";
+    else if (live()?.options?.length && !validOption) error = "invalid option";
+    else {
+      try {
+        error = this.options.respond ? await this.options.respond(input, canSend) : "disabled";
+      } catch {
+        error = "dispatch failed";
+      }
+    }
+    // Bound audit output even when a paired device sends a burst of bad frames.
+    if (attempt <= 6) this.warn(JSON.stringify({
+      t: "respond.audit", at: nowSeconds(), device: session.id,
+      task: live()?.id === input.request || offered?.id === input.request ? input.task : undefined,
+      option: validOption ? input.option : undefined, outcome: error ?? "ok",
+    }));
+    send(socket, error
+      ? { t: "respond.result", request: input.request, ok: false, error }
+      : { t: "respond.result", request: input.request, ok: true });
+  }
+
   private log(session: DeviceSession, frame: Record<string, unknown>): void {
     const now = nowSeconds();
     if (session.logWindow !== now) {
       session.logWindow = now;
       session.logCount = 0;
     }
-    if (++session.logCount > 20 || typeof frame.msg !== "string" || !this.logs.listenerCount("log")) return;
-    this.logs.emit("log", session.id, {
+    if (++session.logCount > 20 || typeof frame.msg !== "string") return;
+    const level = string(frame.lvl).toUpperCase();
+    const line = {
       at: now,
-      lvl: truncate(string(frame.lvl, "I"), 1),
+      lvl: LOG_LEVELS.includes(level) ? level : "I",
       tag: truncate(string(frame.tag).replace(/[a-f0-9]{64}/giu, "[redacted]"), 32),
       msg: truncate(frame.msg.replace(/[a-f0-9]{64}/giu, "[redacted]"), 512),
-    });
+    };
+    this.history[this.logIndex] = { id: session.id, line };
+    this.logIndex = (this.logIndex + 1) % LOG_CAPACITY;
+    this.logs.emit("log", session.id, line);
   }
 
   private ping(): void {
@@ -237,7 +341,8 @@ export class DeviceServer {
       this.warn("Could not reload the device registry");
       return;
     }
-    const frame = { t: "ping", now: nowSeconds() } as const;
+    for (const [id, rate] of this.responseRates) if (Date.now() - rate.started >= 10_000) this.responseRates.delete(id);
+    const frame = { t: "ping", ...clockFields() } as const;
     for (const [socket, session] of this.sessions) {
       if (Date.now() - session.lastSeen >= 45_000 || this.registry.authenticate(session.auth, devices) !== session.id) {
         socket.terminate();

@@ -12,6 +12,8 @@ it("resumes the shell and follows subagent details only while their thread is ac
   const http = createServer((request, response) => {
     if (request.url === "/.well-known/t3/environment" && request.method === "GET") {
       response.end(JSON.stringify({ environmentId: "synthetic", orchestrationProtocolVersion: 2 }));
+    } else if (request.url === "/api/auth/session" && request.method === "GET") {
+      response.end(JSON.stringify({ authenticated: true, scopes: ["orchestration:read"] }));
     } else if (request.url === "/api/auth/websocket-ticket" && request.method === "POST") {
       seenHeaders.push([request.headers.authorization, request.headers["x-t3-orchestration-protocol"]]);
       response.end(JSON.stringify({ ticket: `test-ticket-${++tickets}` }));

@@ -111,3 +111,29 @@ it("does not remove an existing regular control socket path", async () => {
     await rm(unrelated, { recursive: true, force: true });
   }
 });
+
+it("replays prior log entries using the same level and tag filters as live logs", async () => {
+  const control = new LocalControl(dir, state, server);
+  const controller = new AbortController();
+  const socket = new WebSocket(url, { headers: { authorization: `Bearer ${token}` } });
+  try {
+    await control.start();
+    await once(socket, "open");
+    socket.send(JSON.stringify({ t: "hello", v: 1, device }));
+    const log = (lvl: string, tag: string, msg: string) => socket.send(JSON.stringify({ t: "log", lvl, tag, msg }));
+    log("I", "wifi", "Below the selected level");
+    log("E", "other", "Different tag");
+    log("W", "wifi", "Replayed line");
+    await vi.waitFor(() => expect(server.replayLogs(device, 0)).toHaveLength(3));
+    const stream = controlRequest(dir, { command: "logs", device, level: "W", tag: "wifi", since: 0 }, controller.signal);
+    expect(await stream.next()).toMatchObject({ value: { lvl: "W", msg: "Replayed line" } });
+    log("E", "wifi", "Live line");
+    expect(await stream.next()).toMatchObject({ value: { lvl: "E", msg: "Live line" } });
+    controller.abort();
+    await stream.return(undefined);
+  } finally {
+    controller.abort();
+    socket.terminate();
+    await control.close();
+  }
+});

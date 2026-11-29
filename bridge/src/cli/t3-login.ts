@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { CliError, configDir, prepareConfig, t3TokenPath, writePrivateFile } from "../config.js";
 
@@ -41,11 +41,17 @@ function findT3(): Invocation {
   throw new CliError("T3 CLI was not found. Open T3 Code to install its CLI shim, or put t3 on PATH.");
 }
 
-export async function t3Login(): Promise<void> {
+export async function t3Login(operate = false): Promise<void> {
+  const operatePath = join(configDir(), "t3-operate-token");
+  const output = operate ? operatePath : t3TokenPath();
+  if (!operate && resolve(output) === resolve(operatePath)) {
+    throw new CliError("The read-only session requires a separate file from t3-operate-token");
+  }
   const invocation = findT3();
   prepareConfig(configDir());
-  const args = ["auth", "session", "issue", "--scope", "orchestration:read",
-    "--label", "agent-pebble-bridge", "--ttl", "30d", "--token-only"];
+  const scope = operate ? "orchestration:operate" : "orchestration:read";
+  const args = ["auth", "session", "issue", "--scope", scope,
+    "--label", operate ? "agent-pebble-respond" : "agent-pebble-bridge", "--ttl", "30d", "--token-only"];
   let token: string;
   try {
     const { stdout } = await promisify(execFile)(invocation.executable, [...invocation.args, ...args], {
@@ -54,7 +60,7 @@ export async function t3Login(): Promise<void> {
     token = stdout.trim();
     if (!/^[A-Za-z0-9._~+/=-]+$/u.test(token)) throw new Error();
   } catch {
-    throw new CliError("T3 did not issue a read-only session. Check that the T3 CLI is installed and uses the expected profile.");
+    throw new CliError("T3 did not issue the requested session. Check that the T3 CLI is installed and uses the expected profile.");
   }
-  writePrivateFile(t3TokenPath(), token + "\n");
+  writePrivateFile(output, token + "\n");
 }
