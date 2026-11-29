@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AgentPebble · Bridge settings</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to settings</a>
+  <header class="masthead">
+    <div class="shell masthead-inner">
+      <a class="brand" href="#main"><span class="pebble" aria-hidden="true"></span>AgentPebble</a>
+      <span class="local">Local settings</span>
+    </div>
+  </header>
+  <main class="shell" id="main" tabindex="-1">
+    <p id="auth" class="panel auth" role="status">Opening settings…</p>
+    <div id="app" class="layout" hidden>
+      <aside>
+        <nav aria-label="Settings sections">
+          <a href="#overview" aria-current="location">Overview</a>
+          <a href="#display">Display and sound</a>
+          <a href="#devices">Devices</a>
+          <a href="#environments">Environments</a>
+          <a href="#features">Features</a>
+          <a href="#logs">Logs and crashes</a>
+        </nav>
+      </aside>
+      <div class="content">
+        <div class="page-heading">
+          <h1>Bridge settings</h1>
+          <p>Manage your bridge, agent environments and connected Pebbles.</p>
+        </div>
+        <p id="notice" class="notice" role="status" hidden></p>
+        <section id="overview" aria-labelledby="overview-title">
+          <div class="section-heading">
+            <h2 id="overview-title">Overview</h2>
+            <div id="bridge-state" class="pill"></div>
+          </div>
+          <div class="dashboard">
+            <article class="panel">
+              <h3>Environments</h3>
+              <div id="overview-envs" class="rows"></div>
+            </article>
+            <article class="panel">
+              <h3>Plan quotas</h3>
+              <div id="quotas" class="rows"></div>
+            </article>
+            <article class="panel wide">
+              <h3>Device telemetry</h3>
+              <div id="telemetry" class="rows"></div>
+            </article>
+          </div>
+        </section>
+        <section id="display" aria-labelledby="display-title">
+          <div class="section-heading">
+            <div><h2 id="display-title">Display and sound</h2><p>Saved settings apply to connected devices automatically.</p></div>
+          </div>
+          <form id="display-form" class="panel">
+            <div class="toolbar">
+              <label for="preset">Preset</label>
+              <select id="preset">
+                <option value="">Custom</option><option value="desk">Desk</option>
+                <option value="night">Night</option><option value="battery">Battery saver</option>
+              </select>
+            </div>
+            <div class="fields">
+              <label>Dim after (seconds)<input name="dim_s" type="number" min="0" max="65535" required><small>0 disables dimming.</small></label>
+              <label>Turn screen off after (seconds)<input name="off_s" type="number" min="0" max="65535" required><small>0 keeps the screen on.</small></label>
+              <label>Brightness (%)<input name="brightness" type="number" min="1" max="100" required></label>
+              <label>Volume (%)<input name="volume" type="number" min="0" max="100" required></label>
+              <label>Quiet hours start<input name="quiet_start" type="time" required></label>
+              <label>Quiet hours end<input name="quiet_end" type="time" required></label>
+            </div>
+            <p class="muted">Quiet hours follow the bridge’s time zone. Equal times disable them.</p>
+            <div class="checks">
+              <label><input name="ambient" type="checkbox"> Ambient clock</label>
+              <label><input name="sound" type="checkbox"> Sound cues</label>
+              <label><input name="pickup_wake" type="checkbox"> Pick-up wake</label>
+            </div>
+            <button class="primary">Save display and sound</button>
+          </form>
+        </section>
+        <section id="devices" aria-labelledby="devices-title">
+          <div class="section-heading"><h2 id="devices-title">Devices</h2></div>
+          <div id="device-list" class="cards"></div>
+          <details class="panel">
+            <summary>Enroll a device over USB</summary>
+            <p>Connect your Pebble with a data-capable USB cable. Close any serial monitor, then run this from the bridge directory and follow the prompts.</p>
+            <pre>bin/pebble enroll --port &lt;tty&gt;</pre>
+          </details>
+        </section>
+        <section id="environments" aria-labelledby="environments-title">
+          <div class="section-heading"><h2 id="environments-title">Environments</h2></div>
+          <div id="environment-list" class="cards"></div>
+          <form id="pair-form" method="post" action="/api/environments/pair" class="panel">
+            <h3>Pair a remote T3 environment</h3>
+            <p>In T3 Code, open Settings → Sharing &amp; access and copy a single-use pairing code for the scope below.</p>
+            <div class="fields">
+              <label>Environment ID<input name="id" required maxlength="16" placeholder="devbox"></label>
+              <label>Display name <small>Optional</small><input name="name" maxlength="32"></label>
+              <label>T3 URL<input name="url" type="url" required placeholder="https://devbox.example.net"></label>
+              <label>Pairing scope<select name="scope"><option value="read">Read</option><option value="operate">Operate</option></select></label>
+              <label>Single-use pairing code<input name="code" type="password" required maxlength="4096" autocomplete="off" spellcheck="false"></label>
+            </div>
+            <button class="primary">Pair environment</button>
+          </form>
+          <form id="import-form" class="panel">
+            <h3>Import linked environments <span class="subtle">Experimental</span></h3>
+            <p class="warning">Import uses existing full-access links from the local T3 server to create scoped AgentPebble sessions. Enable Linked environments in T3 Labs on both ends first.</p>
+            <div class="checks">
+              <label><input id="linked-enabled" type="checkbox"> Enable linked import</label>
+              <label><input name="operate" type="checkbox"> Also pair operate sessions</label>
+            </div>
+            <button id="import-button" class="secondary">Import linked environments</button>
+          </form>
+        </section>
+        <section id="features" aria-labelledby="features-title">
+          <div class="section-heading"><h2 id="features-title">Features</h2></div>
+          <div class="dashboard">
+            <article class="panel">
+              <h3>Respond from a device</h3>
+              <p>Allows held confirmations for one-time approvals and single-choice answers. Each device needs the Respond grant, and T3 needs a separate operate credential.</p>
+              <label class="check"><input id="respond-enabled" type="checkbox"> Enable device responses</label>
+            </article>
+            <article class="panel">
+              <h3>Local voice</h3>
+              <p>Transcribe on the bridge. Sending replies, answers or new tasks also needs the device’s Voice grant and a T3 operate credential.</p>
+              <label class="check"><input id="voice-enabled" type="checkbox"> Enable voice</label>
+              <p id="model-state"></p>
+              <div class="operation">
+                <button id="voice-setup" type="button" class="secondary">Set up voice model</button>
+                <progress id="voice-progress" max="100" aria-label="Voice model installation" hidden></progress>
+                <span id="voice-result" role="status"></span>
+              </div>
+            </article>
+            <article class="panel wide">
+              <h3>Standalone adapters</h3>
+              <p>Hooks forward Claude Code and Codex CLI activity to the bridge. In Codex, approve new hooks in <code>/hooks</code>.</p>
+              <div id="adapter-list" class="rows"></div>
+            </article>
+            <article class="panel">
+              <h3>Codex app-server quotas</h3>
+              <p>Uses the bridge host’s Codex CLI login, independently of the activity adapter.</p>
+              <label>Quota source<select id="codex-quota"><option value="auto">Automatic</option><option value="on">Enabled</option><option value="off">Disabled</option></select></label>
+              <p id="codex-state"></p>
+            </article>
+            <article class="panel">
+              <h3>Firmware signing key</h3>
+              <p id="key-state"></p>
+              <p>OTA requires an image signed for the device’s enrolled firmware key.</p>
+            </article>
+          </div>
+        </section>
+        <section id="logs" aria-labelledby="logs-title">
+          <div class="section-heading"><h2 id="logs-title">Logs and crashes</h2></div>
+          <div class="cards">
+            <form id="log-form" class="panel">
+              <h3>Device log tail</h3>
+              <div class="fields">
+                <label>Device<select id="log-device" required></select></label>
+                <label>Minimum level<select name="level"><option value="V">Verbose</option><option value="D">Debug</option><option value="I">Info</option><option value="W">Warning</option><option value="E">Error</option></select></label>
+                <label>Tag <small>Exact match</small><input name="tag" maxlength="80"></label>
+              </div>
+              <div class="toolbar"><button id="log-follow" class="secondary">Follow logs</button><button id="log-stop" type="button" class="secondary" disabled>Stop</button><span id="log-state" role="status"></span></div>
+              <pre id="log-output" tabindex="0" aria-label="Device log lines"></pre>
+            </form>
+            <article class="panel">
+              <div class="row"><h3>Crash reports</h3><button type="button" id="refresh-crashes" class="secondary">Refresh</button></div>
+              <div id="crash-list" class="rows"></div>
+            </article>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+  <dialog id="confirmation" aria-labelledby="confirm-title" aria-describedby="confirm-detail">
+    <form method="dialog">
+      <h2 id="confirm-title"></h2><p id="confirm-detail"></p>
+      <div class="toolbar"><button class="secondary" value="cancel" autofocus>Cancel</button><button class="primary" value="confirm" id="confirm-action">Continue</button></div>
+    </form>
+  </dialog>
+</body>
+</html>
