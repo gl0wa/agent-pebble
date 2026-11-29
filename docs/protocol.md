@@ -5,7 +5,7 @@ simulator). The bridge normalises one or more orchestrators (T3 Code first) into
 orchestrator-agnostic model. Devices never talk to orchestrators directly and never hold
 orchestrator credentials.
 
-Status: **v1.1 draft**. v1.1 adds `utc_offset`, `settings`, `respond`/`respond.result`, `crash` and `request.options`; every addition is optional. Breaking changes bump `v`. Unknown fields and unknown frame types MUST be
+Status: **v1.2 draft**. v1.2 adds opt-in voice. v1.1 adds `utc_offset`, `settings`, `respond`/`respond.result`, `crash` and `request.options`; every addition is optional. Breaking changes bump `v`. Unknown fields and unknown frame types MUST be
 ignored by both sides (forward compatibility). Unknown enum values MUST be rendered as a neutral
 default (e.g. unknown `phase` → treat as `idle`).
 
@@ -156,3 +156,45 @@ gesture: hold-to-confirm for at least 1 s, never a single tap. The bridge then:
 
 `protocol/fixtures/*.jsonl` hold scenario streams: one frame per line, each optionally prefixed by a delay.
 `{"after_ms":500,"frame":{…}}` is used by the simulator, by bridge mock mode and by tests.
+
+## Voice (v1.2, opt-in)
+
+Push-to-talk from the device. Audio is transcribed **on the bridge host**; nothing goes to a cloud service unless
+the user configures one. An action that changes orchestrator state (reply, answer, new task) needs the bridge's
+operate credential and a hold-to-confirm on the device **after** the user has seen the transcript.
+
+The bridge advertises support in `hello`: `"voice":{"stt":true,"tts":true,"actions":["reply","answer","status","new"]}`.
+Without that field, the device hides its mic button.
+
+### Audio transport
+- The voice session's audio uses **binary WebSocket frames**: raw PCM, 16-bit signed little-endian, mono,
+  16 kHz, at most 4096 bytes per frame. Only one voice session and one playback stream can exist at a time, so binary
+  frames need no header. Device → bridge binary frames always belong to the open voice session. Bridge → device
+  binary frames always belong to the current `audio.start` stream.
+- A recording lasts at most 30 s, after which the device ends it. The bridge drops sessions that have been idle for more than 5 s.
+
+### Device → bridge
+| Frame | Meaning |
+|---|---|
+| `{"t":"voice.start","id":"v_1","mode":"auto","task":"t_9f2c"}` | Starts recording. `mode` is `auto`, `reply`, `answer`, `status` or `new`. `task` is the focused task, if any. |
+| *(binary PCM frames)* | Audio. |
+| `{"t":"voice.end","id":"v_1"}` / `{"t":"voice.cancel","id":"v_1"}` | Released, or cancelled. |
+| `{"t":"voice.confirm","id":"v_1","action":"send","project":"p_2"}` | Sent after the hold-to-confirm. `action` is one of the offered action ids. `project` is required for `new`. |
+
+### Bridge → device
+| Frame | Meaning |
+|---|---|
+| `{"t":"voice.transcript","id":"v_1","text":"≤ 280","intent":"reply","target":{"task":"t_9f2c","title":"…"},"actions":[{"id":"send","label":"Send"}],"projects":[{"id":"p_2","name":"agent-pebble"}]}` | Shows what the bridge heard and what it will do. `projects` (≤ 6) appears only for `new`. With `intent:"status"`, `actions` is empty: the bridge answers right away with `voice.reply`. |
+| `{"t":"voice.reply","id":"v_1","text":"≤ 280"}` | A spoken or written answer, for status queries. It is followed by an optional audio stream. |
+| `{"t":"voice.result","id":"v_1","ok":true,"text":"Sent to agent-pebble"}` | Result of a confirmed action. On failure, `ok` is false and `error` says why. |
+| `{"t":"audio.start","id":"a_1","rate":16000}` … binary … `{"t":"audio.end","id":"a_1"}` | TTS playback, at most 20 s. |
+
+### Intent resolution (bridge)
+- `mode` other than `auto` → that intent.
+- `auto` with a focused task:
+  - `answer` if the task has a pending free-text question;
+  - otherwise `reply`.
+- `auto` without a focused task:
+  - `status` for questions ("what…", "how much…", "status", "anything need me");
+  - `new` for an utterance starting with "new task" or "start";
+  - otherwise `status`.
