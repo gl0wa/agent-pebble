@@ -3,8 +3,8 @@ import type { AdapterEvent, OrchestratorAdapter } from "../adapter.js";
 import { array, integer, nowSeconds, record, string } from "../../core/protocol.js";
 import { CliError } from "../../config.js";
 import type { Quota } from "../../core/protocol.js";
-import { normaliseThreads, readProvider, readThread } from "./normalise.js";
-import type { ProviderUsage, ThreadShell } from "./normalise.js";
+import { activeThreadIds, normaliseThreads, readProvider, readSubagent, readThread } from "./normalise.js";
+import type { ProviderUsage, Subagent, ThreadShell } from "./normalise.js";
 import { describeT3, resolveT3Url, subscribeT3, T3ConnectionError, ticketUrl } from "./rpc.js";
 
 export interface T3Options {
@@ -21,6 +21,8 @@ export class T3Adapter implements OrchestratorAdapter {
   private environmentId?: string;
   private readonly projects = new Map<string, string>();
   private readonly threads = new Map<string, ThreadShell>();
+  private readonly subagents = new Map<string, Map<string, Subagent>>();
+  private watched = new Set<string>();
   private readonly providers = new Map<string, ProviderUsage>();
 
   constructor(private readonly options: T3Options) {
@@ -43,6 +45,7 @@ export class T3Adapter implements OrchestratorAdapter {
           this.cursor = undefined;
           this.projects.clear();
           this.threads.clear();
+          this.subagents.clear();
           this.providers.clear();
           emit({ kind: "snapshot", tasks: [], quotas: [] });
         }
@@ -51,6 +54,10 @@ export class T3Adapter implements OrchestratorAdapter {
         const url = await ticketUrl(base, await this.options.token(), signal);
         await subscribeT3({
           url, signal, cursor: this.cursor,
+          threadIds: () => this.watched,
+          threadChunk: (threadId, values) => {
+            if (this.updateSubagents(threadId, values)) this.publish(emit, identity, false, false);
+          },
           chunk: (channel, values) => {
             if (channel === "config") {
               if (this.updateProviders(values)) this.publish(emit, identity, true, this.cursor === undefined);
@@ -88,7 +95,11 @@ export class T3Adapter implements OrchestratorAdapter {
                 changed = this.applyDelta(item) || changed;
               }
             }
-            if (changed) this.publish(emit, identity, false, baseline);
+            if (changed || synchronized) {
+              this.watched = new Set(activeThreadIds(this.threads, this.watched));
+              const pruned = this.pruneSubagents(nowSeconds());
+              if (changed || pruned) this.publish(emit, identity, false, baseline);
+            }
             if (synchronized) {
               env(true);
               backoff = 1000;
@@ -98,6 +109,10 @@ export class T3Adapter implements OrchestratorAdapter {
         });
       } catch (error) {
         if (signal.aborted) break;
+        this.watched.clear();
+        if (this.pruneSubagents(nowSeconds()) && this.environmentId) {
+          this.publish(emit, this.environmentId, false, false);
+        }
         env(false);
         const message = error instanceof T3ConnectionError || error instanceof CliError
           ? error.message : "T3 runtime or credential file could not be read";
@@ -159,6 +174,58 @@ export class T3Adapter implements OrchestratorAdapter {
     return changed;
   }
 
+  private updateSubagents(threadId: string, values: unknown[] | null): boolean {
+    const now = nowSeconds();
+    const subagents = this.subagents.get(threadId) ?? new Map<string, Subagent>();
+    let changed = false;
+    const clearActive = () => {
+      for (const [id, subagent] of subagents) {
+        if (subagent.expiresAt !== undefined) continue;
+        subagents.delete(id);
+        changed = true;
+      }
+    };
+    const upsert = (value: unknown) => {
+      const subagent = readSubagent(value, now);
+      if (!subagent) return;
+      if (subagent.phase === "idle" || (subagent.expiresAt !== undefined && subagent.expiresAt <= now)) {
+        changed = subagents.delete(subagent.id) || changed;
+      } else {
+        subagents.set(subagent.id, subagent);
+        changed = true;
+      }
+    };
+    if (!values) clearActive();
+    for (const value of values ?? []) {
+      const item = record(value);
+      if (item.kind === "snapshot") {
+        clearActive();
+        for (const raw of array(record(item.projection).subagents)) upsert(raw);
+      } else if (item.kind === "event") {
+        const event = record(item.event);
+        if (event.type === "subagent.updated") upsert(event.payload);
+      }
+    }
+    if (subagents.size) this.subagents.set(threadId, subagents);
+    const pruned = this.pruneSubagents(now);
+    return changed || pruned;
+  }
+
+  private pruneSubagents(now: number): boolean {
+    let changed = false;
+    for (const [threadId, subagents] of this.subagents) {
+      for (const [id, subagent] of subagents) {
+        const keep = this.threads.has(threadId) &&
+          (subagent.expiresAt === undefined ? this.watched.has(threadId) : subagent.expiresAt > now);
+        if (keep) continue;
+        subagents.delete(id);
+        changed = true;
+      }
+      if (!subagents.size) this.subagents.delete(threadId);
+    }
+    return changed;
+  }
+
   private publish(emit: (event: AdapterEvent) => void, identity: string, includeQuotas: boolean, baseline: boolean) {
     const quotaByDriver = new Map<string, Quota>();
     const statusRank = { unavailable: 0, stale: 1, ok: 2 };
@@ -176,7 +243,7 @@ export class T3Adapter implements OrchestratorAdapter {
       kind: "snapshot", baseline, resync: baseline && !includeQuotas,
       tasks: normaliseThreads({
         environmentId: identity, env: this.id, projects: this.projects,
-        threads: this.threads, providers: this.providers, now: nowSeconds(),
+        threads: this.threads, providers: this.providers, subagents: this.subagents, now: nowSeconds(),
       }),
       quotas: includeQuotas ? [...quotaByDriver.values()] : undefined,
     });

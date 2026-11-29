@@ -110,3 +110,27 @@ it("uses deltas while order stays stable and sends a full state when an update c
   })).toMatchObject([{ t: "state", seq: 3, tasks: [{ id: "b" }, { id: "a" }] }]);
   expect(state.apply("desk", { kind: "patch", remove: ["b"] })).toEqual([{ t: "task.del", seq: 4, id: "b" }]);
 });
+
+it("keeps attention and running parents ahead of children when the task list fills up", () => {
+  const state = new StateStore(() => now);
+  const parents = Array.from({ length: 6 }, (_, index) => observation(`parent-${index}`, "running", now - 20));
+  const children = Array.from({ length: 30 }, (_, index) => {
+    const child = observation(`child-${index}`, "running", now - index);
+    child.task.parent = parents[index % parents.length]!.task.id;
+    return child;
+  });
+  const grandchild = observation("grandchild", "running", now);
+  grandchild.task.parent = children[0]!.task.id;
+  const failure = observation("failure", "failed");
+  const attention = observation("attention", "waiting_approval");
+  state.apply("desk", { kind: "snapshot", tasks: [...children, grandchild, ...parents, failure, attention] });
+  const visible = state.current.tasks;
+  expect(visible).toHaveLength(24);
+  expect(visible.slice(0, 8).map((task) => task.id)).toEqual([
+    "attention", "failure", ...parents.map(({ task }) => task.id),
+  ]);
+  expect(visible.slice(2, 8).map((task) => task.children)).toEqual([5, 5, 5, 5, 5, 5]);
+  expect(visible.filter((task) => task.parent)).toHaveLength(16);
+  expect(visible.find((task) => task.id === "child-0")?.children).toBe(1);
+  expect(visible.some((task) => task.id === "grandchild")).toBe(false);
+});

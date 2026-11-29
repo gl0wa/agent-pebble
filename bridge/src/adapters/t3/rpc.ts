@@ -85,6 +85,8 @@ export function subscribeT3(input: {
   cursor?: number;
   signal: AbortSignal;
   chunk: (channel: "shell" | "config", values: unknown[]) => void;
+  threadIds: () => ReadonlySet<string>;
+  threadChunk: (threadId: string, values: unknown[] | null) => void;
 }): Promise<void> {
   return new Promise((resolve, reject) => {
     if (input.signal.aborted) {
@@ -101,6 +103,29 @@ export function subscribeT3(input: {
     const request = (id: string, tag: string, payload: object) => {
       send({ _tag: "Request", id, tag, headers: [], payload });
     };
+    const details = new Map<string, string>();
+    const ended = new Set<string>();
+    let nextId = 3;
+    let shellReady = false;
+    const syncDetails = () => {
+      if (!shellReady) return;
+      const wanted = input.threadIds();
+      const watching = new Set<string>();
+      for (const [requestId, threadId] of details) {
+        if (wanted.has(threadId)) {
+          watching.add(threadId);
+        } else {
+          details.delete(requestId);
+          send({ _tag: "Interrupt", requestId, interruptors: [] });
+        }
+      }
+      for (const threadId of wanted) {
+        if (watching.has(threadId) || ended.has(threadId)) continue;
+        const id = String(nextId++);
+        details.set(id, threadId);
+        request(id, "orchestration.subscribeThread", { threadId, acceptBoundedSnapshot: true, acceptDeferredWork: true });
+      }
+    };
     const stop = () => socket.terminate();
     const timer = setInterval(() => {
       if (Date.now() - lastFrame >= 55_000) {
@@ -108,6 +133,8 @@ export function subscribeT3(input: {
         socket.terminate();
       } else {
         send({ _tag: "Ping" });
+        ended.clear();
+        syncDetails();
       }
     }, 15_000);
     input.signal.addEventListener("abort", stop, { once: true });
@@ -132,13 +159,37 @@ export function subscribeT3(input: {
         lastFrame = Date.now();
         switch (message._tag) {
           case "Chunk": {
-            const id = message.requestId;
-            if (id !== SHELL && id !== CONFIG) return;
-            input.chunk(id === SHELL ? "shell" : "config", array(message.values));
+            const id = string(message.requestId);
+            const values = array(message.values);
+            if (id === SHELL || id === CONFIG) {
+              input.chunk(id === SHELL ? "shell" : "config", values);
+            } else {
+              const threadId = details.get(id);
+              if (!threadId) return;
+              input.threadChunk(threadId, values);
+            }
             send({ _tag: "Ack", requestId: id });
+            if (id === SHELL) {
+              shellReady ||= values.some((item) => record(item).kind === "synchronized");
+              syncDetails();
+            }
             break;
           }
-          case "Exit":
+          case "Exit": {
+            const id = string(message.requestId);
+            if (id === SHELL || id === CONFIG) {
+              failure = "T3 ended an RPC subscription";
+              socket.terminate();
+            } else {
+              const threadId = details.get(id);
+              if (threadId) {
+                details.delete(id);
+                ended.add(threadId);
+                input.threadChunk(threadId, null);
+              }
+            }
+            break;
+          }
           case "Defect":
           case "ClientProtocolError":
             failure = "T3 ended an RPC subscription";

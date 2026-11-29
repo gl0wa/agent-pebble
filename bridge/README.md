@@ -55,9 +55,17 @@ npm run build
 
 `npm run dev` runs the TypeScript source with tsx. `bin/pebble` uses the compiled CLI when `dist/` exists and tsx otherwise.
 
+## Subagent activity
+
+The shell stream supplies thread phases and lineage. At T3 Code v0.1.12, `getThreadFamily` returns the same shell rows for a family. `omitIdleSubagents` preserves live child shells, and `omitOlderSettled` trims older settled top-level threads. Native subagent activity can still be missing from the shell because its status and progress live in subagent records. The `getNativeChildWork` RPC reads Antigravity transcripts for a known child. See [the orchestration contract](https://github.com/pingdotgg/t3code/blob/v0.1.12/packages/contracts/src/orchestrationV2.ts), [the shell filters](https://github.com/pingdotgg/t3code/blob/v0.1.12/apps/server/src/orchestration-v2/ShellStream.ts), and [the native-child query](https://github.com/pingdotgg/t3code/blob/v0.1.12/apps/server/src/orchestration-v2/NativeChildWorkQuery.ts).
+
+The bridge uses bounded `orchestration.subscribeThread` snapshots and `subagent.updated` events on the existing read-only connection. This supplies changes as they happen from the same records T3 uses for Claude-native and app-owned work, without polling snapshots. T3 registers each subscription as a viewer, which raises commit priority. The bridge keeps at most six detail subscriptions for starting, running, or waiting threads and interrupts them when those threads leave the selection. See [the WebSocket handlers](https://github.com/pingdotgg/t3code/blob/v0.1.12/apps/server/src/ws.ts), [Claude's subagent projection](https://github.com/pingdotgg/t3code/blob/v0.1.12/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts), and [the delegated-task projection](https://github.com/pingdotgg/t3code/blob/v0.1.12/apps/server/src/orchestration-v2/Orchestrator.ts).
+
+The bridge merges detail records with any matching child shells, counts active children before applying the 24-task display cap, and gives attention and running parents priority. Observed settled subagents remain eligible for display for 60 seconds.
+
 ## Security model
 
-T3 credentials stay on the host. The bridge requests the shell and server-config RPC streams, keeps display fields and usage-limit windows, and discards transcript snippets, paths, provider account fields, and server settings from the incoming data. Request summaries and notices use generic text. Device focus is tracked per connection using the shell data already available.
+T3 credentials stay on the host. The bridge keeps display fields and usage-limit windows from the shell, server-config and selected thread streams. It processes thread snapshots and events in memory and discards transcript content, subagent prompts and results, paths, provider account fields, and server settings. Request summaries and notices use generic text. Device focus is tracked per connection.
 
 Devices authenticate by bearer token. The bridge stores their credentials in `devices.json` with mode `0600` and reloads the file for new connections and keepalive checks. Deleting a device entry revokes it. The device WebSocket and OTA HTTP traffic are plaintext on the LAN, so pair and operate on a trusted network. Use an HTTPS T3 URL when connecting across a network. The debug and log commands use a Unix socket inside the private config directory.
 

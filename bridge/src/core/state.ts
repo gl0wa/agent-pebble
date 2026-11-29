@@ -139,8 +139,11 @@ export class StateStore {
       quotas: [...quotas.values()].sort((a, b) => a.provider.localeCompare(b.provider)).slice(0, 8),
     };
     const shownEnvs = new Set(next.envs.map((env) => env.id));
+    const eligible = [...tasks.values()].filter(({ task, expiresAt }) =>
+      (expiresAt === undefined || expiresAt > now) && (shownEnvs.has(task.env) || !envs.size),
+    );
     const activeChildren = new Map<string, Set<string>>();
-    for (const { task } of tasks.values()) {
+    for (const { task } of eligible) {
       if (task.parent && task.phase !== "idle" && !isSettled(task.phase)) {
         const children = activeChildren.get(task.parent) ?? new Set<string>();
         children.add(task.id);
@@ -148,17 +151,29 @@ export class StateStore {
       }
     }
 
-    const eligible = [...tasks.values()].filter(({ task }) => shownEnvs.has(task.env) || !envs.size);
+    const depths = new Map<string, number>();
+    for (const { task } of eligible) {
+      if (PRIORITY[task.phase] !== 1) continue;
+      const ancestors = new Set([task.id]);
+      let parent = task.parent;
+      while (parent && !ancestors.has(parent)) {
+        const ancestor = tasks.get(parent)?.task;
+        if (!ancestor || PRIORITY[ancestor.phase] !== 1) break;
+        ancestors.add(parent);
+        parent = ancestor.parent;
+      }
+      depths.set(task.id, ancestors.size - 1);
+    }
     const recency = ({ task, updated }: TaskObservation) => task.ended ?? updated;
     const byRecency = (a: TaskObservation, b: TaskObservation) =>
       recency(b) - recency(a) || a.task.id.localeCompare(b.task.id);
     const byPriority = (a: TaskObservation, b: TaskObservation) =>
-      PRIORITY[a.task.phase] - PRIORITY[b.task.phase] || byRecency(a, b);
-    const active = eligible.filter(({ task }) => !isSettled(task.phase)).sort(byPriority);
+      PRIORITY[a.task.phase] - PRIORITY[b.task.phase] ||
+      (depths.get(a.task.id) ?? 0) - (depths.get(b.task.id) ?? 0) || byRecency(a, b);
+    const active = eligible.filter(({ task }) => !isSettled(task.phase));
     const settled = eligible.filter((item) => isSettled(item.task.phase) && recency(item) >= now - RECENT_SECONDS)
       .sort(byRecency).slice(0, 8);
-    const selected: TaskObservation[] = [];
-    for (const observation of [...active, ...settled]) {
+    for (const observation of [...active, ...settled].sort(byPriority)) {
       if (next.tasks.length === 24) break;
       const { task } = observation;
       const activeIds = activeChildren.get(task.id);
@@ -172,9 +187,7 @@ export class StateStore {
         next.tasks.pop();
         break;
       }
-      selected.push({ ...observation, task: withChildren });
     }
-    next.tasks = selected.sort(byPriority).map(({ task }) => task);
     return next;
   }
 }

@@ -3,6 +3,7 @@ import type { Env, Notice, Quota, Task } from "../core/protocol.js";
 export interface TaskObservation {
   task: Task;
   updated: number;
+  expiresAt?: number;
   runId?: string;
   requestId?: string;
   snoozed?: boolean;

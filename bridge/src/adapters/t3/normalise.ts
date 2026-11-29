@@ -1,4 +1,5 @@
 import type { TaskObservation } from "../adapter.js";
+import { truncate } from "../../core/limits.js";
 import { opaqueId } from "../../core/notifications.js";
 import { array, record, string } from "../../core/protocol.js";
 import type { Phase, Quota, Task } from "../../core/protocol.js";
@@ -30,6 +31,7 @@ export interface ThreadShell {
   request?: { id: string; kind: string; blocking: boolean; userOnly: boolean };
   parentId?: string;
   child: boolean;
+  subagent?: boolean;
   delegatedFrom?: { environmentId: string; threadId: string };
   background: { kind: string; awaited: boolean; taskId: string; childThreadId?: string }[];
 }
@@ -56,8 +58,8 @@ export function readThread(value: unknown): ThreadShell | undefined {
   const requestKind = optionalString(request.kind);
   const delegatedEnvironment = optionalString(delegated.environmentId);
   const delegatedThread = optionalString(delegated.threadId);
-  const child = lineage.relationshipToParent === "subagent" || lineage.sideChat === true ||
-    lineage.workflowStep === true || Boolean(delegatedThread);
+  const subagent = lineage.relationshipToParent === "subagent" || Boolean(delegatedThread);
+  const child = subagent || lineage.sideChat === true || lineage.workflowStep === true;
   return {
     id,
     projectId: string(raw.projectId),
@@ -86,6 +88,7 @@ export function readThread(value: unknown): ThreadShell | undefined {
       : undefined,
     parentId: child ? optionalString(lineage.parentThreadId) : undefined,
     child,
+    subagent,
     delegatedFrom: delegatedEnvironment && delegatedThread
       ? { environmentId: delegatedEnvironment, threadId: delegatedThread }
       : undefined,
@@ -205,6 +208,76 @@ function rollUpRequests(threads: ReadonlyMap<string, ThreadShell>): Map<string, 
   return requests;
 }
 
+const DETAIL_LIMIT = 6;
+const SUBAGENT_GRACE_SECONDS = 60;
+
+export function activeThreadIds(threads: ReadonlyMap<string, ThreadShell>, watched: ReadonlySet<string>): string[] {
+  const requests = rollUpRequests(threads);
+  return [...threads.values()].flatMap((thread) => {
+    const phase = resolvePhase(thread, requests.get(thread.id));
+    const waiting = phase === "waiting_approval" || phase === "waiting_input";
+    return waiting || phase === "starting" || phase === "running" ? [{ thread, waiting }] : [];
+  }).sort((a, b) =>
+    Number(b.waiting) - Number(a.waiting) || Number(a.thread.child) - Number(b.thread.child) ||
+    Number(watched.has(b.thread.id)) - Number(watched.has(a.thread.id)) ||
+    b.thread.updatedAt - a.thread.updatedAt || a.thread.id.localeCompare(b.thread.id),
+  ).slice(0, DETAIL_LIMIT).map(({ thread }) => thread.id);
+}
+
+export interface Subagent {
+  id: string;
+  parentNodeId?: string;
+  childThreadId?: string;
+  nativeId?: string;
+  title?: string;
+  provider: string;
+  model: string;
+  phase: Phase;
+  progress?: Task["progress"];
+  started?: number;
+  ended?: number;
+  updated: number;
+  expiresAt?: number;
+}
+
+const subagentPhases = new Map<string, Phase>([
+  ["idle", "idle"], ["pending", "queued"], ["running", "running"], ["waiting", "running"],
+  ["completed", "completed"], ["failed", "failed"], ["cancelled", "interrupted"], ["interrupted", "interrupted"],
+]);
+
+/** Keep display metadata only, including when a snapshot contains full transcript records. */
+export function readSubagent(value: unknown, now: number): Subagent | undefined {
+  const raw = record(value);
+  const id = optionalString(raw.id);
+  const phase = subagentPhases.get(string(raw.status));
+  if (!id || !phase || (raw.origin !== "provider_native" && raw.origin !== "app_owned")) return;
+  const updated = epochSeconds(raw.updatedAt) ?? now;
+  const ended = phase === "completed" || phase === "failed" || phase === "interrupted"
+    ? epochSeconds(raw.completedAt) ?? updated
+    : undefined;
+  const label = optionalString(string(raw.progress).trim());
+  const workflow = array(record(raw.workflow).agents);
+  const done = workflow.filter((agent) => {
+    const state = record(agent).state;
+    return state === "completed" || state === "failed";
+  }).length;
+  const title = [raw.title, raw.description, raw.label].map((item) => string(item).trim()).find(Boolean);
+  return {
+    id, phase, updated, ended,
+    parentNodeId: optionalString(raw.parentNodeId),
+    childThreadId: optionalString(raw.childThreadId),
+    nativeId: optionalString(record(raw.nativeTaskRef).nativeId),
+    title: title && truncate(title, 64),
+    provider: providerId(string(raw.driver)),
+    model: modelLabel(string(raw.executedModel) || string(record(raw.modelSelection).model) || string(raw.model)),
+    progress: workflow.length || label
+      ? { done: workflow.length ? done : undefined, total: workflow.length || undefined, label: label && truncate(label, 32) }
+      : undefined,
+    started: epochSeconds(raw.startedAt),
+    expiresAt: ended === undefined ? undefined : ended + SUBAGENT_GRACE_SECONDS,
+  };
+}
+
 export function normaliseThreads(input: {
   environmentId: string;
   env: string;
@@ -212,9 +285,12 @@ export function normaliseThreads(input: {
   threads: ReadonlyMap<string, ThreadShell>;
   providers: ReadonlyMap<string, ProviderUsage>;
   now: number;
+  subagents?: ReadonlyMap<string, ReadonlyMap<string, Subagent>>;
 }): TaskObservation[] {
   const requests = rollUpRequests(input.threads);
-  return [...input.threads.values()].map((thread) => {
+  const tasks = new Map<string, TaskObservation>();
+  const idleSubagentIds = new Set<string>();
+  for (const thread of input.threads.values()) {
     const childRequest = requests.get(thread.id);
     const pending = thread.request ?? childRequest;
     const phase = resolvePhase(thread, childRequest);
@@ -224,8 +300,15 @@ export function normaliseThreads(input: {
     const parent = thread.delegatedFrom ? opaqueId("t", thread.delegatedFrom.environmentId, thread.delegatedFrom.threadId)
       : thread.parentId ? opaqueId("t", input.environmentId, thread.parentId)
       : undefined;
+    const representedChildren = new Set<string>();
+    for (const subagent of input.subagents?.get(thread.id)?.values() ?? []) {
+      representedChildren.add(subagent.id);
+      if (subagent.nativeId) representedChildren.add(subagent.nativeId);
+      if (subagent.childThreadId) representedChildren.add(subagent.childThreadId);
+    }
     const backgroundChildren = thread.background
-      .filter((item) => item.kind === "subagent" && (item.childThreadId || item.taskId))
+      .filter(({ kind, childThreadId, taskId }) => kind === "subagent" && (childThreadId || taskId) &&
+        !representedChildren.has(taskId) && !representedChildren.has(childThreadId ?? ""))
       .map((item) => item.childThreadId ? opaqueId("t", input.environmentId, item.childThreadId)
         : opaqueId("b", input.environmentId, thread.id, item.taskId));
     const kind = pending ? requestKind(pending) : undefined;
@@ -248,10 +331,13 @@ export function normaliseThreads(input: {
         blocking: pending.blocking,
       } : undefined,
     };
+    if (phase === "idle" && thread.subagent) idleSubagentIds.add(task.id);
     const snoozedUntil = thread.snoozedUntil ?? 0;
-    return {
+    const settledChild = thread.subagent && (phase === "completed" || phase === "failed" || phase === "interrupted");
+    tasks.set(task.id, {
       task,
       updated: thread.updatedAt,
+      expiresAt: settledChild ? (ended ?? thread.updatedAt) + SUBAGENT_GRACE_SECONDS : undefined,
       runId: thread.activityRunStatus ? thread.activeRunId ?? thread.latestRunId : thread.latestRunId,
       requestId: pending?.id,
       child: thread.child,
@@ -259,6 +345,56 @@ export function normaliseThreads(input: {
       snoozed: snoozedUntil > input.now || (ended !== undefined && snoozedUntil > ended &&
         (thread.snoozedAt ?? 0) <= ended),
       quiet: thread.stopRequested,
-    };
-  });
+    });
+  }
+
+  for (const [threadId, records] of input.subagents ?? []) {
+    const parent = tasks.get(opaqueId("t", input.environmentId, threadId));
+    if (!parent) continue;
+    const idsByNode = new Map<string, string>();
+    const byTask = new Map<string, Subagent>();
+    for (const subagent of records.values()) {
+      if (subagent.phase === "idle" || (subagent.expiresAt !== undefined && subagent.expiresAt <= input.now)) continue;
+      const id = subagent.childThreadId ? opaqueId("t", input.environmentId, subagent.childThreadId)
+        : opaqueId("b", input.environmentId, threadId, subagent.id);
+      if (id === parent.task.id) continue;
+      idsByNode.set(subagent.id, id);
+      const previous = byTask.get(id);
+      // A delegated thread can carry more than one request from its parent over time.
+      if (!previous || (subagent.expiresAt === undefined && previous.expiresAt !== undefined) ||
+        ((subagent.expiresAt === undefined) === (previous.expiresAt === undefined) && subagent.updated >= previous.updated)) {
+        byTask.set(id, subagent);
+      }
+    }
+    for (const [id, subagent] of byTask) {
+      const shell = tasks.get(id);
+      const owner = idsByNode.get(subagent.parentNodeId ?? "");
+      const shellPhase = shell?.task.phase;
+      const phase = subagent.expiresAt === undefined &&
+        (shellPhase === "waiting_approval" || shellPhase === "waiting_input" || shellPhase === "limited")
+        ? shellPhase : subagent.phase;
+      tasks.set(id, {
+        ...shell,
+        task: {
+          ...shell?.task,
+          id, phase,
+          env: parent.task.env,
+          project: shell?.task.project ?? parent.task.project,
+          parent: owner && owner !== id ? owner : parent.task.id,
+          title: subagent.title ?? shell?.task.title ?? "Subagent",
+          provider: subagent.provider || shell?.task.provider || "unknown",
+          model: subagent.model || shell?.task.model || "",
+          started: subagent.started ?? shell?.task.started,
+          ended: subagent.ended,
+          progress: subagent.progress,
+          request: phase === shellPhase ? shell?.task.request : undefined,
+          limit_reset: phase === "limited" ? shell?.task.limit_reset : undefined,
+        },
+        updated: Math.max(subagent.updated, shell?.updated ?? 0),
+        expiresAt: subagent.expiresAt,
+        child: true,
+      });
+    }
+  }
+  return [...tasks.values()].filter(({ task }) => task.phase !== "idle" || !idleSubagentIds.has(task.id));
 }
