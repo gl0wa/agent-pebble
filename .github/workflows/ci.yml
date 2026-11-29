@@ -74,5 +74,5 @@ jobs:
       - name: Scan files for credentials
         run: |
           docker run --rm --volume "$PWD:/repo:ro" \
-            ghcr.io/gitleaks/gitleaks:v8.24.3@sha256:05cbfc42ed2e987b8026722c15bf1d8523d3e4fd1b4ac04d2e4056f5e0918b99 \
+            ghcr.io/gitleaks/gitleaks:v8.24.3@sha256:e1b35e12a8c6fa8901f060459cfb6b2fc4c484d3afbe3b029733a3bbfab07055 \
             dir --config /repo/.github/gitleaks.toml --redact --no-banner /repo

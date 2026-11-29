@@ -60,6 +60,7 @@ static void create_screen(void)
     lv_obj_set_style_bg_color(P.qr_box, lv_color_hex(PA_C_QR_LIGHT), 0);
     lv_obj_set_style_bg_opa(P.qr_box, LV_OPA_COVER, 0);
     P.qr = lv_qrcode_create(P.qr_box);
+    P.payload[0] = 0; /* a fresh QR canvas holds no code yet: never skip the first update */
     lv_qrcode_set_size(P.qr, qs);
     lv_qrcode_set_dark_color(P.qr, lv_color_black());
     lv_qrcode_set_light_color(P.qr, lv_color_hex(PA_C_QR_LIGHT));
