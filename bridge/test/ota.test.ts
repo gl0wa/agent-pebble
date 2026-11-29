@@ -15,18 +15,22 @@ it("verifies the paired device and streams the raw OTA body with progress", asyn
   const calls: string[] = [];
   let received: Buffer | undefined;
   const server = createServer(async (request, response) => {
+    const json = (status: number, value: object) => {
+      const body = Buffer.from(JSON.stringify(value));
+      response.writeHead(status, { "content-length": body.length }).end(body);
+    };
     calls.push(`${request.method} ${request.url}`);
     if (request.headers.authorization !== `Bearer ${token}`) {
       response.writeHead(401).end();
     } else if (request.url === "/info") {
-      response.end(JSON.stringify({ device }));
+      json(200, { device });
     } else if (request.url === "/ota") {
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(chunk);
       received = Buffer.concat(chunks);
       const valid = request.headers["content-length"] === String(image.length) &&
         request.headers["content-type"] === "application/octet-stream";
-      response.writeHead(valid ? 200 : 400).end(JSON.stringify({ ok: valid }));
+      json(valid ? 200 : 400, { ok: valid });
     } else {
       response.writeHead(404).end();
     }
@@ -40,7 +44,7 @@ it("verifies the paired device and streams the raw OTA body with progress", asyn
     await once(server, "listening");
     const bound = server.address();
     if (!bound || typeof bound === "string") throw new Error("missing test port");
-    await ota({ target: `127.0.0.1:${bound.port}`, bin, dir, registry,
+    await ota({ legacyV1: true, target: `127.0.0.1:${bound.port}`, bin, dir, registry,
       progress: (sent, total) => progress.push([sent, total]) });
     expect(calls).toEqual(["GET /info", "POST /ota"]);
     expect(received).toEqual(image);

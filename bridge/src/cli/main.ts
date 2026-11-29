@@ -10,7 +10,8 @@ import { deviceLogs } from "./logs.js";
 import { run } from "./run.js";
 import { serviceCommand } from "./service.js";
 import { enroll } from "./enroll.js";
-import { ota } from "./ota.js";
+import { initSigningKey, signingKeyPath } from "./keys.js";
+import { deviceManagement, ota } from "./ota.js";
 import { provision } from "./provision.js";
 import { t3Login } from "./t3-login.js";
 import { voiceCommand } from "./voice.js";
@@ -28,12 +29,15 @@ const usage = `Usage
   pebble service install|uninstall|status|logs [--dry-run]
   pebble adapters install|uninstall claude|codex [--dry-run]
   pebble hook claude|codex
-  pebble devices [grant|revoke <pebble-xxxx> voice|respond]
+  pebble devices [grant|revoke <device-id> voice|respond]
   pebble enroll --port <tty> [--bridge auto|host:port] [--ssid <ssid>] [--wifi-pass-file <path>]
   pebble provision --port <tty> [--ssid <ssid>] [--wifi-pass-file <path>]
   pebble provision --ble --ssid <ssid> [--device <pebble-xxxx>] [--pin-file <path>]
                    [--wifi-pass-file <path>]
-  pebble ota <device-or-host> [--bin <path>]
+  pebble ota <device-or-host> [--bin <path>] [--allow-downgrade | --legacy-v1]
+  pebble info <device-or-host>
+  pebble reboot <device-or-host>
+  pebble keys init|path
   pebble logs <device> [--level <level>] [--tag <tag>] [--since <time>] [--color]
   pebble crashes [--decode --elf <path>]
   pebble state`;
@@ -105,7 +109,7 @@ async function main([command, ...args]: string[]): Promise<void> {
       } catch (error) {
         if (command !== "devices" || !(error instanceof BridgeUnavailable)) throw error;
         print([...registry.read()].map(([id, device]) => ({
-          id, board: device.board, connected: false, grants: device.grants ?? ["display"],
+          id, label: device.label, board: device.board, connected: false, grants: device.grants,
         })));
       }
       return;
@@ -145,17 +149,33 @@ async function main([command, ...args]: string[]): Promise<void> {
     }
     case "ota": {
       const { values, positionals: [target, ...extra] } = parseArgs({
-        args, options: { bin: { type: "string" } }, allowPositionals: true,
+        args, options: { bin: { type: "string" }, "allow-downgrade": { type: "boolean" },
+          "legacy-v1": { type: "boolean" } }, allowPositionals: true,
       });
       if (!target || extra.length) throw new CliError("OTA requires one device ID or host");
       let displayed = -1;
-      await ota({ target, bin: values.bin, dir, registry, progress: (sent, total) => {
+      await ota({ target, bin: values.bin, dir, registry, allowDowngrade: values["allow-downgrade"],
+        legacyV1: values["legacy-v1"], progress: (sent, total) => {
         const percent = Math.floor(sent * 100 / total);
         if (percent === displayed || (percent !== 100 && percent - displayed < 5)) return;
         displayed = percent;
         process.stderr.write(`Firmware upload ${percent}% (${sent}/${total} bytes)\n`);
       } });
       process.stdout.write("Device accepted the firmware image and is rebooting.\n");
+      return;
+    }
+    case "info":
+    case "reboot": {
+      const { positionals: [target, ...extra] } = parseArgs({ args, allowPositionals: true });
+      if (!target || extra.length) throw new CliError("Provide one device ID or host");
+      print(await deviceManagement({ target, dir, registry }, command === "info" ? "/info" : "/reboot"));
+      return;
+    }
+    case "keys": {
+      const [action, ...extra] = args;
+      if ((action !== "init" && action !== "path") || extra.length) throw new CliError("Use pebble keys init|path");
+      const path = action === "init" ? await initSigningKey(dir) : signingKeyPath(dir);
+      process.stdout.write(path + "\n");
       return;
     }
     case "logs":
