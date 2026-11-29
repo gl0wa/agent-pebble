@@ -2,12 +2,14 @@
  * SPDX-License-Identifier: MIT */
 #include "pebble_app.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "pa_proto.h"
 #include "pa_ui.h"
 #include "pebble_app_debug.h"
+#include "pa_debug.h"
 
 static unsigned kv_num(const char *key, unsigned def, unsigned lo, unsigned hi)
 {
@@ -50,10 +52,14 @@ void pebble_app_init(lv_display_t *disp, const pebble_hal_t *hal)
                    round);
     g_pa.last_shift_ms = g_pa.last_status_ms = pa_ms();
     pa_ui_create();
+    pa_debug_init();
 }
 
 void pebble_app_on_message(const char *json, size_t len)
 {
+    if (pa_debug_frame(json, len)) {
+        return;
+    }
     pa_frame_t kind;
     pa_rx_result_t r = pa_proto_handle(&g_pa.model, json, len, pa_ms(), &kind);
     if (r == PA_RX_OK && kind == PA_FRAME_PING) {

@@ -63,10 +63,21 @@ void pa_overlay_create(void)
     lv_obj_align(col, LV_ALIGN_CENTER, 0, L->round ? -6 : 0);
 
     int32_t dd = L->round ? 92 : 52;
-    O.disc = pa_circle(col, dd, lv_color_hex(PA_C_OK));
+    /* The pulse ring sits behind the disc (same flex slot via a wrapper) and breathes by opacity:
+     * a ~110 px redraw instead of repainting the full-screen edge ring every frame. */
+    lv_obj_t *wrap = pa_box(col);
+    int32_t pd = dd + (L->round ? 22 : 14);
+    lv_obj_set_size(wrap, pd, pd);
+    O.pulse = pa_box(wrap);
+    lv_obj_set_size(O.pulse, pd, pd);
+    lv_obj_set_style_radius(O.pulse, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_width(O.pulse, 3, 0);
+    lv_obj_set_style_border_opa(O.pulse, LV_OPA_TRANSP, 0);
+    O.disc = pa_circle(wrap, dd, lv_color_hex(PA_C_OK));
+    lv_obj_center(O.disc);
     O.icon = pa_label(O.disc, L->round ? L->f_huge : L->f_big, 0x000000);
     lv_obj_center(O.icon);
-    lv_obj_set_style_margin_bottom(O.disc, L->round ? 6 : 2, 0);
+    lv_obj_set_style_margin_bottom(wrap, L->round ? 2 : 0, 0);
 
     O.kind = pa_label(col, L->f_small, PA_C_OK);
     lv_obj_set_style_text_letter_space(O.kind, 2, 0);
@@ -198,6 +209,8 @@ void pa_overlay_refresh(void)
     pa_label_set(O.text, n->text);
     lv_obj_set_style_arc_color(O.ring, O.col, LV_PART_INDICATOR);
     lv_obj_set_style_border_color(O.root, O.col, 0);
+    lv_obj_set_style_border_color(O.pulse, O.col, 0);
+    lv_obj_set_style_border_opa(O.pulse, LV_OPA_TRANSP, 0);
     lv_arc_set_value(O.ring, 1000);
     lv_obj_set_style_arc_opa(O.ring, LV_OPA_COVER, LV_PART_INDICATOR);
 
@@ -243,8 +256,7 @@ void pa_overlay_anim(uint32_t ms)
         /* Slow pulse: noticeable from across the room, calm up close. */
         int32_t p = (int32_t)(ms % 1600u);
         p = p < 800 ? p : 1600 - p;
-        lv_obj_set_style_arc_opa(O.ring, (lv_opa_t)(90 + p * 165 / 800), LV_PART_INDICATOR);
-        lv_obj_set_style_border_opa(O.root, (lv_opa_t)(90 + p * 165 / 800), 0);
+        lv_obj_set_style_border_opa(O.pulse, (lv_opa_t)(40 + p * 200 / 800), 0);
     } else {
         uint32_t total = g_pa.cfg.toast_ms;
         if (dt >= total) {

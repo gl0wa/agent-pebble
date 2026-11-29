@@ -21,7 +21,10 @@ enum { PA_PAGE_HOME = 0, PA_PAGE_TASKS, PA_PAGE_QUOTAS, PA_PAGE_COUNT };
 
 typedef struct {
     lv_obj_t *tile;
-    lv_obj_t *rings[PA_MAX_RINGS];
+    lv_obj_t *bezel;                     /* quota rings, pre-rendered (opaque RGB565 canvas) */
+    lv_draw_buf_t *bezel_buf;
+    lv_obj_t *orb_cv;                    /* orb body, pre-rendered per mood (ARGB8888) */
+    lv_draw_buf_t *orb_buf[PA_MOOD_COUNT];
     lv_obj_t *top;
     lv_obj_t *orb_box;
     lv_obj_t *halo[2];
@@ -62,6 +65,7 @@ typedef struct {
 typedef struct {
     lv_obj_t *root, *ring, *chip, *chip_lbl, *title, *meta, *elapsed, *elapsed_cap, *progress, *req_box, *req_lbl,
         *children, *hint;
+    lv_obj_t *comet[3]; /* head + tail dots circling the ring while running (small redraws) */
     char task_id[PA_ID_SZ];
     bool open;
 } pa_detail_t;
@@ -77,7 +81,7 @@ typedef struct {
 } pa_quotas_t;
 
 typedef struct {
-    lv_obj_t *root, *ring, *disc, *icon, *kind, *title, *text, *hint;
+    lv_obj_t *root, *ring, *disc, *pulse, *icon, *kind, *title, *text, *hint;
     bool shown;
     bool sticky;
     uint32_t shown_at;
@@ -104,6 +108,7 @@ typedef struct {
     bool dimmed, off;
     uint8_t shift_idx;
     uint32_t last_shift_ms, last_status_ms;
+    uint32_t touch_log_ms; /* last touch `log` frame (rate limit) */
 } pa_app_t;
 
 extern pa_app_t g_pa;

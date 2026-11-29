@@ -38,7 +38,16 @@ sim/build/pebble_shot --shots sim/shots.txt --sheet sim/build/shots/sheet.png   
 sim/build/pebble_shot --shots sim/shots.txt --check     # what ctest runs
 sim/build/pebble_shot --shots sim/shots.txt --update    # re-baseline sim/ref/ (explain why in the PR)
 sim/build/pebble_shot --lint-fixtures protocol/fixtures
+sim/build/pebble_shot --shots sim/shots.txt --only home_busy --bench 3000 --partial   # perf census
 ```
+
+`--bench MS` keeps running for MS more simulated milliseconds and reports:
+- redrawn pixels per frame, to catch full-screen redraws;
+- CPU time per frame;
+- a census of draw tasks by type, including tasks whose bounding box is much larger than their clip
+  (big shapes redrawn for a sliver).
+
+`--partial` uses device-like 48-line partial buffers.
 
 Run these from the repo root. `sim/shots.txt` lists the golden shots, which are stored in
 `sim/ref/<board>/<name>.png`. Renders go to `sim/build/shots/`, and failing comparisons also write a

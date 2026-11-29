@@ -76,6 +76,13 @@ void pa_detail_create(lv_obj_t *parent)
         lv_obj_align(D.ring, LV_ALIGN_LEFT_MID, 12, 0);
     }
 
+    for (int i = 0; i < 3; i++) {
+        int32_t d = (L->round ? 14 : 9) - i * (L->round ? 3 : 2);
+        D.comet[i] = pa_circle(D.root, d, lv_color_hex(PA_C_RUN));
+        lv_obj_set_style_bg_opa(D.comet[i], (lv_opa_t)(255 - i * 80), 0);
+        lv_obj_add_flag(D.comet[i], LV_OBJ_FLAG_HIDDEN);
+    }
+
     int32_t tw = L->round ? m * 320 / 466 : L->w - ring_d - 36;
     lv_obj_t *col = pa_box(D.root);
     lv_obj_set_size(col, tw, LV_SIZE_CONTENT);
@@ -107,6 +114,7 @@ void pa_detail_create(lv_obj_t *parent)
     D.elapsed = centred(col, L->f_huge, PA_C_TEXT, tw);
     lv_obj_set_style_margin_top(D.elapsed, L->round ? 6 : 2, 0);
     D.elapsed_cap = centred(col, L->f_tiny, PA_C_TEXT3, tw);
+    lv_obj_set_style_text_letter_space(D.elapsed_cap, 2, 0);
     D.progress = centred(col, L->f_body, PA_C_TEXT2, tw);
 
     D.req_box = pa_box(col);
@@ -207,7 +215,6 @@ void pa_detail_refresh(void)
     }
     pa_label_set(D.elapsed, el);
     pa_label_set(D.elapsed_cap, cap);
-    lv_obj_set_style_text_letter_space(D.elapsed_cap, 2, 0);
 
     char pr[64] = "";
     if (t->prog_total > 0 && t->prog_done >= 0) {
@@ -222,9 +229,15 @@ void pa_detail_refresh(void)
 
     bool det = t->prog_total > 0 && t->prog_done >= 0;
     if (!det) {
-        lv_arc_set_value(D.ring, pa_phase_is_settled(t->phase) ? 1000 : 0);
+        lv_arc_set_value(D.ring, (pa_phase_is_settled(t->phase) || att) ? 1000 : 0);
     }
-    lv_obj_set_style_arc_color(D.ring, pc, LV_PART_INDICATOR);
+    /* The ring spans the whole screen: re-colouring it repaints everything, so only on change. */
+    if (!lv_color_eq(lv_obj_get_style_arc_color(D.ring, LV_PART_INDICATOR), pc)) {
+        lv_obj_set_style_arc_color(D.ring, pc, LV_PART_INDICATOR);
+    }
+    for (int i = 0; i < 3; i++) {
+        lv_obj_set_style_bg_color(D.comet[i], pc, 0);
+    }
 
     show(D.req_box, t->req_kind != PA_REQ_NONE && t->req_summary[0]);
     pa_label_set(D.req_lbl, t->req_summary);
@@ -246,17 +259,23 @@ void pa_detail_anim(uint32_t ms)
     if (!t) {
         return;
     }
-    bool det = t->prog_total > 0 && t->prog_done >= 0;
-    if (!det && pa_phase_is_active(t->phase)) {
-        /* Indeterminate: a short comet circling the ring. */
-        int32_t a = (int32_t)((ms / 5u) % 360u);
-        lv_arc_set_angles(D.ring, (uint32_t)a, (uint32_t)(a + 50));
-    } else if (!det && pa_task_needs_user(t)) {
-        lv_arc_set_angles(D.ring, 0, 360);
-        int32_t p = (int32_t)(ms % 1500u);
-        p = p < 750 ? p : 1500 - p;
-        lv_obj_set_style_arc_opa(D.ring, (lv_opa_t)(110 + p * 145 / 750), LV_PART_INDICATOR);
-    } else {
-        lv_obj_set_style_arc_opa(D.ring, LV_OPA_COVER, LV_PART_INDICATOR);
+    /* Running: a three-dot comet travels along the ring. Moving three small dots redraws a few
+     * hundred pixels per frame; animating the ring arc itself would repaint the whole screen. */
+    bool comet = pa_phase_is_active(t->phase) && !pa_task_needs_user(t);
+    const pa_layout_t *L = &g_pa.L;
+    lv_area_t rc;
+    lv_obj_get_coords(D.ring, &rc);
+    int32_t cx = (rc.x1 + rc.x2) / 2, cy = (rc.y1 + rc.y2) / 2;
+    int32_t R = lv_area_get_width(&rc) / 2 - (L->round ? 4 : 2);
+    for (int i = 0; i < 3; i++) {
+        if (!comet) {
+            lv_obj_add_flag(D.comet[i], LV_OBJ_FLAG_HIDDEN);
+            continue;
+        }
+        lv_obj_remove_flag(D.comet[i], LV_OBJ_FLAG_HIDDEN);
+        int32_t a = (int32_t)(((ms / 8u) + 270u + 360u - (uint32_t)i * 7u) % 360u);
+        int32_t d = lv_obj_get_width(D.comet[i]);
+        lv_obj_set_pos(D.comet[i], cx + lv_trigo_cos((int16_t)a) * R / LV_TRIGO_SIN_MAX - d / 2,
+                       cy + lv_trigo_sin((int16_t)a) * R / LV_TRIGO_SIN_MAX - d / 2);
     }
 }

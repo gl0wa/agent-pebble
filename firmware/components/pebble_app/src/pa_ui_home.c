@@ -2,8 +2,12 @@
  * Home "pulse": the pebble character, satellites (one per running agent), quota bezel rings
  * and the glanceable headline.
  *
- * Animation budget: only small objects inside the orb box move (halo rings, satellites, eyes),
- * so each frame invalidates roughly a 200x200 area. Nothing allocates per frame.
+ * Animation budget (measured with `pebble_shot --bench`): only small objects inside the orb box
+ * move (halo opacity, satellites, eyes), so a frame redraws ~13 % of the screen. Everything
+ * expensive is pre-rendered once into canvases: the quota bezel (opaque RGB565, re-rendered only
+ * when quotas change; being opaque it also lets LVGL skip drawing anything beneath it) and the
+ * radial-gradient orb (one ARGB8888 buffer per mood, rendered lazily and kept). Halo rings keep a
+ * fixed radius so the software renderer's circle-mask cache stays warm. Nothing allocates per frame.
  *
  * SPDX-License-Identifier: MIT
  */
@@ -18,6 +22,20 @@
 static int32_t box_size(void)
 {
     return 2 * (g_pa.L.sat_rx + 24);
+}
+
+static void center_in_box(lv_obj_t *o, int32_t d, int32_t dx, int32_t dy)
+{
+    int32_t B = box_size();
+    lv_obj_set_size(o, d, d);
+    lv_obj_set_pos(o, B / 2 - d / 2 + dx, B / 2 - d / 2 + dy);
+}
+
+static void set_opa_if(lv_obj_t *o, lv_opa_t v)
+{
+    if (lv_obj_get_style_border_opa(o, 0) != v) {
+        lv_obj_set_style_border_opa(o, v, 0);
+    }
 }
 
 static lv_obj_t *ring_obj(lv_obj_t *parent)
@@ -77,20 +95,19 @@ void pa_home_create(lv_obj_t *tile)
     H.tile = tile;
     lv_obj_remove_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
 
-    for (int i = 0; i < PA_MAX_RINGS; i++) {
-        int32_t r = L->ring_r - i * L->ring_step;
-        lv_obj_t *a = plain_arc(tile, 2 * r, L->ring_w);
-        lv_arc_set_bg_angles(a, L->ring_start, L->ring_start + L->ring_sweep);
-        lv_arc_set_rotation(a, 0);
-        lv_arc_set_mode(a, LV_ARC_MODE_NORMAL);
-        if (L->round) {
-            lv_obj_align(a, LV_ALIGN_CENTER, 0, 0);
-        } else {
-            lv_obj_set_pos(a, L->orb_cx - r, L->orb_cy - r);
-        }
-        lv_obj_add_flag(a, LV_OBJ_FLAG_HIDDEN);
-        H.rings[i] = a;
+    /* Always full-screen at (0,0): a smaller RGB565 canvas rendered garbage after a few seconds
+     * in optimised builds (LVGL 9.5, rect layout); the full-screen one is also what round uses. */
+    int32_t bw = L->w, bh = L->h;
+    H.bezel_buf = lv_draw_buf_create((uint32_t)bw, (uint32_t)bh, LV_COLOR_FORMAT_RGB565, LV_STRIDE_AUTO);
+    H.bezel = lv_canvas_create(tile);
+    lv_obj_add_flag(H.bezel, LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
+    if (H.bezel_buf) {
+        lv_canvas_set_draw_buf(H.bezel, H.bezel_buf);
     }
+    /* Exact size: the canvas is opaque, so LVGL skips drawing anything under its area. */
+    lv_obj_set_size(H.bezel, bw, bh);
+    lv_obj_set_pos(H.bezel, 0, 0);
+    lv_obj_add_flag(H.bezel, LV_OBJ_FLAG_HIDDEN);
 
     H.top = text_label(tile, L->f_small, PA_C_TEXT3, L->top_y);
 
@@ -102,14 +119,19 @@ void pa_home_create(lv_obj_t *tile)
     for (int i = 0; i < 2; i++) {
         H.halo[i] = ring_obj(H.orb_box);
         lv_obj_remove_flag(H.halo[i], LV_OBJ_FLAG_HIDDEN);
+        center_in_box(H.halo[i], 2 * L->orb_r + (i ? 40 : 16), 0, 0);
     }
     for (int i = 0; i < 2; i++) {
         H.ripple[i] = ring_obj(H.orb_box);
         lv_obj_set_style_border_width(H.ripple[i], 3, 0);
     }
-    H.orb = pa_circle(H.orb_box, 2 * L->orb_r, lv_color_hex(PA_C_IDLE));
+    H.orb = pa_box(H.orb_box);
+    lv_obj_set_size(H.orb, 2 * L->orb_r, 2 * L->orb_r);
     lv_obj_center(H.orb);
-    lv_obj_set_style_bg_grad(H.orb, pa_mood_grad(PA_MOOD_IDLE), 0);
+    H.orb_cv = lv_canvas_create(H.orb);
+    lv_obj_add_flag(H.orb_cv, LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_set_pos(H.orb_cv, 0, 0);
+    lv_obj_set_size(H.orb_cv, 2 * L->orb_r, 2 * L->orb_r);
 
     int32_t r = L->orb_r;
     for (int i = 0; i < 2; i++) {
@@ -182,27 +204,80 @@ static const pa_window_t *session_window(const pa_quota_t *q)
     return q->n_windows ? &q->w[0] : NULL;
 }
 
+static void ring_arc(lv_layer_t *layer, int32_t cx, int32_t cy, int32_t r, int32_t a0, int32_t a1, lv_color_t c,
+                     lv_opa_t opa)
+{
+    lv_draw_arc_dsc_t d;
+    lv_draw_arc_dsc_init(&d);
+    d.center.x = cx;
+    d.center.y = cy;
+    d.radius = (uint16_t)r;
+    d.start_angle = a0;
+    d.end_angle = a1;
+    d.width = g_pa.L.ring_w;
+    d.rounded = 1;
+    d.color = c;
+    d.opa = opa;
+    lv_draw_arc(layer, &d);
+}
+
+/* Re-render the bezel canvas. Only called when quotas or the connection change. */
 static void refresh_rings(void)
 {
     const pa_model_t *m = &g_pa.model;
-    int n = 0;
-    for (int i = 0; i < m->n_quotas && n < PA_MAX_RINGS; i++) {
+    const pa_layout_t *L = &g_pa.L;
+    if (!H.bezel_buf || m->n_quotas == 0) {
+        lv_obj_add_flag(H.bezel, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    lv_canvas_fill_bg(H.bezel, lv_color_black(), LV_OPA_COVER);
+    lv_layer_t layer;
+    lv_canvas_init_layer(H.bezel, &layer);
+    int32_t cx = L->round ? L->cx : L->orb_cx, cy = L->round ? L->cy : L->orb_cy;
+    int32_t a0 = L->ring_start, a1 = L->ring_start + L->ring_sweep;
+    for (int i = 0; i < m->n_quotas && i < PA_MAX_RINGS; i++) {
         const pa_quota_t *q = &m->quotas[i];
         const pa_window_t *w = session_window(q);
-        lv_obj_t *a = H.rings[n++];
-        lv_obj_remove_flag(a, LV_OBJ_FLAG_HIDDEN);
+        int32_t r = L->ring_r - i * L->ring_step;
         int used = (w && w->used >= 0 && q->status != PA_QSTAT_UNAVAILABLE) ? w->used : 0;
-        lv_arc_set_value(a, used);
-        lv_obj_set_style_arc_color(a, pa_usage_color(q->provider, used), LV_PART_INDICATOR);
-        lv_obj_set_style_arc_opa(a, q->status == PA_QSTAT_OK ? LV_OPA_COVER : LV_OPA_40, LV_PART_INDICATOR);
-        lv_obj_set_style_arc_opa(a, q->status == PA_QSTAT_UNAVAILABLE ? LV_OPA_40 : LV_OPA_COVER, LV_PART_MAIN);
         /* A provider-coloured track tint keeps identity visible even at 0%. */
-        lv_obj_set_style_arc_color(a, lv_color_mix(pa_provider_color(q->provider), lv_color_black(), 40),
-                                   LV_PART_MAIN);
+        ring_arc(&layer, cx, cy, r, a0, a1, lv_color_mix(pa_provider_color(q->provider), lv_color_black(), 40),
+                 q->status == PA_QSTAT_UNAVAILABLE ? LV_OPA_40 : LV_OPA_COVER);
+        if (used > 0) {
+            ring_arc(&layer, cx, cy, r, a0, a0 + L->ring_sweep * used / 100, pa_usage_color(q->provider, used),
+                     q->status == PA_QSTAT_OK ? LV_OPA_COVER : LV_OPA_40);
+        }
     }
-    for (; n < PA_MAX_RINGS; n++) {
-        lv_obj_add_flag(H.rings[n], LV_OBJ_FLAG_HIDDEN);
+    lv_canvas_finish_layer(H.bezel, &layer);
+    lv_obj_remove_flag(H.bezel, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_invalidate(H.bezel);
+}
+
+/* Orb body for a mood, rendered on first use and cached (one radial gradient per mood, ever). */
+static lv_draw_buf_t *orb_buf(pa_mood_t mood)
+{
+    if (H.orb_buf[mood]) {
+        return H.orb_buf[mood];
     }
+    int32_t d = 2 * g_pa.L.orb_r;
+    lv_draw_buf_t *b = lv_draw_buf_create((uint32_t)d, (uint32_t)d, LV_COLOR_FORMAT_ARGB8888, LV_STRIDE_AUTO);
+    if (!b) {
+        return NULL;
+    }
+    lv_canvas_set_draw_buf(H.orb_cv, b);
+    lv_canvas_fill_bg(H.orb_cv, lv_color_black(), LV_OPA_TRANSP);
+    lv_layer_t layer;
+    lv_canvas_init_layer(H.orb_cv, &layer);
+    lv_draw_rect_dsc_t rd;
+    lv_draw_rect_dsc_init(&rd);
+    rd.radius = LV_RADIUS_CIRCLE;
+    rd.bg_color = pa_mood_color(mood);
+    rd.bg_grad = *pa_mood_grad(mood);
+    lv_area_t a = {0, 0, d - 1, d - 1};
+    lv_draw_rect(&layer, &rd, &a);
+    lv_canvas_finish_layer(H.orb_cv, &layer);
+    H.orb_buf[mood] = b;
+    return b;
 }
 
 static void refresh_sats(const pa_summary_t *s)
@@ -281,11 +356,14 @@ static void set_headline(const char *num, const char *word, uint32_t num_color)
 
 static void set_mood(pa_mood_t mood)
 {
-    lv_obj_set_style_bg_grad(H.orb, pa_mood_grad(mood), 0);
+    lv_draw_buf_t *b = orb_buf(mood);
+    if (b) {
+        lv_canvas_set_draw_buf(H.orb_cv, b);
+    }
     lv_color_t c = pa_mood_color(mood);
-    lv_obj_set_style_bg_color(H.orb, c, 0);
     for (int i = 0; i < 2; i++) {
         lv_obj_set_style_border_color(H.halo[i], c, 0);
+        lv_obj_set_style_border_width(H.halo[i], mood == PA_MOOD_ATT ? 3 : 2, 0);
     }
     lv_obj_set_style_arc_color(H.scan, c, LV_PART_INDICATOR);
 }
@@ -497,12 +575,6 @@ static int32_t wave(uint32_t ms, uint32_t period) /* 0..1024, smooth */
     return (LV_TRIGO_SIN_MAX - lv_trigo_cos((int16_t)a)) * 512 / LV_TRIGO_SIN_MAX;
 }
 
-static void center_in_box(lv_obj_t *o, int32_t d, int32_t dx, int32_t dy)
-{
-    int32_t B = box_size();
-    lv_obj_set_size(o, d, d);
-    lv_obj_set_pos(o, B / 2 - d / 2 + dx, B / 2 - d / 2 + dy);
-}
 
 void pa_home_anim(uint32_t ms)
 {
@@ -529,11 +601,15 @@ void pa_home_anim(uint32_t ms)
     if (mood == PA_MOOD_OFF) {
         inner_opa /= 2;
     }
-    center_in_box(H.halo[0], 2 * r + 12 + p * (mood == PA_MOOD_ATT ? 18 : 10) / 1024, 0, 0);
-    lv_obj_set_style_border_opa(H.halo[0], (lv_opa_t)inner_opa, 0);
-    lv_obj_set_style_border_width(H.halo[0], mood == PA_MOOD_ATT ? 3 : 2, 0);
-    center_in_box(H.halo[1], 2 * r + 34 + p * 22 / 1024, 0, 0);
-    lv_obj_set_style_border_opa(H.halo[1], (lv_opa_t)(inner_opa * (1024 - p / 2) / 2400), 0);
+    /* Fixed radii (cheap: cached circle masks); the breath travels outward as an opacity wave,
+     * the echo ring lagging a quarter period behind the inner one. */
+    int32_t p2 = wave(ms + periods[mood] - periods[mood] / 4, periods[mood]);
+    int32_t echo_opa = (mood == PA_MOOD_ATT ? 30 + p2 * 110 / 1024 : 12 + p2 * 50 / 1024);
+    if (mood == PA_MOOD_OFF) {
+        echo_opa /= 2;
+    }
+    set_opa_if(H.halo[0], (lv_opa_t)inner_opa);
+    set_opa_if(H.halo[1], (lv_opa_t)echo_opa);
 
     /* Ripples (completion / failure / attention). */
     int32_t maxd = (L->round ? L->ring_r - 34 : L->ring_r) * 2;
@@ -591,8 +667,15 @@ void pa_home_anim(uint32_t ms)
         }
         lv_obj_add_flag(H.smile[i], LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(H.eye[i], LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_size(H.eye[i], ew, eh);
-        lv_obj_align(H.eye[i], LV_ALIGN_CENTER, (i ? ex : -ex) + look, ey);
+        /* Only touch the eyes when they change (blink, look, mood): every style write invalidates. */
+        if (lv_obj_get_style_width(H.eye[i], 0) != ew || lv_obj_get_style_height(H.eye[i], 0) != eh) {
+            lv_obj_set_size(H.eye[i], ew, eh);
+        }
+        int32_t want_x = (i ? ex : -ex) + look;
+        if (lv_obj_get_style_x(H.eye[i], 0) != want_x || lv_obj_get_style_y(H.eye[i], 0) != ey ||
+            lv_obj_get_style_align(H.eye[i], 0) != LV_ALIGN_CENTER) {
+            lv_obj_align(H.eye[i], LV_ALIGN_CENTER, want_x, ey);
+        }
     }
 
     /* Satellites on a tilted orbit: the near half passes in front of the orb. */
@@ -602,8 +685,12 @@ void pa_home_anim(uint32_t ms)
         int32_t y = lv_trigo_sin((int16_t)a) * L->sat_ry / LV_TRIGO_SIN_MAX - r * 10 / 100;
         bool front = lv_trigo_sin((int16_t)a) >= 0;
         int32_t d = front ? (L->round ? 13 : 9) : (L->round ? 8 : 6);
-        center_in_box(H.sats[i], d, x, y);
-        lv_obj_set_style_bg_opa(H.sats[i], front ? LV_OPA_COVER : 120, 0);
+        int32_t B = box_size();
+        if (lv_obj_get_style_width(H.sats[i], 0) != d) {
+            lv_obj_set_size(H.sats[i], d, d);
+            lv_obj_set_style_bg_opa(H.sats[i], front ? LV_OPA_COVER : 120, 0);
+        }
+        lv_obj_set_pos(H.sats[i], B / 2 - d / 2 + x, B / 2 - d / 2 + y);
         if (front != H.sat_front[i]) {
             H.sat_front[i] = front;
             if (front) {

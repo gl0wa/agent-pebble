@@ -36,6 +36,7 @@
 #define EV_DISCONNECTED BIT1
 #define EV_AUTH_FAILED  BIT2
 #define EV_RESTART      BIT3
+#define EV_TX           BIT4 /* a frame was queued for sending */
 
 static const char *TAG = "bridge";
 
@@ -79,7 +80,11 @@ static bool enqueue(const char *json, size_t len)
     m->len = len;
     memcpy(m->data, json, len);
     m->data[len] = 0;
-    if (xQueueSend(s_txq, &m, 0) != pdTRUE) {
+    bool queued = xQueueSend(s_txq, &m, 0) == pdTRUE;
+    if (queued && s_ev) {
+        xEventGroupSetBits(s_ev, EV_TX);
+    }
+    if (!queued) {
         free(m);
         return false;
     }
@@ -378,8 +383,12 @@ static void run_session(const target_t *t, const char *token, bool *auth_failed)
 
     bool announced = false;
     for (;;) {
-        EventBits_t b = xEventGroupWaitBits(s_ev, EV_CONNECTED | EV_DISCONNECTED | EV_AUTH_FAILED | EV_RESTART,
-                                            pdFALSE, pdFALSE, pdMS_TO_TICKS(100));
+        /* EV_CONNECTED stays set for the whole session, so wait on it only until it has been seen:
+         * waiting on a bit that is already set returns at once and turned this loop into a busy spin
+         * at priority 5, starving the LVGL task (2-7 s per frame while a bridge was connected). */
+        EventBits_t wait = EV_DISCONNECTED | EV_AUTH_FAILED | EV_RESTART | EV_TX | (announced ? 0 : EV_CONNECTED);
+        EventBits_t b = xEventGroupWaitBits(s_ev, wait, pdFALSE, pdFALSE, pdMS_TO_TICKS(100));
+        xEventGroupClearBits(s_ev, EV_TX);
         if (b & EV_AUTH_FAILED) {
             *auth_failed = true;
             break;

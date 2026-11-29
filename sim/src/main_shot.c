@@ -15,9 +15,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #include "hal_sim.h"
 #include "lvgl.h"
+#include "src/draw/lv_draw_private.h"
+#include "src/misc/lv_area_private.h"
+#include "src/core/lv_obj_class_private.h"
 #include "pebble_app.h"
 #include "pebble_app_debug.h"
 #include "png_util.h"
@@ -45,12 +49,77 @@ static uint32_t fake_tick(void)
     return sim_clock_get();
 }
 
+static uint64_t s_px_flushed;
+static uint32_t s_frames;
+
 static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
 {
-    (void)a;
     (void)px;
+    s_px_flushed += (uint64_t)lv_area_get_width(a) * (uint64_t)lv_area_get_height(a);
+    if (lv_display_flush_is_last(d)) {
+        s_frames++;
+    }
     lv_display_flush_ready(d);
 }
+
+static double now_s(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+
+/* Benchmark: after the shot's actions, run `bench_ms` more simulated ms and report the CPU time
+ * spent in lv_timer_handler and how many pixels were redrawn per frame. */
+static uint32_t s_bench_ms;
+
+/* Draw-task census for --bench: per task type, how many tasks and clipped pixels per frame, and
+ * how many tasks had a bounding box much larger than their clip (big shapes redrawn for a sliver). */
+static const char *const k_task_names[] = {"none", "fill", "border", "shadow", "letter", "label", "image",
+                                           "layer", "line", "arc", "triangle", "mask_rect", "mask_bmp", "blur",
+                                           "vector", "?", "3d"};
+#define N_TT 17
+static uint64_t s_tt_n[N_TT], s_tt_px[N_TT], s_tt_big[N_TT];
+static bool s_census;
+
+static void census_cb(lv_event_t *e)
+{
+    if (!s_census) {
+        return;
+    }
+    lv_draw_task_t *t = lv_event_get_draw_task(e);
+    unsigned ty = (unsigned)lv_draw_task_get_type(t);
+    if (ty >= N_TT) {
+        ty = N_TT - 1;
+    }
+    lv_area_t clip;
+    if (!lv_area_intersect(&clip, &t->area, &t->clip_area)) {
+        return;
+    }
+    s_tt_n[ty]++;
+    s_tt_px[ty] += (uint64_t)lv_area_get_size(&clip);
+    if (lv_area_get_size(&t->area) > 8 * lv_area_get_size(&clip) && lv_area_get_size(&t->area) > 40000) {
+        s_tt_big[ty]++;
+        if (getenv("PEBBLE_CENSUS_DEBUG") && s_tt_big[ty] < 4) {
+            lv_obj_t *o = lv_event_get_current_target(e);
+            fprintf(stderr, "big %s task: obj %p class %s parent-class %s area %dx%d\n", k_task_names[ty], (void *)o,
+                    lv_obj_get_class(o)->name ? lv_obj_get_class(o)->name : "?",
+                    lv_obj_get_parent(o) && lv_obj_get_class(lv_obj_get_parent(o))->name
+                        ? lv_obj_get_class(lv_obj_get_parent(o))->name : "-",
+                    (int)lv_area_get_width(&t->area), (int)lv_area_get_height(&t->area));
+        }
+    }
+}
+
+static void census_attach(lv_obj_t *o)
+{
+    lv_obj_add_flag(o, LV_OBJ_FLAG_SEND_DRAW_TASK_EVENTS);
+    lv_obj_add_event_cb(o, census_cb, LV_EVENT_DRAW_TASK_ADDED, NULL);
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++) {
+        census_attach(lv_obj_get_child(o, (int32_t)i));
+    }
+}
+static bool s_partial;
 
 static void log_cb(lv_log_level_t level, const char *buf)
 {
@@ -80,7 +149,15 @@ static int render(const shot_t *s, img_t *out, bool quiet)
     s_fb = calloc(1, bytes);
     lv_display_t *disp = lv_display_create(b->w, b->h);
     lv_display_set_color_format(disp, LV_COLOR_FORMAT_RGB565);
-    lv_display_set_buffers(disp, s_fb, NULL, (uint32_t)bytes, LV_DISPLAY_RENDER_MODE_DIRECT);
+    static uint8_t *stripe;
+    if (s_partial && s_bench_ms) {
+        /* Device-like: 48-line partial stripes (screenshots still need DIRECT mode). */
+        uint32_t sb = (uint32_t)b->w * 48u * 2u;
+        stripe = realloc(stripe, sb);
+        lv_display_set_buffers(disp, stripe, NULL, sb, LV_DISPLAY_RENDER_MODE_PARTIAL);
+    } else {
+        lv_display_set_buffers(disp, s_fb, NULL, (uint32_t)bytes, LV_DISPLAY_RENDER_MODE_DIRECT);
+    }
     lv_display_set_flush_cb(disp, flush_cb);
 
     pebble_app_init(disp, hal);
@@ -117,6 +194,36 @@ static int render(const shot_t *s, img_t *out, bool quiet)
         if (t == s->t_ms) {
             break;
         }
+    }
+    if (s_bench_ms) {
+        census_attach(lv_screen_active());
+        census_attach(lv_layer_top());
+        memset(s_tt_n, 0, sizeof(s_tt_n));
+        memset(s_tt_px, 0, sizeof(s_tt_px));
+        memset(s_tt_big, 0, sizeof(s_tt_big));
+        s_census = true;
+        s_px_flushed = 0;
+        s_frames = 0;
+        double cpu = 0;
+        uint32_t t0 = s->t_ms;
+        for (uint32_t t = t0; t < t0 + s_bench_ms; t += STEP_MS) {
+            sim_clock_set(t);
+            scenario_step(&sc, t);
+            double a0 = now_s();
+            lv_timer_handler();
+            cpu += now_s() - a0;
+        }
+        double px_per_frame = s_frames ? (double)s_px_flushed / s_frames : 0;
+        printf("bench %-22s %-11s frames %4u (%5.1f/s sim)  px/frame %7.0f (%4.1f%% of screen)  cpu %6.2f ms/frame\n",
+               s->name, s->board, s_frames, s_frames * 1000.0 / s_bench_ms, px_per_frame,
+               100.0 * px_per_frame / ((double)b->w * b->h), s_frames ? cpu * 1000 / s_frames : 0);
+        for (int i = 0; i < N_TT && s_frames; i++) {
+            if (s_tt_n[i]) {
+                printf("      %-9s %6.1f tasks/frame %8.0f px/frame  %5.1f big-bbox/frame\n", k_task_names[i],
+                       (double)s_tt_n[i] / s_frames, (double)s_tt_px[i] / s_frames, (double)s_tt_big[i] / s_frames);
+            }
+        }
+        s_census = false;
     }
     lv_refr_now(disp);
     bool ok = img_from_rgb565(out, s_fb, b->w, b->h, b->w, b->shape == PEBBLE_SHAPE_ROUND);
@@ -352,6 +459,10 @@ int main(int argc, char **argv)
             sheet = v;
         } else if (ARG("--only")) {
             only = v;
+        } else if (strcmp(a, "--partial") == 0) {
+            s_partial = true;
+        } else if (ARG("--bench")) {
+            s_bench_ms = (uint32_t)strtoul(v, NULL, 10);
         } else if (ARG("--lint-fixtures")) {
             lint = v;
         } else {

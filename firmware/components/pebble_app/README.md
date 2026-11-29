@@ -12,13 +12,17 @@ through `include/pebble_app.h` and `include/pebble_hal.h`.
 | `pa_ui.c` | Tileview navigation, page dots, status pill, timers, dimming, burn-in shift |
 | `pa_ui_home.c`, `pa_ui_tasks.c`, `pa_ui_detail.c`, `pa_ui_quotas.c`, `pa_ui_overlay.c` | Screens |
 | `pa_config.h` | Tunables, overridable with `-D` or at runtime via `hal->kv_get` |
+| `pa_debug.c` | Touch events as `log` frames (always on, at most 4/s). With `-DPEBBLE_APP_DEBUG_FRAMES`: a dev-only `{"t":"_dbg","mask":N}` frame for remote navigation plus an invalidation report |
 
 ## Integration contract
 
 - **Threading.** Call every `pebble_app_*` function from the LVGL task while holding the LVGL lock.
   The app creates two `lv_timer`s: ambient animation at 33 ms and housekeeping at 1 s. They run
   inside `lv_timer_handler()`. Copy incoming WebSocket frames and hand them to the LVGL task. The app
-  never blocks, and `hal->send` is called from that task.
+  never blocks, and `hal->send` is called from that task. A network task that spins at a priority
+  above the LVGL task starves rendering (seen as 2–7 s frames), so block on events instead.
+- **New source files.** The component globs `src/*.c` without `CONFIGURE_DEPENDS`, so run
+  `idf.py reconfigure` after adding a file.
 - **Connection.** Call `pebble_app_on_connection(PEBBLE_CONN_CONNECTED, …)` once the WebSocket is
   authenticated. The app then sends `hello`, using `kv_get("device_id")`, falling back to `"pebble"`.
   It answers `ping` with `pong`, sends `status` every 60 s with battery and RSSI from the HAL,
@@ -30,7 +34,8 @@ through `include/pebble_app.h` and `include/pebble_hal.h`.
   LVGL input device.
 - **Burn-in.** The whole UI shifts by up to ±3 px every 120 s.
 - **Memory.** Static RAM is about 26 KB: `g_pa` is about 16 KB and the decode scratch about 10 KB, all
-  in `.bss`. LVGL objects use roughly 300 small allocations, created once at init and reused
+  in `.bss`. Canvases in the LVGL heap (PSRAM on the device) take about 434 KB for the full-screen
+  bezel plus about 54 KB per orb mood that has been shown. LVGL objects use roughly 300 small allocations, created once at init and reused
   (row and card pools). The UI never creates or deletes objects per frame. cJSON allocates per frame,
   bounded by the 16 KiB frame cap and a nesting limit of 12.
 - **Fonts.** The UI uses Montserrat 14/16/20/24/28/32/48 from `lv_conf.h`. Text is filtered against the
@@ -63,6 +68,10 @@ through `include/pebble_app.h` and `include/pebble_hal.h`.
 - **Notifications.** A full-screen card with an edge ring. Completed and info cards drain the ring as a
   countdown and auto-dismiss after 6 s. Attention and error cards pulse until tapped. Dismissing sends
   `ack`. Cards play cues through `play_sound` and `haptic`.
-- **Animation cost.** Only small objects move (halo rings, satellites, eyes), so a frame redraws about
-  a 200 × 200 px area. The orb gradient is redrawn under the halo. A pre-rendered orb image is a
-  possible optimisation if profiling shows it matters.
+- **Animation cost.** On the device, the animated screens run at about 31 fps and 13–14 ms per frame.
+  Only small objects move (halo opacity, satellites, eyes, the detail comet, the notification pulse),
+  so a frame redraws about 13 % of the screen. Expensive shapes are pre-rendered into canvases: the
+  quota bezel is an opaque RGB565 image, re-rendered only when quotas change, and the gradient orb has
+  one ARGB8888 buffer per mood. Halos keep a fixed radius so the circle-mask cache stays warm. Home
+  stops animating while it is covered by detail or a notification. Measure changes with
+  `pebble_shot --bench`.

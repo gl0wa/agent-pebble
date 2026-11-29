@@ -278,7 +278,8 @@ static void anim_timer_cb(lv_timer_t *t)
 {
     (void)t;
     uint32_t ms = pa_ms();
-    if (g_pa.page == PA_PAGE_HOME && !g_pa.detail.open) {
+    /* Home is fully hidden under the detail view and notification cards: don't animate it there. */
+    if (g_pa.page == PA_PAGE_HOME && !g_pa.detail.open && !g_pa.ov.shown) {
         pa_home_anim(ms);
     }
     if (g_pa.detail.open) {
