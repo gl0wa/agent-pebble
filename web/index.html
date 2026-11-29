@@ -5,11 +5,12 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <meta name="description" content="Install AgentPebble firmware on your board and pair it with the bridge over USB.">
+  <meta name="description" content="Install AgentPebble firmware and set up Wi-Fi over USB.">
   <title>Install AgentPebble</title>
   <link rel="icon" href="./icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./style.css">
   <script type="module" src="./flash.js"></script>
+  <script type="module" src="./wifi.js"></script>
 </head>
 <body>
   <header class="site-header">
@@ -25,7 +26,7 @@
   <main class="container">
     <section class="intro" aria-labelledby="page-title">
       <h1 id="page-title">Install AgentPebble</h1>
-      <p>Flash your companion device over USB, then pair it with the bridge on your computer.</p>
+      <p>Install firmware, set up Wi-Fi, and enroll your device with the bridge on your computer.</p>
     </section>
 
     <section class="install" aria-labelledby="flash-title">
@@ -55,17 +56,44 @@
       </div>
     </section>
 
-    <section class="provision" aria-labelledby="pair-title">
-      <h2 id="pair-title">Pair with the bridge</h2>
-      <p>Close the flasher dialog and leave the device connected over USB. On macOS or Linux with Node.js 22 or newer, run these commands from your AgentPebble checkout.</p>
-      <pre><code>cd bridge
-npm ci
-bin/pebble provision \
-  --port &lt;tty&gt; --ssid &lt;ssid&gt; \
-  --wifi-pass-file &lt;path&gt; \
-  --bridge auto</code></pre>
-      <p>The bridge saves a device token locally. <a href="https://github.com/gl0wa/agent-pebble/tree/main/bridge#setup">Set up and start the bridge</a> to show live activity.</p>
+    <section class="install wifi" aria-labelledby="wifi-title">
+      <h2 id="wifi-title">Set up Wi-Fi</h2>
+      <p>Use this step after closing the flasher dialog or with an already-flashed ESP32-S3. Leave the USB cable connected.</p>
+      <p id="wifi-status" role="status">Enable JavaScript in desktop Chrome or Edge to set up Wi-Fi.</p>
+      <div class="wifi-actions">
+        <button type="button" id="wifi-connect" aria-describedby="wifi-status" hidden>Connect device</button>
+        <button type="button" id="wifi-disconnect" hidden>Disconnect USB</button>
+      </div>
+      <dl id="wifi-device" class="device-info" hidden>
+        <div><dt>Device ID</dt><dd id="device-id"></dd></div>
+        <div><dt>Board</dt><dd id="device-board"></dd></div>
+        <div><dt>Firmware</dt><dd id="device-fw"></dd></div>
+        <div><dt>Wi-Fi state</dt><dd id="device-wifi"></dd></div>
+        <div><dt>IP address</dt><dd id="device-ip"></dd></div>
+      </dl>
+      <form id="wifi-form" autocomplete="off" hidden>
+        <fieldset class="wifi-fields" id="wifi-fields">
+          <div>
+            <label for="wifi-ssid">Network name (SSID)</label>
+            <input id="wifi-ssid" type="text" spellcheck="false" autocapitalize="none" required>
+          </div>
+          <div>
+            <label for="wifi-password">Wi-Fi password</label>
+            <input id="wifi-password" type="password" aria-describedby="wifi-password-help">
+            <p id="wifi-password-help" class="field-help">Leave blank for an open network.</p>
+          </div>
+          <div>
+            <label for="wifi-bridge">Bridge address (optional)</label>
+            <input id="wifi-bridge" type="text" value="auto" spellcheck="false" autocapitalize="none" aria-describedby="wifi-bridge-help">
+            <p id="wifi-bridge-help" class="field-help">Use <code>auto</code> for mDNS or enter a <code>host:port</code>.</p>
+          </div>
+          <button type="submit">Save and connect to Wi-Fi</button>
+        </fieldset>
+      </form>
+      <p id="wifi-next" hidden>On your computer, run <code>pebble enroll --port &lt;port&gt;</code>. <a href="https://github.com/gl0wa/agent-pebble/tree/main/bridge#commands">See the bridge README</a>.</p>
     </section>
+
+    <p class="cli-help">For a Core2 or a browser without Web Serial, <a href="https://github.com/gl0wa/agent-pebble/tree/main/bridge#commands">set up Wi-Fi and enroll over USB with the bridge CLI</a>.</p>
   </main>
 </body>
 </html>

@@ -49,7 +49,7 @@ jobs:
         run: |
           (cd web/vendor && sha256sum -- install-button.js LICENSES.txt | diff -u SHA256SUMS -)
           mkdir -p site/vendor
-          cp web/index.html web/flash.js web/style.css site/
+          cp web/index.html web/flash.js web/wifi.js web/serial.js web/style.css site/
           cp web/vendor/install-button.js web/vendor/LICENSES.txt web/vendor/SHA256SUMS site/vendor/
           cp assets/icon.svg site/icon.svg
           # Keep the manifest and its firmware on the same origin for Web Serial.

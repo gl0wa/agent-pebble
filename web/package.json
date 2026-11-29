@@ -1,7 +1,9 @@
 {
   "name": "agentpebble-web",
   "private": true,
+  "type": "module",
   "scripts": {
+    "test": "node --test test/serial.test.js",
     "vendor": "esbuild node_modules/esp-web-tools/dist/install-button.js --bundle --format=esm --minify --legal-comments=eof --outfile=vendor/install-button.js"
   },
   "dependencies": {

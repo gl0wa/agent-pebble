@@ -10,12 +10,13 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 
 body { margin: 0; }
 
 a { color: var(--accent); text-underline-offset: 0.25em; }
 
-a:focus-visible, select:focus-visible, button:focus-visible {
+a:focus-visible, select:focus-visible, input:focus-visible, button:focus-visible {
   outline: 2px solid #a1fff1;
   outline-offset: 4px;
 }
@@ -80,13 +81,13 @@ h2 {
 
 label { display: block; font-weight: 650; margin-bottom: 0.5rem; }
 
-select, button {
+select, input, button {
   min-height: 3rem;
   border-radius: 0.65rem;
   font: inherit;
 }
 
-select {
+select, input {
   width: 100%;
   padding: 0.5rem 0.7rem;
   border: 1px solid #52627a;
@@ -115,6 +116,7 @@ button {
 }
 
 button:hover { background: #a1fff1; }
+button:disabled { opacity: 0.6; cursor: default; }
 
 .install-note {
   margin-top: 1.5rem;
@@ -126,23 +128,48 @@ button:hover { background: #a1fff1; }
 
 .install-note strong { color: #ffdaa7; }
 
-.install-note p, .provision p { color: var(--muted); }
+.install-note p, .wifi p, .cli-help { color: var(--muted); }
 
-.provision { margin-top: 2.5rem; max-width: 45rem; }
+.wifi { margin-top: 1.5rem; }
+.wifi p { margin-top: 0.8rem; }
+.wifi [role="status"] { color: inherit; }
+.wifi-actions { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+.wifi-actions button { width: auto; margin-top: 0.75rem; }
+.wifi-actions #wifi-disconnect {
+  border: 1px solid #52627a;
+  background: #0c131e;
+  color: inherit;
+}
 
-.provision p { margin-top: 0.8rem; }
-
-pre {
-  margin-block: 1rem;
-  padding: 1rem;
-  overflow-x: auto;
+.device-info {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: 0.75rem 1rem;
+  padding: 0.75rem 1rem;
   border: 1px solid var(--border);
   border-radius: 0.65rem;
   background: #101924;
-  color: #d5ebff;
 }
+
+.device-info dt, .field-help { font-size: 0.875rem; color: var(--muted); }
+.device-info dd { margin: 0; overflow-wrap: anywhere; }
+.wifi-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+
+.wifi-fields button { align-self: start; margin-top: 2.05rem; }
+.wifi .field-help { margin-top: 0.45rem; }
+.cli-help { margin-top: 1rem; }
 
 @media (max-width: 38rem) {
   .install-grid { grid-template-columns: 1fr; gap: 1rem; }
   .install-action { padding-top: 0; }
+  .wifi-fields { grid-template-columns: 1fr; }
+  .wifi-fields button { margin-top: 0; }
 }

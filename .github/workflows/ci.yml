@@ -35,6 +35,9 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - name: Test web flasher serial protocol
+        working-directory: web
+        run: npm test
 
   sim:
     runs-on: ubuntu-24.04
