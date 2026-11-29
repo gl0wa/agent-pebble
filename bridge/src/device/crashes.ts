@@ -1,7 +1,8 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { constants, accessSync, readdirSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
+import { promisify } from "node:util";
 import { CliError, prepareConfig, readPrivateFile, writePrivateFile } from "../config.js";
 import { array, integer, nowSeconds, record, string } from "../core/protocol.js";
 import { DEVICE_ID } from "./registry.js";
@@ -94,26 +95,42 @@ function decoder(): string {
   throw new CliError("Could not find xtensa-esp32s3-elf-addr2line. Activate the ESP-IDF toolchain and retry.");
 }
 
-export function readCrashes(dir: string, elf?: string): unknown[] {
-  const crashes = join(dir, "crashes");
-  const names = crashFiles(crashes).sort((a, b) => b.timestamp - a.timestamp || a.name.localeCompare(b.name));
+function readCrash(dir: string, name: string): Record<string, unknown> {
+  return record(JSON.parse(readPrivateFile(join(dir, "crashes", name), CRASH_BYTES)));
+}
+
+export function listCrashReports(dir: string) {
+  return crashFiles(join(dir, "crashes")).sort((a, b) => b.timestamp - a.timestamp || a.name.localeCompare(b.name))
+    .map(({ name }) => ({ id: name, crash: readCrash(dir, name) }));
+}
+
+export async function decodeCrashReport(dir: string, id: string, elf: string): Promise<string | undefined> {
+  if (!FILENAME.test(id)) throw new CliError("Invalid crash report ID");
+  return decodeCrash(readCrash(dir, id), elf);
+}
+
+async function decodeCrash(crash: Record<string, unknown>, elf: string): Promise<string | undefined> {
+  const addresses = [...new Set([crash.pc, ...array(crash.bt), crash.nested_pc].flatMap((value) => address(value) ?? []))];
+  if (!addresses.length) return;
+  const tool = decoder();
+  try {
+    const { stdout } = await promisify(execFile)(tool, ["-a", "-f", "-i", "-p", "-s", "-e", elf, ...addresses], {
+      encoding: "utf8", timeout: 5000, maxBuffer: 64 * 1024,
+    });
+    return stdout.trim();
+  } catch {
+    throw new CliError("ESP-IDF addr2line could not decode a crash report with the supplied ELF");
+  }
+}
+
+export async function readCrashes(dir: string, elf?: string): Promise<unknown[]> {
   if (elf !== undefined) {
     try { accessSync(elf, constants.R_OK); } catch { throw new CliError("Could not read the supplied ELF"); }
   }
-  let tool: string | undefined;
-  return names.map(({ name }) => {
-    const crash = record(JSON.parse(readPrivateFile(join(crashes, name), CRASH_BYTES)));
-    if (!elf) return crash;
-    const addresses = [...new Set([crash.pc, ...array(crash.bt), crash.nested_pc].flatMap((value) => address(value) ?? []))];
-    if (!addresses.length) return crash;
-    tool ??= decoder();
-    try {
-      const decoded = execFileSync(tool, ["-a", "-f", "-i", "-p", "-s", "-e", elf, ...addresses], {
-        encoding: "utf8", timeout: 5000, maxBuffer: 64 * 1024, stdio: ["ignore", "pipe", "pipe"],
-      }).trim();
-      return { ...crash, decoded };
-    } catch {
-      throw new CliError("ESP-IDF addr2line could not decode a crash report with the supplied ELF");
-    }
-  });
+  const result = [];
+  for (const { crash } of listCrashReports(dir)) {
+    const decoded = elf === undefined ? undefined : await decodeCrash(crash, elf);
+    result.push(decoded === undefined ? crash : { ...crash, decoded });
+  }
+  return result;
 }

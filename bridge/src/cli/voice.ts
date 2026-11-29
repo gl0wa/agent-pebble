@@ -10,14 +10,13 @@ import { onSignals } from "./run.js";
 
 export async function voiceCommand(dir: string, [command, ...args]: string[], print: (value: unknown) => void): Promise<void> {
   const { voice } = readConfig(dir);
-  if (!findExecutable("whisper-cli")) throw new CliError("Install whisper-cli first (macOS: brew install whisper-cpp)");
   if (command === "setup") {
     parseArgs({ args });
-    prepareConfig(dir);
-    await installModel(dir, voice.model);
+    await setupVoice(dir, voice.model);
     print({ model: voice.model, verified: true });
     return;
   }
+  requireWhisper();
   if (command !== "test") throw new CliError("Use pebble voice setup or pebble voice test <wav>");
 
   const { values, positionals: [path, ...extra] } = parseArgs({
@@ -43,4 +42,15 @@ export async function voiceCommand(dir: string, [command, ...args]: string[], pr
   } finally {
     removeSignals();
   }
+}
+
+function requireWhisper(): void {
+  if (!findExecutable("whisper-cli")) throw new CliError("Install whisper-cli first (macOS: brew install whisper-cpp)");
+}
+
+export async function setupVoice(dir: string, model: Parameters<typeof installModel>[1],
+  progress?: Parameters<typeof installModel>[2], signal?: AbortSignal): Promise<void> {
+  requireWhisper();
+  prepareConfig(dir);
+  await installModel(dir, model, progress, signal);
 }

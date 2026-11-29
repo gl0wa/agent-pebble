@@ -214,6 +214,26 @@ export class DeviceRegistry {
     }
   }
 
+  rename(id: string, label: string): void {
+    if (!metadata(label, 64) || !label.trim()) throw new CliError("Device label must be 1 to 64 bytes without control characters");
+    this.update(({ devices, pending }) => {
+      const device = devices.get(id);
+      if (!device || "legacy" in device) throw new CliError("Enroll the device over USB before renaming it");
+      device.label = label;
+      const replacement = pending.get(id);
+      if (replacement) replacement.label = label;
+    });
+  }
+
+  revoke(id: string): void {
+    this.update(({ devices, pending }) => {
+      if (!devices.delete(id)) throw new CliError("Device is not registered");
+      for (const [key, entry] of pending) {
+        if (key === id || entry.previous === id) pending.delete(key);
+      }
+    });
+  }
+
   setGrant(id: string, grant: Exclude<DeviceGrant, "display">, enabled: boolean): DeviceGrant[] {
     return this.update(({ devices }) => {
       const device = devices.get(id);

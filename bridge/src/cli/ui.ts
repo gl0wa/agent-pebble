@@ -1,6 +1,8 @@
 import { execFile } from "node:child_process";
 import { parseArgs } from "node:util";
 import { CliError, prepareConfig } from "../config.js";
+import { DeviceRegistry } from "../device/registry.js";
+import { settingsAPI } from "../ui/api.js";
 import { auditUI } from "../ui/audit.js";
 import { startUI, UI_PORT } from "../ui/server.js";
 import { onSignals } from "./run.js";
@@ -15,7 +17,8 @@ export async function uiCommand(dir: string, args: string[]): Promise<void> {
   const stop = new AbortController();
   const removeSignals = onSignals(stop);
   try {
-    const ui = await startUI({ port, onExchange: () => auditUI(dir, "session.exchange", "ok") });
+    const ui = await startUI({ port, route: settingsAPI(dir, new DeviceRegistry(dir)),
+      onExchange: () => auditUI(dir, "session.exchange", "ok") });
     try {
       if (values["print-url"]) process.stdout.write(ui.url + "\n");
       else {

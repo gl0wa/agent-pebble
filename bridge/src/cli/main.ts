@@ -32,6 +32,7 @@ const usage = `Usage
   pebble adapters install|uninstall claude|codex [--dry-run]
   pebble hook claude|codex
   pebble devices [grant|revoke <device-id> voice|respond]
+  pebble devices rename <device-id> <label> | revoke <device-id>
   pebble enroll --port <tty> [--bridge auto|host:port] [--ssid <ssid>] [--wifi-pass-file <path>]
   pebble provision --port <tty> [--ssid <ssid>] [--wifi-pass-file <path>]
   pebble provision --ble --ssid <ssid> [--device <pebble-xxxx>] [--pin-file <path>]
@@ -93,13 +94,21 @@ async function main([command, ...args]: string[]): Promise<void> {
     case "crashes": {
       const { values } = parseArgs({ args, options: { decode: { type: "boolean" }, elf: { type: "string" } } });
       if (Boolean(values.decode) !== Boolean(values.elf)) throw new CliError("Use --decode with --elf <path>");
-      print(readCrashes(dir, values.elf));
+      print(await readCrashes(dir, values.elf));
       return;
     }
     case "state":
     case "devices": {
       if (command === "devices" && args.length) {
         const [action, id, grant, ...extra] = args;
+        if (action === "rename" && id && grant && !extra.length) {
+          registry.rename(id, grant);
+          return;
+        }
+        if (action === "revoke" && id && grant === undefined) {
+          registry.revoke(id);
+          return;
+        }
         if ((action !== "grant" && action !== "revoke") || !id ||
             (grant !== "voice" && grant !== "respond") || extra.length) {
           throw new CliError("Use pebble devices grant|revoke <id> voice|respond");

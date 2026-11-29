@@ -65,7 +65,8 @@ async function verified(path: string, model: WhisperModel): Promise<boolean> {
   }
 }
 
-export async function installModel(dir: string, model: WhisperModel): Promise<void> {
+export async function installModel(dir: string, model: WhisperModel,
+  progress?: (bytes: number, total: number) => void, signal?: AbortSignal): Promise<void> {
   const models = join(dir, "models");
   await mkdir(models, { recursive: true, mode: 0o700 });
   const name = modelFile(model);
@@ -74,7 +75,8 @@ export async function installModel(dir: string, model: WhisperModel): Promise<vo
   const temporary = await mkdtemp(join(models, ".download-"));
   try {
     const expected = WHISPER_MODELS[model];
-    const response = await fetch(`${MODEL_SOURCE}/${name}`, { signal: AbortSignal.timeout(10 * 60_000) });
+    const timeout = AbortSignal.timeout(10 * 60_000);
+    const response = await fetch(`${MODEL_SOURCE}/${name}`, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
     if (!response.ok || !response.body) throw new CliError("Could not download the official Whisper model");
     const path = join(temporary, name);
     const hash = createHash("sha256");
@@ -89,6 +91,7 @@ export async function installModel(dir: string, model: WhisperModel): Promise<vo
           if (bytes > expected.bytes) throw new CliError("Whisper model size did not match the official file");
           hash.update(value);
           yield value;
+          progress?.(bytes, expected.bytes);
         }
       } finally {
         await reader.cancel().catch(() => {});
@@ -98,6 +101,7 @@ export async function installModel(dir: string, model: WhisperModel): Promise<vo
     if (bytes !== expected.bytes || hash.digest("hex") !== expected.sha256) {
       throw new CliError("Whisper model did not match the official SHA-256");
     }
+    signal?.throwIfAborted();
     await rename(path, destination);
   } finally {
     await rm(temporary, { recursive: true, force: true });
