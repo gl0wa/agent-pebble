@@ -49,12 +49,7 @@ export async function configCommand(dir: string, [command, ...args]: string[], p
 export async function envCommand(dir: string, [command, ...args]: string[], print: (value: unknown) => void): Promise<void> {
   if (command === "import-linked") {
     const { values } = parseArgs({ args, options: { operate: { type: "boolean" } } });
-    if (!readConfig(dir).adapters.t3Linked) throw new CliError("Enable adapters.t3Linked to import linked T3 environments");
-    const base = await resolveT3Url().catch(() => { throw new CliError("Could not locate the local T3 server"); });
-    if (!isLoopback(base)) throw new CliError("Linked import needs the local T3 server");
-    const operate = values.operate === true;
-    const token = await issueT3Session(linkedSetupScopes(operate), "agent-pebble-linked-setup", "5m");
-    const result = await importLinkedT3(dir, base, token, operate);
+    const result = await importLinkedEnvironments(dir, values.operate === true);
     print(result);
     if (result.failed || result.operateFailed) throw new CliError("Some linked environments could not be paired");
     return;
@@ -92,10 +87,23 @@ export async function envCommand(dir: string, [command, ...args]: string[], prin
     });
     saveConfig(dir, config);
   } else if (command === "remove" && id && !extra.length) {
-    if (!config.environments.some((env) => env.id === id)) throw new CliError("Environment was not found");
-    config.environments = config.environments.filter((env) => env.id !== id);
-    saveConfig(dir, config);
+    removeEnvironment(dir, id);
   } else throw new CliError("Use pebble env add <id> --url <url> [--token-file <path>], env remove <id>, or env list");
+}
+
+export async function importLinkedEnvironments(dir: string, operate: boolean) {
+  if (!readConfig(dir).adapters.t3Linked) throw new CliError("Enable adapters.t3Linked to import linked T3 environments");
+  const base = await resolveT3Url().catch(() => { throw new CliError("Could not locate the local T3 server"); });
+  if (!isLoopback(base)) throw new CliError("Linked import needs the local T3 server");
+  const token = await issueT3Session(linkedSetupScopes(operate), "agent-pebble-linked-setup", "5m");
+  return importLinkedT3(dir, base, token, operate);
+}
+
+export function removeEnvironment(dir: string, id: string): void {
+  const config = readConfig(dir);
+  if (!config.environments.some((env) => env.id === id)) throw new CliError("Environment was not found");
+  config.environments = config.environments.filter((env) => env.id !== id);
+  saveConfig(dir, config);
 }
 
 async function pairEnvironment(dir: string, args: string[]): Promise<void> {
@@ -106,9 +114,21 @@ async function pairEnvironment(dir: string, args: string[]): Promise<void> {
   if (!id || extra.length || !values.url || (scope !== "read" && scope !== "operate")) {
     throw new CliError("Use pebble env pair <id> --url <url> [--scope read|operate] [--name <name>] [--code-file <path>]");
   }
-  const base = URL.parse(values.url);
+  await pairEnvironmentWithCode(dir, { id, url: values.url, name: values.name, scope }, async () => {
+    const filename = values["code-file"];
+    return filename === undefined
+      ? readHiddenLine("Enter the single-use T3 pairing code:", "Use a terminal or provide --code-file <path>")
+      : readFile(filename, "utf8").catch(() => { throw new CliError("Could not read the T3 pairing code file"); });
+  });
+  process.stdout.write(`Paired ${id} with ${scope} scope.\n`);
+}
+
+export async function pairEnvironmentWithCode(dir: string, { id, url, name, scope }: {
+  id: string; url: string; name?: string; scope: "read" | "operate";
+}, readCode: () => string | Promise<string>): Promise<void> {
+  const base = URL.parse(url);
   if (!base || !allowsCredentials(base) || base.username || base.password || base.pathname !== "/" ||
-      /[\s?#]/u.test(values.url)) {
+      /[\s?#]/u.test(url)) {
     throw new CliError("Use a T3 HTTPS origin or a loopback HTTP origin");
   }
   const path = resolve(dir, `${id}${scope === "operate" ? "-operate" : ""}-token`);
@@ -126,23 +146,18 @@ async function pairEnvironment(dir: string, args: string[]): Promise<void> {
         throw new CliError("The pairing credential path is already used by another environment. Use a different ID.");
       }
     }
-    const entry = { id, name: values.name ?? existing?.name ?? id, kind: "t3" as const, url: base.origin,
+    const entry = { id, name: name ?? existing?.name ?? id, kind: "t3" as const, url: base.origin,
       tokenFile: scope === "operate" ? existing?.tokenFile : undefined };
     config.environments = existing ? config.environments.map((env) => env.id === id ? entry : env)
       : [...config.environments, entry];
     return validateConfig(config);
   };
   updatedConfig();
-  const filename = values["code-file"];
-  const input = filename === undefined
-    ? await readHiddenLine("Enter the single-use T3 pairing code:", "Use a terminal or provide --code-file <path>")
-    : await readFile(filename, "utf8").catch(() => { throw new CliError("Could not read the T3 pairing code file"); });
-  const code = input.trim();
+  const code = (await readCode()).trim();
   if (!code || code.length > 4096 || /[\s\p{Cc}]/u.test(code)) throw new CliError("Expected one T3 pairing code");
   prepareConfig(dir);
   const credential = await pairT3(base, `orchestration:${scope}`, code);
   const config = updatedConfig();
   saveCredential(path, credential);
   saveConfig(dir, config);
-  process.stdout.write(`Paired ${id} with ${scope} scope.\n`);
 }

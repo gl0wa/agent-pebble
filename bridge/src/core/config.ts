@@ -25,7 +25,7 @@ export interface AdaptersConfig {
   dedupT3: boolean;
 }
 
-interface BridgeConfig {
+export interface BridgeConfig {
   environments: EnvironmentConfig[];
   adapters: AdaptersConfig;
   quotas: { codexAppServer?: boolean };

@@ -46,6 +46,7 @@ export interface DeviceStatus {
   fw?: string;
   focus?: string | null;
   status?: DeviceTelemetry;
+  lastSeen?: number;
 }
 
 interface DeviceTelemetry {
@@ -93,6 +94,7 @@ export class DeviceServer {
   private readonly transport: DeviceTransport;
   private bridgeId = "";
   private readonly claims = new Map<string, { task: string; request: string; env: string }>();
+  private readonly lastSeen = new Map<string, Pick<DeviceStatus, "fw" | "status" | "lastSeen">>();
   private readonly sessions = new Map<WebSocket, DeviceSession>();
   private readonly voicePeers = new Map<string, VoicePeer>();
   private readonly responseRates = new Map<string, { started: number; count: number }>();
@@ -185,14 +187,14 @@ export class DeviceServer {
     const snapshot = this.registry.snapshot();
     for (const [id, stored] of snapshot.devices) {
       devices.set(id, { id, label: stored.label, connected: false, grants: stored.grants, board: stored.board,
-        host: "legacy" in stored ? stored.host : undefined });
+        host: "legacy" in stored ? stored.host : undefined, ...this.lastSeen.get(id) });
     }
     for (const session of this.sessions.values()) {
       const stored = devices.get(session.id);
       if (!session.hello || !stored || !this.authenticated(session, snapshot)) continue;
       devices.set(session.id, {
         ...stored, connected: true, host: session.host,
-        board: session.board, fw: session.fw, focus: session.focus, status: session.status,
+        board: session.board, fw: session.fw, focus: session.focus, status: session.status, lastSeen: session.lastSeen,
       });
     }
     return [...devices.values()];
@@ -241,7 +243,9 @@ export class DeviceServer {
     session.offers.clear();
     if (session.voice) this.options.voice?.disconnect(session.voice);
     if (this.voicePeers.get(session.id) === session.voice) this.voicePeers.delete(session.id);
-    this.sessions.delete(socket);
+    if (this.sessions.delete(socket) && session.hello && this.authenticated(session)) {
+      this.lastSeen.set(session.id, { fw: session.fw, status: session.status, lastSeen: session.lastSeen });
+    }
     socket.terminate();
   }
 
@@ -349,6 +353,7 @@ export class DeviceServer {
 
   registryChanged(): void {
     const snapshot = this.registrySnapshot();
+    for (const id of this.lastSeen.keys()) if (!snapshot?.devices.has(id)) this.lastSeen.delete(id);
     for (const [socket, session] of this.sessions) {
       if (!this.authenticated(session, snapshot)) this.disconnect(socket, session);
       else {

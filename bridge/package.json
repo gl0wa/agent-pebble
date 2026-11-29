@@ -6,7 +6,7 @@
   "engines": { "node": ">=22" },
   "bin": { "pebble": "./bin/pebble" },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node ui/build.mjs",
     "dev": "tsx src/cli/main.ts run",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
@@ -19,6 +19,7 @@
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/ws": "^8.18.1",
+    "esbuild": "^0.28.2",
     "tsx": "^4.23.15",
     "typescript": "^6.0.3",
     "vitest": "^4.1.12"

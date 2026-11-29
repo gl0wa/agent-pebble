@@ -26,6 +26,37 @@ under `~/.config/agentpebble`, or `$XDG_CONFIG_HOME/agentpebble`. The default re
 `t3-token` there. `PEBBLE_T3_TOKEN_FILE` can override it for local subscriptions and regular
 `t3-login`. Credential files must be owned by the current user and have mode `0600`.
 
+## Browser settings
+
+Build the bridge and its bundled settings page, then start the settings process from `bridge/`.
+
+```sh
+npm ci
+npm run build
+bin/pebble ui
+```
+
+The page opens at `127.0.0.1:8790`. Use `--port <number>` for another loopback port or `--print-url`
+to open the session link yourself. Treat that URL as a credential until the page opens it. It can
+be used once, and the session expires after 12 hours or when the settings process exits. Stop the
+process with Ctrl+C. Restart it to get a new session.
+
+The settings process works alongside `pebble run` or the installed service with the same config
+directory. Overview, device telemetry, and log tail use the daemon's private local control socket.
+Display and sound changes use the same config file as the CLI, and the running daemon pushes valid
+updates to devices. Last-seen information is kept in memory by the daemon that observed the device.
+The browser can edit offline configuration while the daemon is stopped.
+
+Device enrollment still requires USB. For OTA, select a signed ESP firmware `.bin` for the
+registered device's board. The bridge accepts at most 16 MiB and sends the bytes through the
+authenticated management client. For crash decoding, upload the matching firmware `.elf` (up to
+64 MiB). The bridge uses its installed ESP-IDF addr2line and removes the temporary upload.
+Voice setup uses the configured Whisper model and needs `whisper-cli` installed on the bridge host.
+
+The browser receives credential presence indicators. Pairing codes go in the pairing request body.
+Settings mutations append action and outcome records to private `ui-audit.jsonl` in the config
+directory. Adapter hook changes and experimental linked import require confirmation in the page.
+
 ## Configuration
 
 `bin/pebble config path` prints the config location, `bin/pebble config get [key]` shows the effective
@@ -166,12 +197,15 @@ Run these commands from `bridge/`.
 | `bin/pebble run` | Start the daemon on port 8787 and advertise `_agentpebble._tcp` over mDNS. |
 | `bin/pebble run --listen 127.0.0.1 --port 8787 --no-mdns` | Bind the device interface to loopback for local testing. |
 | `bin/pebble run --mock test/fixtures/demo.jsonl --loop` | Replay a JSONL scenario and restart it when it ends. Without `--loop`, the daemon serves the last state after playback. |
+| `bin/pebble ui [--port <number>] [--print-url]` | Open local browser settings on a separate loopback port. |
 | `bin/pebble env pair <id> --url <url> [--scope read\|operate] [--name <name>] [--code-file <path>]` | Pair or renew the setup for one T3 environment and one scope. |
 | `bin/pebble adapters install\|uninstall claude\|codex [--dry-run]` | Add or remove AgentPebble's standalone CLI hooks. |
 | `bin/pebble voice setup` | Download and verify the configured Whisper model. |
 | `bin/pebble voice test <wav>` | Transcribe a WAV locally and print the detected intent. |
 | `bin/pebble devices` | List paired devices and their grants, plus connection, focus and telemetry when available. |
 | `bin/pebble devices grant\|revoke <id> voice\|respond` | Manage a paired device's action grants. |
+| `bin/pebble devices rename <id> <label>` | Change the bridge label of a v2 device. |
+| `bin/pebble devices revoke <id>` | Remove a device's registration and reject its existing credentials. |
 | `bin/pebble enroll --port <tty>` | Enroll or rotate a v2 device over USB. Optional `--bridge <host>:8787` sets a fixed bridge address. |
 | `bin/pebble provision --port <tty> --ssid <ssid> --wifi-pass-file <path>` | Set Wi-Fi over USB. |
 | `bin/pebble provision --ble --ssid <ssid> --wifi-pass-file <path>` | Set Wi-Fi over Bluetooth LE using the PIN on the device. |

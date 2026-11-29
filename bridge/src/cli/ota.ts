@@ -6,7 +6,7 @@ import { legacyUpload, manage } from "../device/http-management.js";
 import { managementTarget } from "./management-target.js";
 
 // A fixed, bounded snapshot ensures the bytes hashed and uploaded are identical.
-const MAX_IMAGE = 16 * 1024 * 1024;
+export const MAX_IMAGE = 16 * 1024 * 1024;
 const DEFAULT_BIN = fileURLToPath(new URL("../../../firmware/build/agentpebble.bin", import.meta.url));
 
 async function readImage(path: string): Promise<Buffer> {
@@ -31,11 +31,17 @@ async function readImage(path: string): Promise<Buffer> {
   }
 }
 
-export async function ota(input: Parameters<typeof managementTarget>[0] & {
-  bin?: string; allowDowngrade?: boolean; progress: (sent: number, total: number) => void;
-}): Promise<void> {
+type OtaTarget = Parameters<typeof managementTarget>[0] & {
+  allowDowngrade?: boolean; progress: (sent: number, total: number) => void;
+};
+
+export async function ota(input: OtaTarget & { bin?: string }): Promise<void> {
   if (input.legacyV1 && input.allowDowngrade) throw new CliError("Legacy OTA does not support --allow-downgrade");
-  const artifact = await readImage(input.bin ?? DEFAULT_BIN);
+  await uploadFirmware(input, await readImage(input.bin ?? DEFAULT_BIN));
+}
+
+export async function uploadFirmware(input: OtaTarget, artifact: Buffer): Promise<void> {
+  if (!artifact.length || artifact.length > MAX_IMAGE) throw new CliError("Firmware binary must be 1 byte to 16 MiB");
   const { bridge_id, device, base } = await managementTarget(input);
   const result = "legacy" in device
     ? await legacyUpload(base, device.device_id, device.token, artifact, input.progress)
