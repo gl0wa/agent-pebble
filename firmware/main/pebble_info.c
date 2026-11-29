@@ -72,6 +72,7 @@ char *pebble_info_json(bool extended)
                 cJSON_AddItemToObject(o, "crash", c);
             }
         }
+        pebble_ble_prov_json(o);
         pebble_power_json(o);
         pebble_board_info_json(o);
     }

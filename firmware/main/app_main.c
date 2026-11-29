@@ -136,6 +136,7 @@ void app_main(void)
     s_heap_marks[0] = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     pebble_crash_init();
     ESP_ERROR_CHECK(pebble_config_init());
+    pebble_ble_prov_boot();        /* releases the BT RAM unless this boot provisions over BLE */
     pebble_board_fill_hal(&s_hal); /* static info first, so pebble.info is complete early */
     s_hal.info.fw_version = esp_app_get_description()->version;
     pebble_console_start();        /* answer pebble.* as early as possible */
@@ -162,6 +163,7 @@ void app_main(void)
     pebble_http_start();
     pebble_bridge_start();
     s_heap_marks[3] = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    pebble_ble_prov_start_if_needed();
 
     const esp_timer_create_args_t args = {.callback = health_cb, .name = "health"};
     esp_timer_create(&args, &s_health_timer);

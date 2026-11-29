@@ -1,5 +1,5 @@
 /*
- * Device HTTP API (docs/provisioning.md): GET /info, POST /ota, POST /reboot on port 80.
+ * Device HTTP API (docs/provisioning.md): GET /info, POST /ota, POST /reboot, POST /provision/ble on port 80.
  * Every endpoint requires "Authorization: Bearer <device token>".
  *
  * POST /ota erases exactly the image size in the next OTA slot up front (64 KB block erases are
@@ -79,6 +79,17 @@ static esp_err_t reboot_post(httpd_req_t *req)
     ESP_LOGI(TAG, "reboot requested");
     pebble_reboot_later(500);
     return ESP_OK;
+}
+
+/* POST /provision/ble: start BLE provisioning (reboots into it unless it is already running). */
+static esp_err_t ble_prov_post(httpd_req_t *req)
+{
+    if (!authorized(req)) {
+        return ESP_OK;
+    }
+    char body[48];
+    snprintf(body, sizeof(body), "{\"ok\":true,\"ble\":\"%s\"}", pebble_ble_prov_request());
+    return send_json(req, "200 OK", body);
 }
 
 static esp_err_t ota_fail(httpd_req_t *req, esp_ota_handle_t h, const char *status, const char *msg)
@@ -335,6 +346,7 @@ void pebble_http_start(void)
         {.uri = "/ota", .method = HTTP_POST, .handler = ota_post},
         {.uri = "/reboot", .method = HTTP_POST, .handler = reboot_post},
         {.uri = "/bench", .method = HTTP_GET, .handler = bench_get},
+        {.uri = "/provision/ble", .method = HTTP_POST, .handler = ble_prov_post},
 #if CONFIG_PEBBLE_DEBUG_ENDPOINTS
         {.uri = "/debug/crash", .method = HTTP_POST, .handler = debug_crash_post},
         {.uri = "/debug/sound", .method = HTTP_POST, .handler = debug_sound_post},

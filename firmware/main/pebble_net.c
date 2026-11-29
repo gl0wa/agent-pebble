@@ -28,6 +28,7 @@ static esp_timer_handle_t s_retry_timer;
 static uint32_t s_backoff_s;
 static char s_device_id[16];
 static volatile bool s_configured;
+static volatile bool s_paused; /* BLE provisioning owns connect/retry */
 
 const char *pebble_device_id(void)
 {
@@ -41,7 +42,7 @@ const char *pebble_device_id(void)
 
 static void connect_now(void)
 {
-    if (!s_configured) {
+    if (!s_configured || s_paused) {
         return;
     }
     esp_err_t err = esp_wifi_connect();
@@ -72,7 +73,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         wifi_event_sta_disconnected_t *d = data;
         xEventGroupClearBits(s_events, BIT_IP);
-        if (s_configured) {
+        if (s_configured && !s_paused) {
             schedule_retry();
             ESP_LOGW(TAG, "disconnected (reason %d), retry in %lus", d->reason, (unsigned long)s_backoff_s);
         }
@@ -196,4 +197,12 @@ int8_t pebble_net_rssi(void)
 void pebble_net_set_ps(bool power_save)
 {
     esp_wifi_set_ps(power_save ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
+}
+
+void pebble_net_pause(bool pause)
+{
+    s_paused = pause;
+    if (pause && s_retry_timer) {
+        esp_timer_stop(s_retry_timer);
+    }
 }

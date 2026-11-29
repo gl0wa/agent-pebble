@@ -68,6 +68,7 @@ These follow the line protocol in `docs/provisioning.md`. Each reply is one line
 | `pebble.provision {"wifi_ssid":"…","wifi_pass":"…","token":"<64 hex>","bridge":"auto"}` | Stores the settings in NVS and restarts Wi-Fi and the bridge connection. Fields you leave out keep their value. `bridge` is `auto` (mDNS) or `host:port` |
 | `pebble.forget` | Erases the Wi-Fi settings and the token |
 | `pebble.reboot` | Restarts the device |
+| `pebble.ble` | Starts BLE provisioning (reboots into it; see below) |
 | `pebble.bench` | Development: full-screen and 120x120 redraw rate |
 | `pebble.selftest` | Development: write/read test of the flash above 16 MB (the `assets` partition) |
 
@@ -94,6 +95,7 @@ curl -H "$AUTH" $DEV/info                     # health: partition, image_state, 
 curl -H "$AUTH" --data-binary @firmware/build/agentpebble.bin $DEV/ota
 curl -H "$AUTH" -X POST $DEV/reboot
 curl -H "$AUTH" $DEV/bench                    # development: redraw benchmark (takes ~9 s)
+curl -H "$AUTH" -X POST $DEV/provision/ble    # reboot into BLE provisioning (see below)
 ```
 
 The full OTA loop is `idf.py build`, then the `curl ... /ota` above. While the running image is still
@@ -117,6 +119,50 @@ idf.py -B build-rb -DPEBBLE_ROLLBACK_TEST=1 -DPROJECT_VER=0.0.0-rollbacktest bui
 curl -H "$AUTH" --data-binary @build-rb/agentpebble.bin $DEV/ota   # then GET /info: old fw, image_state valid
 ``` Anti-rollback, secure boot and flash encryption are **off** and must stay off on
 development boards, because they burn eFuses irreversibly.
+
+## BLE provisioning
+
+`main/pebble_ble_prov.c` implements the BLE flow in `docs/provisioning.md` with `espressif/network_provisioning`
+(NimBLE, security 1, a random 6-digit PIN on the screen, and the custom endpoint `pebble-token`). It runs
+automatically when no SSID is stored, and on demand through `POST /provision/ble` or `pebble.ble`. It stops
+after success, or after 10 minutes.
+
+**RAM.** BLE only exists in a provisioning boot. On every other boot, `pebble_ble_prov_boot()` calls
+`esp_bt_mem_release(ESP_BT_MODE_BTDM)` right after the config loads. That is irreversible until reset, which is
+why an on-demand request sets an RTC flag and reboots. After a session, `network_prov_mgr_deinit()` stops NimBLE
+and the controller, and the BT RAM is released too. The bridge WebSocket waits while BLE is up: both together
+would not fit in internal RAM. `sdkconfig.defaults` keeps NimBLE lean (one connection, peripheral only, host
+memory in PSRAM, controller code out of IRAM with `CONFIG_BT_CTRL_RUN_IN_FLASH_ONLY`).
+
+Measured on ws_amoled_175c (internal free bytes, `GET /info` `heap` and `ble.heap`):
+
+| | Internal free |
+|---|---|
+| fw 0.2.0 without BLE support, bridge connected | ~44.0 KB |
+| With BLE support, BT RAM released at boot, bridge connected | ~38.7 KB |
+| Provisioning boot, before BLE starts (bridge paused) | 40.6–42.9 KB |
+| BLE advertising / session open with Wi-Fi up | 17.5–19.8 / ~15.2 KB, minimum ~10.1 KB |
+| After de-init and release, before the bridge reconnects | 52.4–54.7 KB |
+| Bridge connected again | ~39.6 KB |
+
+The image grows by about 305 KB (1,775,024 to 2,087,264 bytes). Static internal RAM (DIRAM) grows by about
+9 KB, and about 4.8 KB of that (the BT `.bss`) returns to the heap on release.
+
+**Testing from a Mac without a phone.** `esp_prov.py` from ESP-IDF talks BLE through `bleak`. Install it in a
+virtualenv (`pip install bleak protobuf cryptography`) and set `IDF_PATH`. The first scan prompts for
+Bluetooth permission for the terminal app. Read the PIN from the screen, or from `GET /info` (`ble.pin`):
+
+```sh
+curl -H "$AUTH" -X POST $DEV/provision/ble            # or let a device without Wi-Fi start by itself
+python $IDF_PATH/tools/esp_prov/esp_prov.py --transport ble --service_name PROV_pebble-xxxx \
+    --sec_ver 1                                       # prompts for the PIN; scans, then prompts for SSID and password
+```
+
+`esp_prov.py` only knows the standard endpoints, plus `custom-data`. To call `pebble-token`, import its
+modules (`esp_prov.get_transport`, `get_security`, `establish_session`) and send
+`sec.encrypt_data(json).decode('latin-1')` to the `pebble-token` endpoint. Decrypt the reply with
+`sec.decrypt_data(reply.encode('latin-1'))`. The Espressif **ESP BLE Provisioning** app (iOS and Android)
+works too: choose BLE, pick `PROV_pebble-xxxx`, and enter the PIN. It sets Wi-Fi only.
 
 ## Development endpoints (`CONFIG_PEBBLE_DEBUG_ENDPOINTS`)
 

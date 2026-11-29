@@ -3,13 +3,14 @@ idf_build_get_property(pebble_board PEBBLE_BOARD)
 idf_component_register(
     SRCS "app_main.c" "pebble_lvgl.c" "pebble_config.c" "pebble_console.c" "pebble_net.c"
          "pebble_bridge.c" "pebble_http.c" "pebble_info.c" "pebble_debug.c" "pebble_lv_mem.c"
-         "pebble_crash.c" "pebble_power.c"
+         "pebble_crash.c" "pebble_power.c" "pebble_ble_prov.c"
     INCLUDE_DIRS "."
     WHOLE_ARCHIVE  # pebble_lv_mem.c provides hooks that only LVGL (linked later) references
     REQUIRES pebble_app board_${pebble_board} lvgl__lvgl
     PRIV_REQUIRES nvs_flash esp_wifi esp_netif esp_event esp_http_server app_update esp_partition
                   esp_timer esp_driver_usb_serial_jtag json espressif__mdns
                   espressif__esp_websocket_client esp_psram spi_flash espcoredump esp_pm
+                  bt espressif__network_provisioning
 )
 
 # Crash reports: pebble_crash.c wraps the panic handler to save PC and backtrace in RTC memory.
