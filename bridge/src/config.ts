@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, constants, fchmodSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, fchmodSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, rmSync, writeFileSync, type BigIntStats } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 
@@ -54,25 +54,34 @@ export function writePrivateFile(path: string, contents: string, replace = true)
   }
 }
 
-export function readPrivateFile(path: string, limit: number): string {
+export function withPrivateFile<T>(path: string, limit: number, read: (fd: number, stat: BigIntStats) => T): T {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.uid !== process.getuid?.() || (stat.mode & 0o7777) !== 0o600 || stat.size > limit) {
+    const stat = fstatSync(fd, { bigint: true });
+    if (!stat.isFile() || stat.uid !== BigInt(process.getuid?.() ?? -1) ||
+        (stat.mode & 0o7777n) !== 0o600n || stat.size > limit) {
       throw new CliError("Expected a private 0600 file owned by the current user");
     }
-    const bytes = Buffer.alloc(Math.min(stat.size + 1, limit + 1));
-    let length = 0;
-    while (length < bytes.length) {
-      const count = readSync(fd, bytes, length, bytes.length - length, null);
-      if (!count) break;
-      length += count;
-    }
-    if (length !== stat.size) throw new CliError("Private file changed while reading");
-    return bytes.toString("utf8", 0, length);
+    return read(fd, stat);
   } finally {
     closeSync(fd);
   }
+}
+
+export function readPrivateContents(fd: number, size: number): string {
+  const bytes = Buffer.alloc(size + 1);
+  let length = 0;
+  while (length < bytes.length) {
+    const count = readSync(fd, bytes, length, bytes.length - length, null);
+    if (!count) break;
+    length += count;
+  }
+  if (length !== size) throw new CliError("Private file changed while reading");
+  return bytes.toString("utf8", 0, length);
+}
+
+export function readPrivateFile(path: string, limit: number): string {
+  return withPrivateFile(path, limit, (fd, stat) => readPrivateContents(fd, Number(stat.size)));
 }
 
 export async function readPrivateTokenFile(path: string): Promise<string> {

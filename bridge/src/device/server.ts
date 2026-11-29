@@ -9,7 +9,7 @@ import {
 import type { BridgeFrame, DeviceResponse, DeviceSettings, Notice, RespondError, Task } from "../core/protocol.js";
 import type { StateStore } from "../core/state.js";
 import type { VoicePeer, VoiceSessions } from "../voice/session.js";
-import { DeviceRegistry, type DeviceGrant, type Principal, type RegistrySnapshot, V2_ID } from "./registry.js";
+import { DeviceRegistry, type DeviceGrant, type Principal, type RegistryView, V2_ID } from "./registry.js";
 import { Offers } from "./offers.js";
 import { DeviceTransport } from "./transport.js";
 import { notifyDeviceAction } from "./action-notification.js";
@@ -178,13 +178,14 @@ export class DeviceServer {
 
   devices(): DeviceStatus[] {
     const devices = new Map<string, DeviceStatus>();
-    for (const [id, stored] of this.registry.read()) {
+    const snapshot = this.registry.snapshot();
+    for (const [id, stored] of snapshot.devices) {
       devices.set(id, { id, label: stored.label, connected: false, grants: stored.grants, board: stored.board,
         host: "legacy" in stored ? stored.host : undefined });
     }
     for (const session of this.sessions.values()) {
       const stored = devices.get(session.id);
-      if (!session.hello || !stored) continue;
+      if (!session.hello || !stored || !this.authenticated(session, snapshot)) continue;
       devices.set(session.id, {
         ...stored, connected: true, host: session.host,
         board: session.board, fw: session.fw, focus: session.focus, status: session.status,
@@ -325,7 +326,7 @@ export class DeviceServer {
     session.lastSeen = Date.now();
   }
 
-  private registrySnapshot(): RegistrySnapshot | null {
+  private registrySnapshot(): RegistryView | null {
     try { return this.registry.snapshot(); } catch { return null; }
   }
 

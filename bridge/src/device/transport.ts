@@ -9,14 +9,32 @@ import { type DeviceRegistry, type Principal, V2_ID } from "./registry.js";
 export const DEVICE_CIPHER = "ECDHE-PSK-CHACHA20-POLY1305";
 const ADMISSION_MS = 10_000;
 
+export class AdmissionSlots {
+  private total = 0;
+  private readonly counts = new Map<string, number>();
+
+  acquire(ip: string): (() => void) | undefined {
+    const count = this.counts.get(ip) ?? 0;
+    if (count >= 4 || this.total >= 16) return;
+    this.counts.set(ip, count + 1);
+    this.total++;
+    return () => {
+      const remaining = this.counts.get(ip)! - 1;
+      if (remaining) this.counts.set(ip, remaining);
+      else this.counts.delete(ip);
+      this.total--;
+    };
+  }
+}
+
 export class DeviceTransport {
   private readonly tcp = createServer((socket) => this.admit(socket));
   private readonly http = createHttpServer({ maxHeaderSize: 4096 }, (_req, res) => res.writeHead(404).end());
-  private readonly ws = new WebSocketServer({ noServer: true, maxPayload: FRAME_BYTES });
+  private readonly ws = new WebSocketServer({ noServer: true, maxPayload: FRAME_BYTES, perMessageDeflate: false });
   private readonly principals = new WeakMap<TLSSocket, Principal>();
   private readonly connections = new Set<Socket>();
   private readonly admissions = new Map<string, () => void>();
-  private readonly counts = new Map<string, number>();
+  private readonly slots = new AdmissionSlots();
   private readonly tls = createTlsServer({
     minVersion: "TLSv1.2", maxVersion: "TLSv1.2",
     ciphers: DEVICE_CIPHER, ecdhCurve: "X25519",
@@ -80,22 +98,18 @@ export class DeviceTransport {
 
   private admit(socket: Socket): void {
     const ip = socket.remoteAddress;
-    const port = socket.remotePort;
-    const count = ip ? this.counts.get(ip) ?? 0 : 0;
-    if (!ip || !port || count >= 4 || this.admissions.size >= 16) {
+    const releaseSlot = ip && socket.remotePort ? this.slots.acquire(ip) : undefined;
+    if (!releaseSlot) {
       socket.destroy();
       return;
     }
     this.connections.add(socket);
-    this.counts.set(ip, count + 1);
     const timer = setTimeout(() => socket.destroy(), ADMISSION_MS);
     const key = this.connectionKey(socket);
     const release = () => {
       if (!this.admissions.delete(key)) return;
       clearTimeout(timer);
-      const remaining = (this.counts.get(ip) ?? 1) - 1;
-      if (remaining) this.counts.set(ip, remaining);
-      else this.counts.delete(ip);
+      releaseSlot();
     };
     this.admissions.set(key, release);
     socket.once("close", () => { release(); this.connections.delete(socket); });

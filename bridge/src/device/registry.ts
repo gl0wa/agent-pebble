@@ -2,7 +2,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { rmSync } from "node:fs";
 import { isIP } from "node:net";
 import { join } from "node:path";
-import { CliError, prepareConfig, readPrivateFile, writePrivateFile } from "../config.js";
+import { CliError, prepareConfig, readPrivateContents, withPrivateFile, writePrivateFile } from "../config.js";
 import { record } from "../core/protocol.js";
 
 export const DEVICE_GRANTS = ["display", "respond", "voice"] as const;
@@ -124,31 +124,47 @@ function decode(data: string): { snapshot: RegistrySnapshot; migrated: boolean }
   return { snapshot: { bridge_id: raw.bridge_id, devices, pending }, migrated: false };
 }
 
+export type RegistryView = Readonly<{
+  bridge_id: string;
+  devices: ReadonlyMap<string, DeviceRecord>;
+  pending: ReadonlyMap<string, PendingDevice>;
+}>;
+
 export type Principal = { id: string; generation: number; key: string } | { id: string; token: string };
 
 export class DeviceRegistry {
+  private cache?: { stamp: string; loaded: ReturnType<typeof decode> };
+
   constructor(private readonly dir: string) {}
 
   private load(): ReturnType<typeof decode> {
-    let data: string;
     try {
-      data = readPrivateFile(join(this.dir, "devices.json"), REGISTRY_BYTES);
+      return withPrivateFile(join(this.dir, "devices.json"), REGISTRY_BYTES, (fd, stat) => {
+        // The open descriptor identifies the exact file being validated, including after rename.
+        const stamp = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join("/");
+        if (this.cache?.stamp === stamp) return this.cache.loaded;
+        const data = readPrivateContents(fd, Number(stat.size));
+        try {
+          const loaded = decode(data);
+          this.cache = { stamp, loaded };
+          return loaded;
+        } catch {
+          throw new CliError("The device registry is invalid");
+        }
+      });
     } catch (error) {
+      this.cache = undefined;
       if (record(error).code === "ENOENT") return decode("{}");
+      if (error instanceof CliError && error.message === "The device registry is invalid") throw error;
       throw new CliError("The device registry must be a private 0600 file owned by the current user");
-    }
-    try {
-      return decode(data);
-    } catch {
-      throw new CliError("The device registry is invalid");
     }
   }
 
-  snapshot(): RegistrySnapshot { return this.load().snapshot; }
+  snapshot(): RegistryView { return this.load().snapshot; }
 
-  read(): Map<string, DeviceRecord> { return this.snapshot().devices; }
+  read(): ReadonlyMap<string, DeviceRecord> { return this.snapshot().devices; }
 
-  ensureV2(): RegistrySnapshot {
+  ensureV2(): RegistryView {
     const loaded = this.load();
     return loaded.migrated ? this.update((snapshot) => snapshot) : loaded.snapshot;
   }
@@ -163,7 +179,7 @@ export class DeviceRegistry {
       throw error;
     }
     try {
-      const snapshot = this.snapshot();
+      const snapshot = structuredClone(this.load().snapshot);
       snapshot.bridge_id ||= hex(16);
       const result = change(snapshot);
       const data = JSON.stringify({ version: 2, bridge_id: snapshot.bridge_id,
@@ -188,7 +204,7 @@ export class DeviceRegistry {
     }
   }
 
-  authorize(principal: Principal, snapshot = this.snapshot()): DeviceRecord | undefined {
+  authorize(principal: Principal, snapshot: RegistryView = this.snapshot()): DeviceRecord | undefined {
     const entry = snapshot.devices.get(principal.id);
     if (!entry) return;
     if ("token" in principal) {

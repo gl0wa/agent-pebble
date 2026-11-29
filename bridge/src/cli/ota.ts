@@ -22,7 +22,7 @@ function address(host: string): URL {
   }
 }
 
-function chooseDevice(target: string, devices: Map<string, DeviceRecord>, live: Map<string, string>) {
+function chooseDevice(target: string, devices: ReadonlyMap<string, DeviceRecord>, live: Map<string, string>) {
   const named = target.toLowerCase().replace(/\.local\.?$/u, "");
   const known = devices.get(named);
   if (known) return { id: named, device: known, host: live.get(named) ?? `${named}.local` };

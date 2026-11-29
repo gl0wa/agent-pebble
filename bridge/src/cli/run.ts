@@ -14,7 +14,7 @@ import { DEVICE_PORT } from "../core/protocol.js";
 import { StateStore } from "../core/state.js";
 import { LocalControl } from "../device/control.js";
 import { storeCrash } from "../device/crashes.js";
-import type { DeviceRegistry } from "../device/registry.js";
+import { LEGACY_ID, type DeviceRegistry } from "../device/registry.js";
 import { DeviceServer } from "../device/server.js";
 import { LocalSpeech } from "../voice/audio.js";
 import { VoiceSessions } from "../voice/session.js";
@@ -41,9 +41,18 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
   const { values } = parseArgs({ args, options: {
     mock: { type: "string" }, loop: { type: "boolean" }, "t3-url": { type: "string" },
     listen: { type: "string" }, port: { type: "string" }, "no-mdns": { type: "boolean" },
+    "legacy-v1": { type: "boolean" }, "legacy-device": { type: "string", multiple: true },
   } });
   if ((values.loop && !values.mock) || (values.mock && values["t3-url"])) {
     throw new CliError("Use --loop with --mock, or run with --t3-url for a T3 environment");
+  }
+  const legacy = new Set(values["legacy-device"]);
+  if (Boolean(values["legacy-v1"]) !== Boolean(legacy.size) || [...legacy].some((id) => !LEGACY_ID.test(id))) {
+    throw new CliError("Use --legacy-v1 with an explicit --legacy-device pebble-xxxx allowlist");
+  }
+  for (const id of legacy) {
+    const entry = registry.read().get(id);
+    if (!entry || !("legacy" in entry)) throw new CliError("The legacy allowlist requires registered v1 devices");
   }
   const port = values.port === undefined ? DEVICE_PORT : Number(values.port);
   if ((values.port !== undefined && !/^\d+$/u.test(values.port)) || !Number.isInteger(port) || port > 65535) {
@@ -110,6 +119,7 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
   };
   configureVoice();
   const server = new DeviceServer(registry, state, warn, {
+    legacy,
     settings: settingsForDevice(config.device),
     notifications: config.notifications,
     crash: (device, frame) => storeCrash(dir, device, frame),
@@ -251,6 +261,7 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
     const stopped = controller.signal.aborted ? Promise.resolve() : new Promise<void>((resolve) =>
       controller.signal.addEventListener("abort", () => resolve(), { once: true }));
     watcher = watch(dir, (_event, name) => {
+      if (name === null || name === "devices.json") server.registryChanged();
       active.forEach(({ adapter, operateFile }) => {
         if (operateFile && name === operateFile) {
           adapter.invalidateOperate();

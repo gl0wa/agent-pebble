@@ -17,6 +17,7 @@ import { voiceCommand } from "./voice.js";
 const usage = `Usage
   pebble run [--t3-url <url> | --mock <fixture.jsonl> [--loop]]
              [--listen <host>] [--port <number>] [--no-mdns]
+             [--legacy-v1 --legacy-device <pebble-xxxx> ...]
   pebble t3-login [--operate]
   pebble voice setup | test <wav> [--mode <mode>] [--focused [--free-text]]
   pebble config get [key] | set <key> <value> | path

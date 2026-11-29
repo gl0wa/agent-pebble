@@ -16,7 +16,7 @@ const env = { PATH: process.env.PATH, HOME: temporary, XDG_CONFIG_HOME: temporar
   CLAUDE_CONFIG_DIR: join(temporary, "claude-example"), CODEX_HOME: join(temporary, "codex-example") };
 const settingsPath = { claude: join(env.CLAUDE_CONFIG_DIR, "settings.json"), codex: join(env.CODEX_HOME, "hooks.json") };
 const pebble = (...args) => promisify(execFile)("./bin/pebble", args, { cwd, env, timeout: 5000 });
-const device = "pebble-a1b2";
+const device = randomBytes(16).toString("hex");
 const token = randomBytes(32).toString("hex");
 let bridge;
 let socket;
@@ -56,7 +56,10 @@ function frameWhere(predicate) {
 
 try {
   await mkdir(config, { mode: 0o700 });
-  await writeFile(join(config, "devices.json"), JSON.stringify({ [device]: { token } }), { mode: 0o600 });
+  await writeFile(join(config, "devices.json"), JSON.stringify({ version: 2, bridge_id: randomBytes(16).toString("hex"), pending: [], devices: [{
+    device_id: device, label: "pebble-a1b2", board: "round-demo", generation: 1,
+    k_link: token, k_admin: randomBytes(32).toString("hex"), grants: ["display"],
+  }] }), { mode: 0o600 });
   await writeFile(join(config, "config.json"), JSON.stringify({ environments: [],
     adapters: { claude: true, codex: true, port: 0 } }), { mode: 0o600 });
   for (const provider of ["claude", "codex"]) {
@@ -75,9 +78,12 @@ try {
   const hookPort = JSON.parse(await readFile(join(config, "hook-endpoint.json"), "utf8")).port;
   assert.ok(port && hookPort && port !== hookPort && port !== 8787 && hookPort !== 8787);
 
-  socket = new WebSocket(`ws://127.0.0.1:${port}/device`, { headers: { authorization: `Bearer ${token}` } });
+  socket = new WebSocket(`wss://127.0.0.1:${port}/device`, {
+    minVersion: "TLSv1.2", maxVersion: "TLSv1.2", ciphers: "ECDHE-PSK-CHACHA20-POLY1305",
+    rejectUnauthorized: false, pskCallback: () => ({ identity: device, psk: Buffer.from(token, "hex") }),
+  });
   const initial = frameWhere(({ t }) => t === "state");
-  socket.on("open", () => socket.send(JSON.stringify({ t: "hello", v: 1, device })));
+  socket.on("open", () => socket.send(JSON.stringify({ t: "hello", v: 1, device_id: device, gen: 1, tv: 2 })));
   assert.deepEqual((await initial).envs.map(({ id }) => id), ["claude-cli", "codex-cli"]);
 
   await hook("claude", "UserPromptSubmit", "outside-claude", { prompt_id: "claude-turn", prompt: "inert example" });
