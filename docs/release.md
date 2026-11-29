@@ -5,12 +5,24 @@ Firmware releases use SemVer tags such as `v0.2.0` and `v0.3.0-rc.1`. Keep
 the `v` prefix to ESP-IDF as `PROJECT_VER`. A tag with a prerelease suffix creates a GitHub
 prerelease and leaves the public flasher on the latest stable release.
 
-Run CI on the commit you intend to tag. Annotate and push the tag to start the release workflow.
+Annotate and push the tag to start the release workflow. The workflow runs bridge checks,
+simulator tests, the privacy scan, and all four firmware builds on the tagged commit. The
+firmware jobs build with the tag's version and produce the images used in the release.
+Publishing waits for all of CI and the build provenance attestations.
 
 ```sh
 git tag -a v0.2.0 -m 'AgentPebble 0.2.0'
 git push origin v0.2.0
 ```
+
+## Repository settings
+
+- Add a tag ruleset targeting `v*`. Restrict tag creation to release maintainers and
+  protect existing release tags from updates and deletion. Use separate rulesets if the
+  maintainers who can create tags should also be subject to the update and deletion rules.
+- Configure the `release` Actions environment with required reviewers and enable
+  **Prevent self-review**. Under **Deployment branches and tags**, allow only `v*` tags.
+  The publishing job requests this environment after CI and attestation succeed.
 
 ## Hardware images
 
@@ -40,8 +52,17 @@ The release workflow builds each image with ESP-IDF 5.5.2 and attaches these ass
   `manifest-<board>.json` is the ESP Web Tools manifest. Board selection controls the manifest
   because several boards share a chip family.
 - `SHA256SUMS` covers all binary and JSON assets. Download the assets to one directory and run
-  `sha256sum --check --ignore-missing SHA256SUMS` on Linux. On macOS, compare the selected file
-  with its entry using `shasum -a 256 <file>`.
+  `sha256sum --check --strict SHA256SUMS` on Linux or `shasum -a 256 -c SHA256SUMS` on macOS.
+
+GitHub stores build provenance for the binary images, manifests and checksum file. Verify
+a downloaded asset with the GitHub CLI. The signer workflow restriction ties the
+attestation to the firmware release workflow.
+
+```sh
+gh attestation verify ws_amoled_175c-factory.bin --repo gl0wa/agent-pebble \
+  --signer-workflow gl0wa/agent-pebble/.github/workflows/release.yml \
+  --source-ref refs/tags/v0.2.0
+```
 
 Build the M5 images locally from `firmware/` with ESP-IDF 5.5.2 active. Use separate build
 directories and build boards sequentially in a single checkout because the ESP-IDF component
@@ -62,11 +83,23 @@ between compilers. Failing runs upload the rendered and diff PNGs.
 ## Web flasher
 
 In repository settings, configure GitHub Pages with **GitHub Actions** as the source.
-Stable releases run the Pages workflow after the release assets are available. If the
-`github-pages` environment restricts deployments, allow the `v*` tags or run
-**Deploy web flasher** manually from an allowed branch. The deployment uses the latest stable
-release, checks the files against `SHA256SUMS`, and serves the manifests and factory images from
-the same Pages origin.
+Each stable release passes its exact tag to the Pages workflow. If the `github-pages`
+environment restricts deployments, allow the `v*` tags or run **Deploy web flasher**
+manually from an allowed branch and enter the exact release tag. The build validates
+the release index and each board manifest, then requires a matching `SHA256SUMS` entry
+for every manifest, factory image and OTA image. The flasher serves those files and its
+vendored ESP Web Tools bundle from the Pages origin.
+
+To update the vendor bundle, review the pinned dependencies in
+[`web/package-lock.json`](../web/package-lock.json) and rebuild from the lockfile.
+Material Web stays at 2.3.0 for ESP Web Tools 10.1.1 because it imports internal styles
+whose paths newer versions no longer export. Update the license texts in
+`web/vendor/LICENSES.txt` when the bundled dependencies change, then regenerate the hashes.
+
+```sh
+(cd web && npm ci && npm run vendor)
+(cd web/vendor && shasum -a 256 -- install-button.js LICENSES.txt > SHA256SUMS)
+```
 
 In desktop Chrome or Edge, open the flasher over HTTPS, choose the exact board and select
 **Connect and install**. Back up the original flash before starting. The factory image

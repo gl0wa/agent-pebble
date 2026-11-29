@@ -1,0 +1,18 @@
+{
+  "name": "agentpebble-web",
+  "private": true,
+  "scripts": {
+    "vendor": "esbuild node_modules/esp-web-tools/dist/install-button.js --bundle --format=esm --minify --legal-comments=eof --outfile=vendor/install-button.js"
+  },
+  "dependencies": {
+    "esp-web-tools": "10.1.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  },
+  "overrides": {
+    "esp-web-tools": {
+      "@material/web": "2.3.0"
+    }
+  }
+}

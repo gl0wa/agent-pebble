@@ -13,7 +13,7 @@ try {
 
   const canInstall = window.isSecureContext && "serial" in navigator;
   if (canInstall) {
-    await import("https://unpkg.com/esp-web-tools@10.1.1/dist/web/install-button.js?module");
+    await import("./vendor/install-button.js");
   }
 
   function selectBoard() {

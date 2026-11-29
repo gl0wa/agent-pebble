@@ -2,7 +2,14 @@ name: CI
 
 on:
   push:
+    branches: ['**']
+    tags-ignore: ['v*']
   pull_request:
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -14,10 +21,10 @@ jobs:
       run:
         working-directory: bridge
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -29,7 +36,7 @@ jobs:
   sim:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - run: |
@@ -38,7 +45,7 @@ jobs:
       - run: cmake -S sim -B sim/build -G Ninja -DCMAKE_C_COMPILER=clang
       - run: cmake --build sim/build
       - run: ctest --test-dir sim/build --output-on-failure
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
           name: simulator-screenshots
@@ -47,11 +54,13 @@ jobs:
 
   firmware:
     uses: ./.github/workflows/firmware.yml
+    with:
+      release: ${{ inputs.release || false }}
 
   privacy:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: Check for tracked local files and build outputs
@@ -64,5 +73,6 @@ jobs:
           fi
       - name: Scan files for credentials
         run: |
-          docker run --rm --volume "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.24.3 \
+          docker run --rm --volume "$PWD:/repo:ro" \
+            ghcr.io/gitleaks/gitleaks:v8.24.3@sha256:05cbfc42ed2e987b8026722c15bf1d8523d3e4fd1b4ac04d2e4056f5e0918b99 \
             dir --config /repo/.github/gitleaks.toml --redact --no-banner /repo
