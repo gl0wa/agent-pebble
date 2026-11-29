@@ -9,6 +9,7 @@ import {
 } from "../core/protocol.js";
 import type { BridgeFrame, DeviceResponse, DeviceSettings, Notice, RespondError, Task } from "../core/protocol.js";
 import type { StateStore } from "../core/state.js";
+import type { VoicePeer, VoiceSessions } from "../voice/session.js";
 import { DeviceRegistry } from "./registry.js";
 
 interface DeviceSession {
@@ -25,6 +26,7 @@ interface DeviceSession {
   logCount: number;
   crash: boolean;
   offers: Map<string, NonNullable<Task["request"]>>;
+  voice?: VoicePeer;
 }
 
 export interface DeviceStatus {
@@ -57,18 +59,23 @@ interface ServerOptions {
   notifications?: Notice["kind"][];
   crash?: (device: string, frame: Record<string, unknown>) => void;
   respond?: (input: DeviceResponse, canSend: () => boolean) => Promise<RespondError | undefined>;
+  voice?: VoiceSessions;
 }
 
 export const LOG_LEVELS = ["V", "D", "I", "W", "E"];
 const LOG_CAPACITY = 512;
 const WIRE_ID = /^[a-zA-Z0-9_-]{1,24}$/u;
 
-function send(socket: WebSocket, frame: BridgeFrame): void {
-  if (socket.readyState !== WebSocket.OPEN) return;
-  const json = JSON.stringify(frame);
-  if (Buffer.byteLength(json) > FRAME_BYTES) throw new Error("Device frame exceeded its wire budget");
-  if (socket.bufferedAmount > 256 * 1024) socket.terminate();
-  else socket.send(json);
+function send(socket: WebSocket, frame: BridgeFrame | Buffer): boolean {
+  if (socket.readyState !== WebSocket.OPEN) return false;
+  const data = Buffer.isBuffer(frame) ? frame : JSON.stringify(frame);
+  if (Buffer.byteLength(data) > FRAME_BYTES) throw new Error("Device frame exceeded its wire budget");
+  if (socket.bufferedAmount > 256 * 1024) {
+    socket.terminate();
+    return false;
+  }
+  socket.send(data);
+  return true;
 }
 
 export class DeviceServer {
@@ -197,17 +204,31 @@ export class DeviceServer {
   private connect(socket: WebSocket, session: DeviceSession): void {
     this.publish(this.state.refresh());
     this.sessions.set(socket, session);
+    const voice = this.options.voice?.capabilities();
+    if (voice) {
+      session.voice = {
+        device: session.id,
+        authenticated: () => socket.readyState === WebSocket.OPEN && this.authenticated(session),
+        send: (frame) => send(socket, frame),
+      };
+    }
     socket.on("error", () => socket.terminate());
-    socket.on("close", () => this.sessions.delete(socket));
+    socket.on("close", () => {
+      if (session.voice) this.options.voice?.disconnect(session.voice);
+      this.sessions.delete(socket);
+    });
     socket.on("message", (data, binary) => {
-      if (binary) return;
+      if (binary) {
+        if (session.hello && session.voice && Buffer.isBuffer(data)) this.options.voice?.audio(session.voice, data);
+        return;
+      }
       try {
         this.receive(socket, session, record(JSON.parse(data.toString())));
       } catch {
         // Ignore malformed JSON and unknown device frames.
       }
     });
-    send(socket, { t: "hello", v: PROTOCOL_VERSION, bridge: BRIDGE_VERSION, ...clockFields(), envs: this.state.current.envs });
+    send(socket, { t: "hello", v: PROTOCOL_VERSION, bridge: BRIDGE_VERSION, ...clockFields(), envs: this.state.current.envs, voice });
     this.sendTo(socket, session, this.state.current);
     if (this.options.settings) send(socket, { t: "settings", values: this.options.settings });
   }
@@ -254,6 +275,8 @@ export class DeviceServer {
       if (WIRE_ID.test(task) && WIRE_ID.test(request) && WIRE_ID.test(option)) {
         void this.respond(socket, session, { task, request, option });
       }
+    } else if (frame.t === "voice.start" || frame.t === "voice.end" || frame.t === "voice.cancel" || frame.t === "voice.confirm") {
+      if (session.voice) this.options.voice?.receive(session.voice, frame, session.focus);
     } else if (frame.t === "status") {
       const batt = integer(frame.batt);
       session.status = {

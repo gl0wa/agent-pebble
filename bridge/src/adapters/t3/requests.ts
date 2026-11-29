@@ -19,7 +19,7 @@ interface Pending {
 
 export class ThreadRequests {
   private readonly pending = new Map<string, Pending>();
-  private readonly items = new Map<string, Choice[]>();
+  private readonly items = new Map<string, { choices: Choice[]; question?: string }>();
 
   update(values: unknown[]): void {
     for (const value of values) {
@@ -45,14 +45,21 @@ export class ThreadRequests {
     const request = this.pending.get(id);
     if (request?.kind !== kind) return [];
     const { capability } = request;
-    if (kind === "user_input" && (capability === "live" || capability === "message")) return this.items.get(id) ?? [];
+    if (kind === "user_input" && (capability === "live" || capability === "message")) return this.items.get(id)?.choices ?? [];
     if (APPROVAL_KINDS.has(kind) && capability === "live") {
-      return this.items.get(id) ?? [];
+      return this.items.get(id)?.choices ?? [];
     }
     return [];
   }
 
   isPending(id: string): boolean { return this.pending.has(id); }
+
+  freeText(id: string): string | undefined {
+    const request = this.pending.get(id);
+    if (request?.kind === "user_input" && (request.capability === "live" || request.capability === "message")) {
+      return this.items.get(id)?.question;
+    }
+  }
 
   private updateRequest(request: Record<string, unknown>): void {
     const id = string(request.id);
@@ -70,10 +77,18 @@ export class ThreadRequests {
     if (!id) return;
     if (item.type === "approval_request") {
       const options = Array.isArray(item.options) ? item.options : undefined;
-      this.items.set(id, APPROVAL_CHOICES.filter(({ decision }) =>
-        options ? options.some((option) => record(option).decision === decision) : decision !== "acceptForSession"));
+      const choices = APPROVAL_CHOICES.filter(({ decision }) =>
+        options ? options.some((option) => record(option).decision === decision) : decision !== "acceptForSession");
+      this.items.set(id, { choices });
     } else if (item.type === "user_input_request") {
-      this.items.set(id, questionChoices(id, item.questions));
+      const questions = array(item.questions);
+      const question = record(questions[0]);
+      const freeText = questions.length === 1 && Array.isArray(question.options) && !question.options.length &&
+        question.multiSelect !== true && question.allowCustomAnswer !== false;
+      this.items.set(id, {
+        choices: questionChoices(id, questions),
+        question: freeText ? string(question.id) || undefined : undefined,
+      });
     }
     if (this.items.size > 4096) this.items.delete(this.items.keys().next().value!);
   }

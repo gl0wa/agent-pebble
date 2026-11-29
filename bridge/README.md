@@ -1,6 +1,6 @@
 # AgentPebble bridge
 
-The bridge reads T3 Code activity and provider quotas and can also observe standalone Claude Code and Codex CLI sessions. It serves the AgentPebble v1.1 device protocol on `/device` and runs on macOS or Linux with Node.js 22 or newer.
+The bridge reads T3 Code activity and provider quotas and can also observe standalone Claude Code and Codex CLI sessions. It serves the AgentPebble device protocol, including opt-in v1.2 voice, on `/device` and runs on macOS or Linux with Node.js 22 or newer.
 
 ## Setup
 
@@ -42,7 +42,8 @@ omitted settings use these defaults.
     "brightness": 80, "dim_s": 300, "off_s": 1800, "ambient": false, "pickup_wake": true
   },
   "notifications": ["completed", "failed", "needs_approval", "needs_input", "limited", "info"],
-  "respond": { "enabled": false }
+  "respond": { "enabled": false },
+  "voice": { "enabled": false, "model": "base.en", "language": "en" }
 }
 ```
 
@@ -51,7 +52,7 @@ the respective timer. Quiet hours follow the bridge's time zone, including DST. 
 Equal start and end times disable quiet hours. An empty notification list disables all forwarding.
 The daemon applies valid edits live and sends device settings after the initial state and on edits.
 If a running daemon encounters invalid config, it retains the last valid display and environment
-settings and disables responding until the file is valid again.
+settings and disables responding and voice until the file is valid again.
 
 ## Multiple T3 environments
 
@@ -118,6 +119,8 @@ Run these commands from `bridge/`.
 | `bin/pebble run --listen 127.0.0.1 --port 8787 --no-mdns` | Bind the device interface to loopback for local testing. |
 | `bin/pebble run --mock test/fixtures/demo.jsonl --loop` | Replay a JSONL scenario and restart it when it ends. Without `--loop`, the daemon serves the last state after playback. |
 | `bin/pebble adapters install\|uninstall claude\|codex [--dry-run]` | Add or remove AgentPebble's standalone CLI hooks. |
+| `bin/pebble voice setup` | Download and verify the configured Whisper model. |
+| `bin/pebble voice test <wav>` | Transcribe a WAV locally and print the detected intent. |
 | `bin/pebble devices` | List paired devices and show connection, focus and telemetry when available. |
 | `bin/pebble provision --port <tty> --ssid <ssid> --wifi-pass-file <path> --bridge auto` | Provision over USB and save the random per-device token in `devices.json`. |
 | `bin/pebble provision --ble --ssid <ssid> --wifi-pass-file <path> --bridge auto` | Provision over Bluetooth LE with the PIN shown on the device. |
@@ -222,8 +225,8 @@ as you would a T3 login.
 The device requires a hold to confirm. The bridge re-authenticates the device against the registry
 and verifies the current pending request and option it sent to that connection before dispatching.
 Approvals can offer Approve, Deny, and, when T3 advertises the session-scoped decision, Always.
-Questions can offer up to four choices from one single-select prompt. Free-text, multi-select,
-multi-question and user-only requests remain in T3. A parent that displays a child's pending
+Questions can offer up to four choices from one single-select prompt. Voice can answer a single
+free-text question. Multi-select, multi-question and user-only requests remain in T3. A parent that displays a child's pending
 request exposes it as a status indicator, while answering uses the child task's card. Options depend
 on the bounded thread-detail subscriptions described above. The bridge rate-limits requests and
 writes a content-free audit line with opaque task and option IDs to stderr.
@@ -231,6 +234,42 @@ writes a content-free audit line with opaque task and option IDs to stderr.
 To disable responding, set `respond.enabled` to `false`. Removing the operate token file also removes
 the bridge's ability to dispatch. Use `t3 auth session list` and `t3 auth session revoke` to revoke
 the server credential.
+
+## Voice
+
+Install whisper.cpp and run the setup command from `bridge/`. On macOS the Homebrew package
+installs `whisper-cli`. On Linux, put the upstream `whisper-cli` executable on the bridge's
+`PATH`. Install `espeak-ng` on Linux for spoken status replies. macOS uses `say` and `afconvert`.
+
+```sh
+brew install whisper-cpp
+bin/pebble voice setup
+bin/pebble config set voice.enabled true
+```
+
+Setup downloads the configured model to `<configDir>/models/` and checks its SHA-256 against the
+[official whisper.cpp model repository](https://huggingface.co/ggerganov/whisper.cpp/tree/5359861c739e955e79d9a303bcbc70fb988958b1).
+The default is `base.en`. To use `small.en`, set `voice.model` and rerun setup. For other languages,
+use `base` and set `voice.language` to a Whisper language code or `auto`. Reconnect the device to
+receive the voice capability in its next handshake. A device needs v1.2 voice support and a microphone.
+
+Status queries, such as “what needs me?” or “how much Claude quota is left?”, use bridge state and
+work with read-only access. The device shows a text reply even when speech synthesis is unavailable.
+Replying to a thread, answering a single pending free-text question, and starting a thread need the
+local T3 operate credential. If you have not already issued it, run `bin/pebble t3-login --operate`.
+The device shows the transcript and requires a hold to confirm before the bridge sends it to T3.
+The new-thread picker offers up to six local projects, with the focused task's project first when
+available. New threads run in the project root with the project or T3 provider defaults.
+
+To try recognition without a device, run `bin/pebble voice test <wav>` with a 16 kHz mono PCM16 WAV
+of at most 30 seconds. It prints the transcript and intent without connecting to T3 or the bridge.
+Use `--focused`, `--focused --free-text`, or `--mode <mode>` to test other intent contexts.
+
+Voice recognition and synthesis run locally. Install-time model download is the only network
+request made by the speech tools. The bridge uses private temporary files for audio conversion and
+removes them when the speech tool exits. It keeps transcripts in memory and logs confirmed actions
+with their time, action and opaque task ID. T3 receives the text only when a confirmed action
+submits it. Set `voice.enabled` to `false` to disable the feature.
 
 ## Troubleshooting
 

@@ -12,11 +12,13 @@ import { serviceCommand } from "./service.js";
 import { ota } from "./ota.js";
 import { provision } from "./provision.js";
 import { t3Login } from "./t3-login.js";
+import { voiceCommand } from "./voice.js";
 
 const usage = `Usage
   pebble run [--t3-url <url> | --mock <fixture.jsonl> [--loop]]
              [--listen <host>] [--port <number>] [--no-mdns]
   pebble t3-login [--operate]
+  pebble voice setup | test <wav> [--mode <mode>] [--focused [--free-text]]
   pebble config get [key] | set <key> <value> | path
   pebble env add <id> --url <url> [--token-file <path>] | remove <id> | list
   pebble service install|uninstall|status|logs [--dry-run]
@@ -59,6 +61,9 @@ async function main([command, ...args]: string[]): Promise<void> {
     }
     case "config":
       await configCommand(dir, args, print);
+      return;
+    case "voice":
+      await voiceCommand(dir, args, print);
       return;
     case "env":
       await envCommand(dir, args, print);

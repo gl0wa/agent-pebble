@@ -2,7 +2,7 @@ import type { AdapterEvent, TaskObservation } from "../adapters/adapter.js";
 import { boundedEnv, boundedNotice, boundedQuota, boundedTask } from "./limits.js";
 import { NotificationGate } from "./notifications.js";
 import { jsonBytes, nowSeconds, STATE_BYTES } from "./protocol.js";
-import type { BridgeFrame, Env, Phase, Quota, StateFrame } from "./protocol.js";
+import type { BridgeFrame, Env, Phase, Quota, StateFrame, Task } from "./protocol.js";
 
 const PRIORITY: Record<Phase, number> = {
   waiting_approval: 0, waiting_input: 0, limited: 0, running: 1, starting: 1, queued: 1,
@@ -33,6 +33,24 @@ export class StateStore {
 
   get current(): StateFrame {
     return this.state;
+  }
+
+  task(id: string): Task | undefined {
+    const now = this.now();
+    for (const source of this.sources.values()) {
+      const observation = source.tasks.get(id);
+      if (observation && (observation.expiresAt === undefined || observation.expiresAt > now)) return observation.task;
+    }
+  }
+
+  observedTasks(now = this.now()): Task[] {
+    const tasks = new Map<string, Task>();
+    for (const { tasks: sourceTasks } of this.sources.values()) {
+      for (const [id, { task, expiresAt }] of sourceTasks) {
+        if (expiresAt === undefined || expiresAt > now) tasks.set(id, task);
+      }
+    }
+    return [...tasks.values()];
   }
 
   remove(source: string): BridgeFrame[] {

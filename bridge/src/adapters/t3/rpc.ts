@@ -91,6 +91,7 @@ export function subscribeT3(input: {
   chunk: (channel: "shell" | "config", values: unknown[]) => void;
   threadIds: () => ReadonlySet<string>;
   threadChunk: (threadId: string, values: unknown[] | null) => void;
+  onDetailRefresh?: (refresh: (() => void) | undefined) => void;
 }): Promise<void> {
   return new Promise((resolve, reject) => {
     if (input.signal.aborted) {
@@ -130,6 +131,7 @@ export function subscribeT3(input: {
         request(id, "orchestration.subscribeThread", { threadId, acceptBoundedSnapshot: true, acceptDeferredWork: true });
       }
     };
+    input.onDetailRefresh?.(syncDetails);
     const stop = () => socket.terminate();
     const timer = setInterval(() => {
       if (Date.now() - lastFrame >= 55_000) {
@@ -208,6 +210,7 @@ export function subscribeT3(input: {
     socket.on("error", () => { failure = "T3 WebSocket connection failed"; });
     socket.on("close", (code) => {
       clearInterval(timer);
+      input.onDetailRefresh?.(undefined);
       input.signal.removeEventListener("abort", stop);
       if (input.signal.aborted) resolve();
       else reject(new T3ConnectionError(`${failure} (code ${code})`));
@@ -229,12 +232,54 @@ export interface RespondCommand {
   answers?: Record<string, string>;
 }
 
+export interface ModelSelection { instanceId: string; model: string; options?: object }
+export type RuntimeMode = "approval-required" | "auto-accept-edits" | "auto" | "full-access";
+
+interface MessageCommand {
+  type: "message.dispatch";
+  commandId: string;
+  threadId: string;
+  messageId: string;
+  text: string;
+  attachments: [];
+  createdBy: "user";
+  creationSource: "mobile";
+  dispatchMode: { type: "start_immediately" };
+  deliveryIntent: "auto";
+}
+
+interface LaunchThread {
+  commandId: string;
+  creationSource: "mobile";
+  threadId: string;
+  projectId: string;
+  title: string;
+  generateTitle: boolean;
+  modelSelection: ModelSelection;
+  runtimeMode: RuntimeMode;
+  interactionMode: "default";
+  workspaceStrategy: { type: "root" };
+  initialMessage: { messageId: string; text: string; attachments: [] };
+}
+
+export type OperateRequest =
+  | { tag: "orchestration.dispatchCommand"; payload: RespondCommand | MessageCommand }
+  | { tag: "orchestration.launchThread"; payload: LaunchThread };
+
 export async function dispatchResponse(url: URL, command: RespondCommand, signal: AbortSignal, canSend: () => Promise<boolean>): Promise<boolean> {
+  return operateRpc(url, signal, async () =>
+    await canSend() ? { tag: "orchestration.dispatchCommand", payload: command } : undefined);
+}
+
+export async function operateRpc(
+  url: URL, signal: AbortSignal, prepare: () => Promise<OperateRequest | undefined>, timeout = 5000,
+): Promise<boolean> {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const socket = new WebSocket(url, { handshakeTimeout: 5000, maxPayload: 64 * 1024 });
+    const socket = new WebSocket(url, { handshakeTimeout: 5000, maxPayload: 1024 * 1024 });
     let settled = false;
-    const timer = setTimeout(() => finish(new T3ConnectionError("T3 dispatch timed out")), 5000);
+    let sent: OperateRequest | undefined;
+    const timer = setTimeout(() => finish(new T3ConnectionError("T3 dispatch timed out")), timeout);
     const stop = () => finish(new T3ConnectionError("T3 dispatch cancelled"));
     const finish = (result: Error | boolean) => {
       if (settled) return;
@@ -249,15 +294,14 @@ export async function dispatchResponse(url: URL, command: RespondCommand, signal
     socket.on("error", () => finish(new T3ConnectionError("T3 dispatch connection failed")));
     socket.once("close", () => finish(new T3ConnectionError("T3 dispatch connection closed")));
     socket.once("open", () => {
-      void canSend().then((allowed) => {
+      void prepare().then((request) => {
         if (settled) return;
-        if (!allowed || socket.readyState !== WebSocket.OPEN) {
+        if (!request || socket.readyState !== WebSocket.OPEN) {
           finish(false);
           return;
         }
-        socket.send(JSON.stringify({
-          _tag: "Request", id: "1", tag: "orchestration.dispatchCommand", headers: [], payload: command,
-        }));
+        sent = request;
+        socket.send(JSON.stringify({ _tag: "Request", id: "1", headers: [], ...request }));
       }).catch(() => finish(new T3ConnectionError("T3 dispatch eligibility check failed")));
     });
     socket.on("message", (data, binary) => {
@@ -266,7 +310,11 @@ export async function dispatchResponse(url: URL, command: RespondCommand, signal
         const frame = record(JSON.parse(data.toString()));
         if (frame._tag === "Exit" && frame.requestId === "1") {
           const exit = record(frame.exit);
-          if (exit._tag === "Success" && integer(record(exit.value).sequence) !== undefined) {
+          const value = record(exit.value);
+          const accepted = sent?.tag === "orchestration.launchThread"
+            ? value.threadId === sent.payload.threadId
+            : sent && integer(value.sequence) !== undefined;
+          if (exit._tag === "Success" && accepted) {
             finish(true);
             return;
           }

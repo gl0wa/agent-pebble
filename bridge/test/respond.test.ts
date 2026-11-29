@@ -5,10 +5,11 @@ import WebSocket, { WebSocketServer } from "ws";
 import { expect, it, vi } from "vitest";
 import { T3Adapter } from "../src/adapters/t3/index.js";
 import { record } from "../src/core/protocol.js";
-import type { BridgeFrame, Task } from "../src/core/protocol.js";
+import type { BridgeFrame, Task, VoiceFrame, VoiceMode } from "../src/core/protocol.js";
 import { StateStore } from "../src/core/state.js";
 import { DeviceRegistry } from "../src/device/registry.js";
 import { DeviceServer } from "../src/device/server.js";
+import { VoiceSessions } from "../src/voice/session.js";
 
 const DEVICE = "pebble-a1b2";
 const READ = "synthetic-read";
@@ -18,8 +19,17 @@ const approval = { id: "request-approval", kind: "command" };
 const question = { id: "request-question", kind: "user_input" };
 const freeText = { id: "request-text", kind: "user_input" };
 const basicApproval = { id: "request-basic", kind: "file-change" };
+const PROJECT = "project-workshop";
+const projects = [
+  { id: PROJECT, title: "Workshop", updatedAt: "2026-01-01T00:00:00Z",
+    defaultModelSelection: { instanceId: "instance-example", model: "model-example" } },
+  ...Array.from({ length: 7 }, (_, index) => ({
+    id: `project-${index}`, title: `Project ${index}`,
+    updatedAt: `2026-01-0${index + 2}T00:00:00Z`,
+  })),
+];
 
-async function fixture(config: { enabled?: boolean; token?: string; reject?: boolean } = {}) {
+async function fixture(config: { enabled?: boolean; token?: string; reject?: boolean; voice?: string; respond?: boolean } = {}) {
   const options = { enabled: true, token: OPERATE as string | undefined, reject: false, ...config };
   const tickets = new Map<string, string>();
   const credentials: [string, string][] = [];
@@ -42,7 +52,7 @@ async function fixture(config: { enabled?: boolean; token?: string; reject?: boo
       ],
     }] };
   const thread = () => ({
-    id: THREAD, title: "Arrange the cones", projectId: "synthetic-project", status: "running", pendingRuntimeRequest: pending,
+    id: THREAD, title: "Arrange the cones", projectId: PROJECT, status: "running", pendingRuntimeRequest: pending,
   });
   const http = createServer((request, response) => {
     const path = request.url ?? "";
@@ -68,17 +78,20 @@ async function fixture(config: { enabled?: boolean; token?: string; reject?: boo
       const send = (...values: unknown[]) => socket.send(JSON.stringify({ _tag: "Chunk", requestId: rpc.id, values }));
       if (rpc.tag === "orchestration.subscribeShell") {
         shell = send;
-        send({ kind: "snapshot", snapshot: { snapshotSequence: sequence, threads: [thread()] } }, { kind: "synchronized" });
+        send({ kind: "snapshot", snapshot: { snapshotSequence: sequence, threads: [thread()], projects } }, { kind: "synchronized" });
+      } else if (rpc.tag === "subscribeServerConfig") {
+        send({ type: "snapshot", config: { settings: { defaultRuntimeMode: "approval-required" }, providers: [] } });
       } else if (rpc.tag === "orchestration.subscribeThread") {
         detail = send;
         send({ kind: "snapshot", projection: { runtimeRequests: pending ? [runtime(pending)] : [],
           turnItems: pending ? [turnItem(pending)] : [] } });
-      } else if (rpc.tag === "orchestration.dispatchCommand") {
+      } else if (rpc.tag === "orchestration.dispatchCommand" || rpc.tag === "orchestration.launchThread") {
         if (options.reject) {
           socket.send(JSON.stringify({ _tag: "Exit", requestId: rpc.id, exit: { _tag: "Failure", cause: { diagnostic: "Private diagnostic" } } }));
           return;
         }
-        socket.send(JSON.stringify({ _tag: "Exit", requestId: rpc.id, exit: { _tag: "Success", value: { sequence: ++sequence } } }));
+        const value = { sequence: ++sequence, threadId: record(rpc.payload).threadId };
+        socket.send(JSON.stringify({ _tag: "Exit", requestId: rpc.id, exit: { _tag: "Success", value } }));
       }
     });
   });
@@ -92,6 +105,7 @@ async function fixture(config: { enabled?: boolean; token?: string; reject?: boo
   const adapter = new T3Adapter({
     id: "local", name: "Local", url: `http://127.0.0.1:${info.port}`,
     token: async () => READ, operateToken: async () => options.enabled ? options.token : undefined,
+    respondEnabled: () => options.respond ?? true,
   });
   const registry = new DeviceRegistry(dir);
   const token = registry.newToken();
@@ -99,27 +113,58 @@ async function fixture(config: { enabled?: boolean; token?: string; reject?: boo
     devices.set(DEVICE, { token });
     save();
   });
+  const voice = new VoiceSessions({
+    task: (id) => state.task(id),
+    prepareTask: (id, signal) => adapter.prepareVoiceTask(id, signal),
+    question: (id) => adapter.voiceQuestion(id),
+    canAct: (id) => adapter.canVoiceAct(id),
+    projects: (id) => adapter.voiceProjects(id),
+    status: () => state.current,
+    dispatch: (action, text, canSend, signal) => adapter.dispatchVoice(action, text, canSend, signal),
+  }, { available: () => false, synthesize: async () => Buffer.alloc(0) }, (line) => audit.push(JSON.parse(line)));
+  const transcribe = vi.fn().mockResolvedValue(config.voice);
+  if (config.voice) voice.configure({ available: () => true, transcribe });
   const devices = new DeviceServer(registry, state, (line) => audit.push(JSON.parse(line)), {
     respond: (input, canSend) => options.enabled ? adapter.respond(input, canSend) : Promise.resolve("disabled"),
+    voice,
   });
   const port = await devices.start({ host: "127.0.0.1", port: 0, advertise: false });
   const socket = new WebSocket(`ws://127.0.0.1:${port}/device`, { headers: { authorization: `Bearer ${token}` } });
   let current: Task | undefined;
+  let hello: Extract<BridgeFrame, { t: "hello" }> | undefined;
+  const voiceFrames: VoiceFrame[] = [];
   const results: Extract<BridgeFrame, { t: "respond.result" }>[] = [];
   socket.on("message", (data) => {
     const frame = JSON.parse(data.toString()) as BridgeFrame;
-    if (frame.t === "state") current = frame.tasks[0];
+    if (frame.t === "hello") hello = frame;
+    else if (frame.t === "state") current = frame.tasks[0];
     else if (frame.t === "task") current = frame.task;
     else if (frame.t === "task.del") current = undefined;
     else if (frame.t === "respond.result") results.push(frame);
+    else if (frame.t === "voice.transcript" || frame.t === "voice.reply" || frame.t === "voice.result") voiceFrames.push(frame);
   });
   await once(socket, "open");
   socket.send(JSON.stringify({ t: "hello", v: 1, device: DEVICE }));
   const running = adapter.run((event) => devices.publish(state.apply(adapter.id, event)), control.signal);
 
   return {
-    calls, results, audit, credentials, state, t3,
+    calls, results, audit, credentials, state, t3, transcribe, voiceFrames,
+    hello: () => hello,
+    canAct: () => current && adapter.canVoiceAct(current.id),
+    question: () => current && adapter.voiceQuestion(current.id),
     current: () => current,
+    voiceRequest(id: string, mode: VoiceMode, task?: string) {
+      socket.send(JSON.stringify({ t: "voice.start", id, mode, task }));
+      socket.send(Buffer.from([1, 2, 3, 4]));
+      socket.send(JSON.stringify({ t: "voice.end", id }));
+    },
+    voiceConfirm(id: string, action: string, project?: string) {
+      socket.send(JSON.stringify({ t: "voice.confirm", id, action, project }));
+    },
+    removeProject(id: string) {
+      shell?.({ kind: "project.removed", sequence: ++sequence, projectId: id });
+    },
+    projectAvailable: (id: string) => adapter.voiceProjects(current?.id).some((project) => project.id === id),
     respond: (task: Task, option: string) => socket.send(JSON.stringify({
       t: "respond", task: task.id, request: task.request?.id, option,
     })),
@@ -224,6 +269,101 @@ it("rejects expiry seen on the detail stream before the shell catches up", async
     demo.respond(task, "accept");
     await vi.waitFor(() => expect(demo.results[0]).toMatchObject({ ok: false, error: "expired" }));
     expect(demo.calls.every(({ credential }) => credential === READ)).toBe(true);
+  } finally {
+    await demo.close();
+  }
+});
+
+it("runs voice reply, answer and new over the device socket with the separate operate credential", async () => {
+  const prompt = "Please use the blue cones.";
+  const demo = await fixture({ voice: prompt, respond: false });
+  try {
+    await vi.waitFor(() => expect(demo.canAct()).toBe(true));
+    expect(demo.hello()?.voice).toEqual({ stt: true, tts: false, actions: ["reply", "answer", "status", "new"] });
+    const task = demo.current()!;
+    expect(task.request?.options).toBeUndefined();
+    demo.voiceRequest("v_reply", "auto", task.id);
+    await vi.waitFor(() => expect(demo.voiceFrames[0]).toMatchObject({
+      t: "voice.transcript", intent: "reply", text: prompt, actions: [{ id: "send" }],
+    }));
+    expect(demo.calls.filter(({ credential }) => credential === OPERATE)).toHaveLength(0);
+    demo.voiceConfirm("v_reply", "send");
+    await vi.waitFor(() => expect(demo.voiceFrames[1]).toMatchObject({ t: "voice.result", ok: true }));
+    expect(demo.transcribe).toHaveBeenCalledWith(Buffer.from([1, 2, 3, 4]), expect.any(AbortSignal));
+
+    demo.replace(freeText);
+    await vi.waitFor(() => expect(demo.question()).toBeDefined());
+    demo.voiceRequest("v_answer", "auto", task.id);
+    await vi.waitFor(() => expect(demo.voiceFrames[2]).toMatchObject({
+      t: "voice.transcript", intent: "answer", actions: [{ id: "answer" }],
+    }));
+    demo.voiceConfirm("v_answer", "answer");
+    await vi.waitFor(() => expect(demo.voiceFrames[3]).toMatchObject({ t: "voice.result", ok: true }));
+
+    demo.voiceRequest("v_new", "new", task.id);
+    await vi.waitFor(() => expect(demo.voiceFrames[4]).toMatchObject({ t: "voice.transcript", intent: "new" }));
+    const offer = demo.voiceFrames[4];
+    if (offer?.t !== "voice.transcript") throw new Error("Missing project offer");
+    expect(offer.projects?.map(({ name }) => name)).toEqual(["Workshop", "Project 6", "Project 5", "Project 4", "Project 3", "Project 2"]);
+    demo.voiceConfirm("v_new", "start", offer.projects![0]!.id);
+    await vi.waitFor(() => expect(demo.voiceFrames[5]).toMatchObject({ t: "voice.result", ok: true }));
+
+    expect(demo.calls.filter(({ credential }) => credential === OPERATE)).toEqual([
+      { credential: OPERATE, tag: "orchestration.dispatchCommand", payload: {
+        type: "message.dispatch", commandId: expect.any(String), threadId: THREAD, messageId: expect.any(String),
+        text: prompt, attachments: [], createdBy: "user", creationSource: "mobile",
+        dispatchMode: { type: "start_immediately" }, deliveryIntent: "auto",
+      } },
+      { credential: OPERATE, tag: "orchestration.dispatchCommand", payload: {
+        type: "runtime-request.respond", commandId: expect.any(String), threadId: THREAD, requestId: freeText.id,
+        answers: { colour: prompt },
+      } },
+      { credential: OPERATE, tag: "orchestration.launchThread", payload: {
+        commandId: expect.any(String), threadId: expect.any(String), projectId: PROJECT, creationSource: "mobile",
+        title: "Voice task", generateTitle: false, modelSelection: { instanceId: "instance-example", model: "model-example" },
+        runtimeMode: "approval-required", interactionMode: "default", workspaceStrategy: { type: "root" },
+        initialMessage: { messageId: expect.any(String), text: prompt, attachments: [] },
+      } },
+    ]);
+    expect(JSON.stringify(demo.audit)).not.toContain(prompt);
+    expect(demo.audit).toEqual(["reply", "answer", "new"].map((action) => ({
+      t: "voice.audit", at: expect.any(Number), task: task.id, action, outcome: "ok",
+    })));
+  } finally {
+    await demo.close();
+  }
+});
+
+it("rejects a removed project even if it was originally offered", async () => {
+  const demo = await fixture({ voice: "Start the project tests." });
+  try {
+    await vi.waitFor(() => expect(demo.canAct()).toBe(true));
+    demo.voiceRequest("v_new", "new", demo.current()!.id);
+    await vi.waitFor(() => expect(demo.voiceFrames[0]).toMatchObject({ t: "voice.transcript", intent: "new" }));
+    const offer = demo.voiceFrames[0];
+    if (offer?.t !== "voice.transcript") throw new Error("Missing project offer");
+    const id = offer.projects![0]!.id;
+    demo.removeProject(PROJECT);
+    await vi.waitFor(() => expect(demo.projectAvailable(id)).toBe(false));
+    demo.voiceConfirm("v_new", "start", id);
+    await vi.waitFor(() => expect(demo.voiceFrames[1]).toMatchObject({ t: "voice.result", ok: false, error: "project expired" }));
+    expect(demo.calls.every(({ credential }) => credential === READ)).toBe(true);
+  } finally {
+    await demo.close();
+  }
+});
+
+it("can answer status without an operate token and leaves the device transcript in memory", async () => {
+  const demo = await fixture({ voice: "What needs me?", token: undefined });
+  try {
+    await vi.waitFor(() => expect(demo.current()?.request).toBeDefined());
+    demo.voiceRequest("v_status", "auto");
+    await vi.waitFor(() => expect(demo.voiceFrames).toEqual([
+      { t: "voice.transcript", id: "v_status", text: "What needs me?", intent: "status", actions: [] },
+      { t: "voice.reply", id: "v_status", text: "One task needs attention. Arrange the cones." },
+    ]));
+    expect(demo.calls.every(({ credential }) => credential === READ)).toBe(true);
+    expect(demo.audit).toEqual([]);
   } finally {
     await demo.close();
   }
