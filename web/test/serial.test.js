@@ -54,3 +54,9 @@ test("rejects firmware errors and malformed acknowledgements without exposing th
     assert.throws(() => parseReply("PEBBLE_OK " + payload), { message: "The device sent an invalid USB response." });
   }
 });
+
+test("finds a reply appended to a partial log line", () => {
+  assert.deepEqual(parseReply('E (12) esp-tls: connect error: ConnectioPEBBLE_OK {"device":"pebble-a1b2"}'), { device: "pebble-a1b2" });
+  assert.equal(parseReply("W (5) wifi: retryPEBBLE_ERR busy"), undefined);
+  assert.equal(parseReply("I (7) app: plain log line"), undefined);
+});

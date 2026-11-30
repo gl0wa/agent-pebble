@@ -70,3 +70,10 @@ it.skipIf(!hasPty).each(["provision", "enroll"] as const)(
   },
   7000,
 );
+
+it("takes a success reply appended to a partial log line but never a mid-line error", async () => {
+  const { replyStart } = await import("../src/cli/provision.js");
+  expect(replyStart('E (1) esp-tls: connect error: ConnectioPEBBLE_OK {"gen":1}')).toBe('PEBBLE_OK {"gen":1}');
+  expect(replyStart("W (5) wifi: retryPEBBLE_ERR busy")).toBe("W (5) wifi: retryPEBBLE_ERR busy");
+  expect(replyStart("PEBBLE_ERR busy")).toBe("PEBBLE_ERR busy");
+});

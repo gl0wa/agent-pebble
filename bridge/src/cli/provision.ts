@@ -26,7 +26,7 @@ function sendCommand(serial: ConsolePort, command: string): Promise<Record<strin
       buffered += chunk.toString("utf8");
       let newline: number;
       while ((newline = buffered.indexOf("\n")) >= 0) {
-        const line = buffered.slice(0, newline).trim();
+        const line = replyStart(buffered.slice(0, newline).trim());
         buffered = buffered.slice(newline + 1);
         if (line.startsWith("PEBBLE_ERR ")) {
           finish(new DeviceRejected("The device rejected the USB command"));
@@ -50,6 +50,15 @@ function sendCommand(serial: ConsolePort, command: string): Promise<Record<strin
     serial.once("close", onClose);
     serial.write(command, (error) => { if (error) onError(); });
   });
+}
+
+/**
+ * Older firmware can append a reply to a partial log line. Only a success reply (whose JSON is then
+ * validated) is taken from mid-line; errors must start the line so log text cannot fake one.
+ */
+export function replyStart(line: string): string {
+  const at = line.indexOf("PEBBLE_OK ");
+  return at > 0 && !line.startsWith("PEBBLE_ERR ") ? line.slice(at) : line;
 }
 
 export function checkBridgeAddress(address: string): string {

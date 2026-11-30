@@ -27,7 +27,15 @@ export function buildProvisionCommand(ssid, password, bridge = "auto") {
   return command;
 }
 
-export function parseReply(line) {
+// Older firmware can append a reply to a partial log line. Only a success reply (whose JSON is then
+// validated) is taken from mid-line; errors must start the line so log text cannot fake one.
+export function replyStart(line) {
+  const at = line.indexOf("PEBBLE_OK ");
+  return at > 0 && !line.startsWith("PEBBLE_ERR ") ? line.slice(at) : line;
+}
+
+export function parseReply(raw) {
+  const line = replyStart(raw);
   if (line.startsWith("PEBBLE_ERR ")) {
     // Keep raw serial output out of the UI, including any credentials echoed by older firmware.
     throw new SetupError("The device rejected the USB command.");

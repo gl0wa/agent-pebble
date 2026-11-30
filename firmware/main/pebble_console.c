@@ -1,6 +1,7 @@
 /*
  * USB console line protocol (docs/provisioning.md). Log output shares the port, so every reply is
  * a single line starting with PEBBLE_OK or PEBBLE_ERR, written in one call so it cannot interleave.
+ * A leading newline ends any partial log line, so the marker starts its own line.
  *
  *   pebble.info | pebble.provision {json} | pebble.enroll {json} | pebble.confirm | pebble.forget
  *   pebble.reboot | pebble.ble | pebble.bench | pebble.selftest   (the last two: development helpers)
@@ -32,7 +33,7 @@ static void reply(bool ok, const char *body)
     if (!line) {
         return;
     }
-    int len = snprintf(line, n, "%s %s\n", ok ? "PEBBLE_OK" : "PEBBLE_ERR", body);
+    int len = snprintf(line, n, "\n%s %s\n", ok ? "PEBBLE_OK" : "PEBBLE_ERR", body);
     fwrite(line, 1, len, stdout);
     fflush(stdout);
     free(line);
