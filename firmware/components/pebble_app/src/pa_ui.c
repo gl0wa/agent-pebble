@@ -269,13 +269,21 @@ static void set_anim_running(bool on)
     }
 }
 
-static void apply_brightness(void)
+bool pa_ui_on_battery(void)
+{
+    return g_pa.power_known && g_pa.power.percent >= 0 && !g_pa.power.usb_powered && !g_pa.power.charging;
+}
+
+void pa_ui_apply_brightness(void)
 {
     if (!g_pa.hal || !g_pa.hal->set_brightness) {
         return;
     }
     const pa_config_t *c = &g_pa.cfg;
     uint8_t b = g_pa.model.settings.brightness;
+    if (pa_ui_on_battery()) {
+        b = LV_MIN(b, 35);
+    }
     if (g_pa.pwr == PA_PWR_OFF) {
         b = 0;
     } else if (g_pa.pwr != PA_PWR_ACTIVE) {
@@ -300,15 +308,36 @@ static void set_power(pa_pwr_t p)
     if (p == PA_PWR_AMBIENT) {
         pa_ambient_enter();
     }
-    apply_brightness();
+    pa_ui_apply_brightness();
     /* Full-UI animations run only while active. Ambient uses the same timer, slowed down, for the
      * attention breathing alone; dim and off draw nothing at all. */
     lv_timer_set_period(g_pa.anim_timer, p == PA_PWR_AMBIENT ? 100 : PEBBLE_CFG_ANIM_PERIOD_MS);
     set_anim_running(p == PA_PWR_ACTIVE || p == PA_PWR_AMBIENT);
 }
 
+void pa_ui_lock_screen(bool locked)
+{
+    g_pa.screen_locked = locked;
+    for (lv_indev_t *in = lv_indev_get_next(NULL); in; in = lv_indev_get_next(in)) {
+        if (lv_indev_get_display(in) == g_pa.disp && lv_indev_get_type(in) == LV_INDEV_TYPE_POINTER) {
+            lv_indev_reset(in, NULL);
+            lv_indev_wait_release(in);
+            lv_indev_enable(in, !locked);
+        }
+    }
+    if (locked) {
+        pa_voice_cancel();
+        set_power(PA_PWR_OFF);
+    } else {
+        pa_ui_wake();
+    }
+}
+
 void pa_ui_wake(void)
 {
+    if (g_pa.screen_locked) {
+        return;
+    }
     lv_display_trigger_activity(g_pa.disp);
     set_power(PA_PWR_ACTIVE);
 }
@@ -318,8 +347,16 @@ static void power_policy(void)
     const pa_settings_t *s = &g_pa.model.settings;
     uint32_t idle_s = lv_display_get_inactive_time(g_pa.disp) / 1000;
     bool needs_user = g_pa.home.attention > 0 || (g_pa.ov.shown && g_pa.ov.sticky);
-    bool off = s->off_s && idle_s >= s->off_s && !needs_user;
-    bool low = !off && s->dim_s && idle_s >= s->dim_s;
+    if (g_pa.screen_locked) {
+        return;
+    }
+    uint16_t off_s = s->off_s, dim_s = s->dim_s;
+    if (pa_ui_on_battery()) {
+        off_s = LV_MIN(off_s, 60);
+        dim_s = LV_MIN(dim_s, 20);
+    }
+    bool off = off_s && idle_s >= off_s && !needs_user;
+    bool low = !off && dim_s && idle_s >= dim_s;
     if (pa_prov_keeps_awake() || pa_voice_keeps_awake()) {
         off = low = false; /* the PIN and QR, or a voice session, must stay readable */
     }
@@ -331,7 +368,7 @@ static void quiet_refresh(void)
     bool q = pa_ui_quiet_now();
     if (q != g_pa.quiet) {
         g_pa.quiet = q;
-        apply_brightness();
+        pa_ui_apply_brightness();
         g_pa.model.changed |= PA_CH_CLOCK; /* moon glyphs */
     }
 }
@@ -342,7 +379,7 @@ void pa_ui_apply_settings(void)
         g_pa.hal->set_volume(g_pa.model.settings.sound ? g_pa.model.settings.volume : 0);
     }
     g_pa.quiet = pa_ui_quiet_now();
-    apply_brightness();
+    pa_ui_apply_brightness();
     power_policy();
 }
 
@@ -500,7 +537,9 @@ static void sec_timer_cb(lv_timer_t *t)
     uint32_t now = pa_ms();
     quiet_refresh();
     power_policy();
-    burn_in_shift(now);
+    if (g_pa.pwr != PA_PWR_OFF) {
+        burn_in_shift(now);
+    }
     pa_power_poll(false);
     send_status(now);
     pa_respond_tick();

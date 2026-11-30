@@ -242,6 +242,15 @@ static void test_ambient(void)
     pebble_app_on_wake(PEBBLE_WAKE_PICKUP);
     run(50);
     CHECK(pebble_app_debug_power() == PA_PWR_AMBIENT);
+    pebble_app_on_button(); /* lock even from ambient mode */
+    CHECK(hal_sim_brightness() == 0);
+    rx("{\"t\":\"settings\",\"values\":{\"pickup_wake\":true}}");
+    pebble_app_on_wake(PEBBLE_WAKE_PICKUP);
+    rx("{\"t\":\"notify\",\"id\":\"locked\",\"level\":\"error\",\"kind\":\"failed\",\"title\":\"Test\"}");
+    s_touch.from = s_t;
+    s_touch.to = s_t + 500;
+    run(2000);
+    CHECK(hal_sim_brightness() == 0 && g_pa.screen_locked);
     pebble_app_on_button();
     run(50);
     CHECK(pebble_app_debug_power() == PA_PWR_ACTIVE);
@@ -397,10 +406,10 @@ static void test_subagents(void)
     CHECK(sent("{\"t\":\"focus\",\"task\":\"k2\"}"));
     CHECK(!lv_obj_has_flag(g_pa.detail.parent, LV_OBJ_FLAG_HIDDEN)); /* "^ Parent" */
     CHECK(pebble_app_debug_child_center(0, &x, &y));                 /* grandchild row */
-    pebble_app_on_button();
+    pa_detail_back();
     run(50);
     CHECK(strcmp(pebble_app_debug_detail_task(), "p") == 0);
-    pebble_app_on_button();
+    pa_detail_back();
     run(50);
     CHECK(pebble_app_debug_detail_task() == NULL);
     CHECK(sent("{\"t\":\"focus\",\"task\":null}"));
@@ -649,6 +658,8 @@ static void test_voice(const char *board)
     boot(board, true, true);
     rx(HELLO_VOICE);
     hal_sim_tx_log_clear();
+    pebble_app_on_button();
+    CHECK(g_pa.screen_locked);
     CHECK(pebble_app_on_ptt(true));
     run(1000);
     CHECK(hal_sim_mic_on());
@@ -665,6 +676,12 @@ static void test_voice(const char *board)
     CHECK(sent("{\"t\":\"voice.confirm\",\"id\":\"v_1\",\"action\":\"create\",\"project\":\"p_2\"}"));
     rx("{\"t\":\"voice.result\",\"id\":\"v_1\",\"ok\":false,\"error\":\"No operate credential\"}");
     CHECK(pebble_app_debug_voice_state() == PA_V_ERR);
+    /* Locking interrupts an active recording. BOOT remains available from that lock. */
+    run(7000);
+    CHECK(pebble_app_on_ptt(true));
+    pebble_app_on_button();
+    CHECK(!hal_sim_mic_on() && g_pa.screen_locked && sent("voice.cancel"));
+    pebble_app_on_ptt(false);
     /* Disconnect while recording: the mic stops. */
     run(7000);
     CHECK(pebble_app_on_ptt(true));
@@ -696,6 +713,8 @@ static void test_battery(const char *board)
     CHECK(pebble_app_debug_battery_text() && strcmp(pebble_app_debug_battery_text(), "85%") == 0);
     CHECK(!pebble_app_debug_battery_charging());
 
+    CHECK(hal_sim_brightness() == 35);
+
     /* Polled every 30 s, not faster. */
     hal_sim_set_power(15, false, false);
     run(20000);
@@ -704,6 +723,12 @@ static void test_battery(const char *board)
     CHECK(strcmp(pebble_app_debug_battery_text(), "15%") == 0);
     CHECK(lv_color_eq(batt_color(), lv_color_hex(PA_C_ATT))); /* amber below 20 % */
 
+    CHECK(pebble_app_debug_power() == PA_PWR_DIM);
+    run(31000);
+    CHECK(pebble_app_debug_power() == PA_PWR_OFF);
+    pebble_app_on_button();
+    CHECK(hal_sim_brightness() == 35);
+
     hal_sim_set_power(7, false, false);
     pebble_app_debug_poll_power();
     CHECK(strcmp(pebble_app_debug_battery_text(), "7%") == 0);
@@ -711,6 +736,7 @@ static void test_battery(const char *board)
 
     hal_sim_set_power(42, true, true);
     pebble_app_debug_poll_power();
+    CHECK(hal_sim_brightness() == g_pa.model.settings.brightness);
     CHECK(pebble_app_debug_battery_charging());
     CHECK(strcmp(pebble_app_debug_battery_text(), "42%") == 0);
 
@@ -766,6 +792,7 @@ static void test_battery(const char *board)
 
 int main(void)
 {
+    hal_sim_set_power(87, false, true);
     test_settings_persist();
     test_clock_and_quiet();
     test_ambient();

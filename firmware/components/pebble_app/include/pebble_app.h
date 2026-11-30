@@ -41,12 +41,12 @@ void pebble_app_on_connection(pebble_conn_state_t state, const char *detail);
 /* OTA progress 0..100 while state == PEBBLE_CONN_UPDATING. */
 void pebble_app_on_ota_progress(uint8_t percent);
 
-/* Physical button (e.g. PWR key short press). */
+/* PWR short press: lock a lit screen or wake a dark one. */
 void pebble_app_on_button(void);
 
 typedef enum {
     PEBBLE_WAKE_PICKUP = 0, /* IMU detected the device being picked up / tilted */
-    PEBBLE_WAKE_BUTTON,     /* reserved: on_button() already implies a wake */
+    PEBBLE_WAKE_BUTTON,     /* reserved for wake-only buttons */
 } pebble_wake_t;
 
 /* Wake the display from dim/ambient/off as if the user touched it (v1.1). */

@@ -43,9 +43,10 @@ through `include/pebble_app.h` and `include/pebble_hal.h`.
 
   Animations stop while dim or off; ambient runs only its slow breathing. Touch activity comes from
   LVGL's `lv_display_get_inactive_time()`, so touch must be registered as an LVGL input device.
-  Anything that wakes the screen returns to the full UI: touch, the button, new attention or failure
+  After an automatic screen timeout the full UI can be woken by touch, the button, new attention or failure
   events, a shown notification, and `pebble_app_on_wake(PEBBLE_WAKE_PICKUP)` from the IMU (ignored when
-  the `pickup_wake` setting is off; the firmware may also skip the IMU then).
+  the `pickup_wake` setting is off). A short PWR press locks a lit screen until PWR or BOOT is pressed.
+  Battery operation caps brightness at 35% and enabled dim/off delays at 20/60 seconds.
 - **Sound.** Cues go through `hal->play_sound` and `hal->haptic`, never during quiet hours or when
   `sound` is off (haptics also follow the local `haptic` key). `hal->set_volume` (optional) receives
   `volume`, or 0 when `sound` is off, at boot and on every settings change. Hold-to-confirm uses a
@@ -184,7 +185,7 @@ Compile-time defaults are the `PEBBLE_CFG_*` macros in `pa_config.h`.
   `done/total` with a thin bar, else elapsed or phase), "N SUBAGENTS" above them (the reported
   `children` count if larger, with "+k not listed"). On round, the main block is centred and the rows
   hang below it; scroll up to reach them. Tapping a row opens that child (it shows "^ parent" on
-  top); tap the background, swipe sideways or press the button to go back one level. Each change
+  top); tap the background or swipe sideways to go back one level. Each change
   sends `focus`; leaving sends `focus:null`.
 - **Responding (v1.1).** When `request.options` is present, detail and the attention card show one
   round button per option (≤ 2: a row; 3: a row; 4: a 2 × 2 grid on round). The icon and colour come

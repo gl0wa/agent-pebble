@@ -222,6 +222,7 @@ typedef struct {
     lv_timer_t *anim_timer, *sec_timer;
     uint8_t page;
     pa_pwr_t pwr;
+    bool screen_locked;
     bool quiet;           /* inside quiet hours right now */
     uint32_t resp_seen;   /* model->resp.count already handled */
     bool offset_saved;
@@ -245,6 +246,9 @@ lv_obj_t *pa_box(lv_obj_t *parent);                 /* plain, non-scrollable con
 lv_obj_t *pa_circle(lv_obj_t *parent, int32_t d, lv_color_t c);
 void pa_send(const char *json, size_t len);
 void pa_ui_wake(void);
+void pa_ui_lock_screen(bool locked);
+bool pa_ui_on_battery(void);
+void pa_ui_apply_brightness(void);
 void pa_ui_apply_settings(void);
 void pa_app_persist(void);          /* pebble_app.c: kv_set changed settings / utc_offset */    /* brightness, quiet hours, volume after a settings change */
 bool pa_ui_quiet_now(void);
@@ -319,6 +323,7 @@ void pa_voice_refresh(void);        /* model / connection / screen changed */
 void pa_voice_tick(void);           /* 1 Hz: timeouts */
 void pa_voice_anim(uint32_t ms);    /* recording: VU ring and timer */
 bool pa_voice_keeps_awake(void);
+void pa_voice_cancel(void);
 bool pa_voice_covers(void);
 bool pa_voice_ptt(bool pressed);    /* pebble_app_on_ptt */
 
