@@ -27,32 +27,56 @@ jobs:
             echo 'prerelease=false' >> "$GITHUB_OUTPUT"
           fi
 
-  firmware:
+  ci:
     needs: version
-    uses: ./.github/workflows/firmware.yml
+    uses: ./.github/workflows/ci.yml
     with:
       release: true
+    secrets:
+      PEBBLE_RELEASE_SIGNING_KEY: ${{ secrets.PEBBLE_RELEASE_SIGNING_KEY }}
 
-  publish:
-    needs: [firmware, version]
+  package:
+    needs: ci
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
+      contents: read
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          pattern: release-*
+          pattern: release-firmware-*
           merge-multiple: true
           path: release
       - name: Generate manifests and SHA-256 sums
         run: |
-          python3 .github/scripts/release-manifest.py release "$GITHUB_REF_NAME" \
-            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$GITHUB_REF_NAME"
-          cd release
-          sha256sum -- *.bin *.json > SHA256SUMS
+          release_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$GITHUB_REF_NAME"
+          python3 .github/scripts/release-manifest.py generate release "$GITHUB_REF_NAME" "$release_url"
+          (cd release && sha256sum -- *.bin *.json > SHA256SUMS)
+          python3 .github/scripts/release-manifest.py verify release "$GITHUB_REF_NAME" "$release_url"
+      - uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
+        with:
+          subject-path: release/*
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-assets
+          path: release/*
+          if-no-files-found: error
+
+  publish:
+    needs: [package, version]
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-assets
+          path: release
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -62,12 +86,14 @@ jobs:
           if [[ "$PRERELEASE" == true ]]; then
             args+=(--prerelease)
           fi
-          gh release create "$GITHUB_REF_NAME" "${args[@]}" release/*
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "${args[@]}" release/*
 
   pages:
     needs: [publish, version]
     if: needs.version.outputs.prerelease == 'false'
     uses: ./.github/workflows/pages.yml
+    with:
+      tag: ${{ github.ref_name }}
     permissions:
       contents: read
       pages: write

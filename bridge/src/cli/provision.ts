@@ -1,17 +1,15 @@
 import { readFile } from "node:fs/promises";
-import { isIP } from "node:net";
-import { truncate } from "../core/limits.js";
 import { record, string } from "../core/protocol.js";
-import { DEVICE_ID, DeviceRegistry } from "../device/registry.js";
+import { DEVICE_ID } from "../device/registry.js";
 import { CliError } from "../config.js";
-import type { SerialPort } from "serialport";
+import { openConsolePort, type ConsolePort } from "./serial.js";
 
 const CONSOLE_TIMEOUT_MS = 2100;
 
-class DeviceRejected extends CliError {}
+export class DeviceRejected extends CliError {}
 
-function sendCommand(serial: SerialPort, command: string): Promise<Record<string, unknown>> {
-  if (Buffer.byteLength(command) > 512) throw new CliError("Provisioning command exceeds the 512-byte USB limit");
+function sendCommand(serial: ConsolePort, command: string): Promise<Record<string, unknown>> {
+  validateConsoleCommand(command);
   return new Promise((resolve, reject) => {
     let buffered = "";
     const finish = (error?: Error, data?: Record<string, unknown>) => {
@@ -28,7 +26,7 @@ function sendCommand(serial: SerialPort, command: string): Promise<Record<string
       buffered += chunk.toString("utf8");
       let newline: number;
       while ((newline = buffered.indexOf("\n")) >= 0) {
-        const line = buffered.slice(0, newline).trim();
+        const line = replyStart(buffered.slice(0, newline).trim());
         buffered = buffered.slice(newline + 1);
         if (line.startsWith("PEBBLE_ERR ")) {
           finish(new DeviceRejected("The device rejected the USB command"));
@@ -54,6 +52,15 @@ function sendCommand(serial: SerialPort, command: string): Promise<Record<string
   });
 }
 
+/**
+ * Older firmware can append a reply to a partial log line. Only a success reply (whose JSON is then
+ * validated) is taken from mid-line; errors must start the line so log text cannot fake one.
+ */
+export function replyStart(line: string): string {
+  const at = line.indexOf("PEBBLE_OK ");
+  return at > 0 && !line.startsWith("PEBBLE_ERR ") ? line.slice(at) : line;
+}
+
 export function checkBridgeAddress(address: string): string {
   if (address === "auto") return address;
   if (!/^(?:[a-z0-9.-]+|\[[a-f0-9:]+\]):\d{1,5}$/iu.test(address)) {
@@ -73,49 +80,47 @@ export async function readWifiPassword(file?: string): Promise<string | undefine
   }
 }
 
-export async function provision(registry: DeviceRegistry, options: {
-  port: string; ssid?: string; wifiPassFile?: string; bridge?: string;
-}): Promise<string> {
-  const bridge = options.bridge === undefined ? undefined : checkBridgeAddress(options.bridge);
-  const wifiPass = await readWifiPassword(options.wifiPassFile || undefined);
-  const { SerialPort } = await import("serialport");
-  return registry.provisioning(async (devices, save) => {
-    const serial = new SerialPort({ path: options.port, baudRate: 115200, autoOpen: false });
-    // The port can report errors asynchronously between commands.
-    serial.on("error", () => {});
-    await new Promise<void>((resolve, reject) => {
-      serial.open((error) => error ? reject(new CliError("Could not open the USB console")) : resolve());
-    });
-    try {
-      const info = await sendCommand(serial, "pebble.info\n");
-      const id = string(info.device);
-      if (!DEVICE_ID.test(id)) throw new CliError("USB console reported an invalid device ID");
-      const old = devices.get(id);
-      const token = old?.pendingToken ?? registry.newToken();
-      const payload = { wifi_ssid: options.ssid, wifi_pass: wifiPass, token, bridge };
-      const command = `pebble.provision ${JSON.stringify(payload)}\n`;
-      if (Buffer.byteLength(command) > 512) throw new CliError("Provisioning command exceeds the 512-byte USB limit");
+export async function withConsole<T>(port: string, action: (send: ConsoleCommand) => Promise<T>): Promise<T> {
+  const { serial, close } = await openConsolePort(port);
+  // The port can report errors asynchronously between commands.
+  serial.on("error", () => {});
+  try {
+    return await action((command) => sendCommand(serial, command));
+  } finally {
+    await close();
+  }
+}
 
-      const host = string(info.ip);
-      const metadata = { board: truncate(string(info.board), 32), host: isIP(host) ? host : old?.host };
-      devices.set(id, { ...metadata, token: old?.token, pendingToken: token });
-      save();
-      try {
-        await sendCommand(serial, command);
-      } catch (error) {
-        // When a reply is lost, an authenticated reconnect may use either token.
-        if (error instanceof DeviceRejected && !old?.pendingToken) {
-          if (old) devices.set(id, old);
-          else devices.delete(id);
-          save();
-        }
-        throw error;
-      }
-      devices.set(id, { ...metadata, token });
-      save();
-      return id;
-    } finally {
-      if (serial.isOpen) await new Promise<void>((resolve) => serial.close(() => resolve()));
-    }
+type ConsoleCommand = (command: string) => Promise<Record<string, unknown>>;
+
+export function validateConsoleCommand(command: string): void {
+  if (Buffer.byteLength(command) > 512) throw new CliError("Command exceeds the 512-byte USB console limit");
+}
+
+export interface WifiOptions { ssid?: string; wifiPassFile?: string }
+
+export async function wifiFields(options: WifiOptions) {
+  const wifi_ssid = options.ssid;
+  const wifi_pass = await readWifiPassword(options.wifiPassFile);
+  if (wifi_ssid !== undefined && (!wifi_ssid || Buffer.byteLength(wifi_ssid) > 32 || wifi_ssid.includes("\0"))) {
+    throw new CliError("The Wi-Fi SSID must have 1 to 32 UTF-8 bytes");
+  }
+  if (wifi_pass !== undefined && (Buffer.byteLength(wifi_pass) > 63 || wifi_pass.includes("\0"))) {
+    throw new CliError("The Wi-Fi password must be at most 63 UTF-8 bytes");
+  }
+  return { wifi_ssid, wifi_pass };
+}
+
+export async function provision(options: WifiOptions & { port: string }): Promise<string> {
+  const wifi = await wifiFields(options);
+  if (wifi.wifi_ssid === undefined && wifi.wifi_pass === undefined) {
+    throw new CliError("Provide Wi-Fi settings to provision over USB");
+  }
+  return withConsole(options.port, async (send) => {
+    const info = await send("pebble.info\n");
+    const id = string(info.device_id, string(info.device));
+    if (!DEVICE_ID.test(id)) throw new CliError("USB console reported an invalid device ID");
+    await send(`pebble.provision ${JSON.stringify(wifi)}\n`);
+    return id;
   });
 }

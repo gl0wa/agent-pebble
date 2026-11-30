@@ -31,7 +31,8 @@ We identified the hardware and researched four areas: T3 Code integration, quota
 - [x] Answer approvals and multiple-choice questions from the device. It is opt-in, uses a separate operate credential and
   requires hold-to-confirm.
   - [ ] Enable it for the user: needs the user's decision to issue an operate token.
-- [ ] Voice: push-to-talk using the ES7210 mic array and the ES8311 speaker. The product behaviour is still to be decided.
+- [ ] Voice: push-to-talk using the ES7210 mic array and the ES8311 speaker.
+  - [x] Bridge pipeline for local transcription, status, confirmed replies and answers, and new T3 threads.
 - [x] Draft the upstream T3 Code proposals: `docs/upstream/t3code-proposals.md`.
   - [ ] File the proposals upstream.
 

@@ -35,6 +35,15 @@ void pebble_board_info_json(cJSON *o);
  * it back into *out. Returns false if unsupported. main/ provides a weak default. */
 bool pebble_board_debug_reg(const char *dev, uint8_t reg, int val, uint8_t *out);
 
+/* Optional, voice (protocol v1.2): a binary WebSocket payload from the bridge. It is PCM16 for the
+ * current `audio.start` stream; the board drops it unless hal->audio_stream(true, …) is active.
+ * Called from the WebSocket task; may block briefly (back-pressure) while the jitter buffer is full. */
+void pebble_board_audio_rx(const uint8_t *data, size_t len);
+
+/* Optional, voice: where hal->mic_capture sends its PCM16 frames (the bridge WebSocket, as binary
+ * frames). The sink copies the data and returns false if it had to drop it. */
+void pebble_board_set_mic_sink(bool (*sink)(const void *pcm, size_t len));
+
 #ifdef __cplusplus
 }
 #endif

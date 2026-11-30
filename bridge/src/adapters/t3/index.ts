@@ -1,21 +1,28 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import type { AdapterEvent, OrchestratorAdapter } from "../adapter.js";
+import { truncate } from "../../core/limits.js";
 import { opaqueId } from "../../core/notifications.js";
 import { array, integer, nowSeconds, record, string } from "../../core/protocol.js";
 import { CliError } from "../../config.js";
-import type { DeviceResponse, Quota, RespondError } from "../../core/protocol.js";
-import { activeThreadIds, normaliseThreads, readProvider, readSubagent, readThread } from "./normalise.js";
+import type { DeviceResponse, Quota, RespondError, VoiceProject } from "../../core/protocol.js";
+import type { VoiceAction } from "../../voice/session.js";
+import { activeThreadIds, epochSeconds, normaliseThreads, readProvider, readSubagent, readThread } from "./normalise.js";
 import type { ProviderUsage, Subagent, ThreadShell } from "./normalise.js";
-import { describeT3, dispatchResponse, resolveT3Url, sessionScopes, subscribeT3, T3ConnectionError, ticketUrl } from "./rpc.js";
+import { allowsCredentials, type T3Credential } from "./auth.js";
+import { describeT3, operateRpc, resolveT3Url, sessionScopes, subscribeT3, T3ConnectionError, ticketUrl } from "./rpc.js";
+import type { ModelSelection, OperateRequest, RespondCommand } from "./rpc.js";
 import { ThreadRequests } from "./requests.js";
+import { modelSelection, providerVoiceDefault, voiceDefaults } from "./voice.js";
 
 export interface T3Options {
   id: string;
   name: string;
   url?: string;
-  token: () => Promise<string>;
-  operateToken?: () => Promise<string | undefined>;
+  token: (base: URL, signal: AbortSignal) => Promise<T3Credential>;
+  operateToken?: (base: URL, signal: AbortSignal) => Promise<T3Credential | undefined>;
+  respondEnabled?: () => boolean;
   delegatedNamespace?: (environmentId: string) => string | undefined;
   onIdentity?: () => void;
   warn?: (message: string) => void;
@@ -24,8 +31,16 @@ export interface T3Options {
 interface OperateSession {
   base: URL;
   signal: AbortSignal;
-  credential?: { token: string };
+  credential?: T3Credential;
   probe?: Promise<void>;
+}
+
+interface T3VoiceProject {
+  id: string;
+  target: string;
+  name: string;
+  updated: number;
+  model?: ModelSelection;
 }
 
 export class T3Adapter implements OrchestratorAdapter {
@@ -33,6 +48,9 @@ export class T3Adapter implements OrchestratorAdapter {
   private cursor?: number;
   private environmentId?: string;
   private readonly projects = new Map<string, string>();
+  private readonly voiceProjectRows = new Map<string, T3VoiceProject>();
+  private voiceSettings = voiceDefaults(undefined);
+  private voiceProvider?: ModelSelection;
   private readonly threads = new Map<string, ThreadShell>();
   private readonly subagents = new Map<string, Map<string, Subagent>>();
   private watched = new Set<string>();
@@ -41,6 +59,9 @@ export class T3Adapter implements OrchestratorAdapter {
   private readonly targets = new Map<string, ThreadShell>();
   private readonly responding = new Set<string>();
   private readonly answered = new Set<string>();
+  private readonly voiceFocus = new Map<AbortSignal, string>();
+  private readonly detailWaiters = new Set<() => void>();
+  private refreshDetails?: () => void;
   private operate?: OperateSession;
   private emit?: (event: AdapterEvent) => void;
 
@@ -68,12 +89,189 @@ export class T3Adapter implements OrchestratorAdapter {
     this.refresh();
   }
 
-  async respond(input: DeviceResponse, canSend: () => boolean): Promise<RespondError | undefined> {
+  voiceQuestion(task: string): string | undefined {
+    return this.freeTextTarget(task)?.key;
+  }
+
+  async prepareVoiceTask(task: string, signal: AbortSignal): Promise<boolean> {
+    const thread = this.targets.get(task);
+    const request = thread?.request;
+    if (!thread || request?.kind !== "user_input" || request.userOnly) return true;
+    if (signal.aborted) return false;
+    if (!this.voiceFocus.has(signal)) {
+      this.voiceFocus.set(signal, task);
+      this.updateWatched();
+      this.refreshDetails?.();
+      signal.addEventListener("abort", () => {
+        this.voiceFocus.delete(signal);
+        this.updateWatched();
+        this.refreshDetails?.();
+      }, { once: true });
+    }
+    const ready = () => this.requests.get(thread.id)?.hasQuestionContext(request.id) === true;
+    if (ready()) return true;
+    return new Promise<boolean>((resolve) => {
+      const finish = (ready: boolean) => {
+        clearTimeout(timer);
+        this.detailWaiters.delete(check);
+        signal.removeEventListener("abort", stop);
+        resolve(ready);
+      };
+      const check = () => { if (ready()) finish(true); };
+      const stop = () => finish(false);
+      const timer = setTimeout(stop, 1500);
+      this.detailWaiters.add(check);
+      signal.addEventListener("abort", stop, { once: true });
+    });
+  }
+
+  canVoiceAct(task: string): boolean {
+    return Boolean(this.operate?.credential && this.targets.has(task));
+  }
+
+  voiceProjects(task?: string): VoiceProject[] {
+    if (!this.operate?.credential) return [];
+    const focused = task ? this.targets.get(task)?.projectId : undefined;
+    const activity = new Map<string, number>();
+    for (const thread of this.threads.values()) {
+      activity.set(thread.projectId, Math.max(activity.get(thread.projectId) ?? 0, thread.updatedAt));
+    }
+    const recency = ({ id, updated }: T3VoiceProject) => Math.max(updated, activity.get(id) ?? 0);
+    return [...this.voiceProjectRows.values()]
+      .sort((a, b) => Number(b.id === focused) - Number(a.id === focused) ||
+        recency(b) - recency(a) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+      .slice(0, 6)
+      .map(({ target, name }) => ({ id: target, name }));
+  }
+
+  hasVoiceProject(target: string): boolean {
+    return Boolean(this.voiceProject(target));
+  }
+
+  private voiceProject(target: string): T3VoiceProject | undefined {
+    return [...this.voiceProjectRows.values()].find((project) => project.target === target);
+  }
+
+  async dispatchVoice(action: VoiceAction, text: string, canSend: () => boolean, signal: AbortSignal): Promise<{ text: string } | { error: string }> {
+    if (!this.operate?.credential) return { error: "disabled" };
+    const pending = action.intent === "answer" ? this.freeTextTarget(action.task) : undefined;
+    if (action.intent === "answer" && pending?.key !== action.question) return { error: "question expired" };
+    const lock = pending?.requestKey;
+    if (lock && this.responding.has(lock)) return { error: "already answering" };
+    if (lock) this.responding.add(lock);
+    let resultText = "";
+    let answering = false;
+    let unavailable: string | undefined;
+    try {
+      const error = await this.dispatchOperate(() => {
+        if (!canSend()) return;
+        if (action.intent === "new") {
+          const project = this.voiceProject(action.project);
+          if (!project) {
+            unavailable = "project expired";
+            return;
+          }
+          const launch = this.voiceLaunch(project, text);
+          if (!launch) {
+            unavailable = "no default model available";
+            return;
+          }
+          resultText = `Started a thread in ${project.name}.`;
+          return launch;
+        }
+        const thread = this.targets.get(action.task);
+        if (!thread) return;
+        if (action.intent === "answer") {
+          const current = this.freeTextTarget(action.task);
+          if (!current || current.key !== action.question) {
+            unavailable = "question expired";
+            return;
+          }
+          answering = true;
+          resultText = "Answer sent.";
+          return { tag: "orchestration.dispatchCommand", payload: {
+            type: "runtime-request.respond", commandId: randomUUID(), threadId: thread.id,
+            requestId: current.requestId, answers: { [current.questionId]: text },
+          } };
+        }
+        resultText = `Sent to ${truncate(thread.title, 64)}.`;
+        return { tag: "orchestration.dispatchCommand", payload: {
+          type: "message.dispatch", commandId: randomUUID(), threadId: thread.id, messageId: randomUUID(),
+          text, attachments: [], createdBy: "user", creationSource: "mobile",
+          dispatchMode: { type: "start_immediately" }, deliveryIntent: "auto",
+        } };
+      }, signal, action.intent === "new" ? 13_000 : undefined);
+      if (error) return { error: unavailable ?? error };
+      if (lock && action.intent === "answer" && this.freeTextTarget(action.task)?.requestKey === lock) {
+        this.answered.add(lock);
+        this.refresh();
+      }
+      return { text: resultText };
+    } catch {
+      // A lost upstream reply cannot tell us whether the answer was applied.
+      if (answering && lock && action.intent === "answer" && this.freeTextTarget(action.task)?.requestKey === lock) {
+        this.answered.add(lock);
+        this.refresh();
+      }
+      if (!signal.aborted) this.refreshOperate();
+      return { error: "dispatch failed" };
+    } finally {
+      if (lock) this.responding.delete(lock);
+    }
+  }
+
+  private freeTextTarget(task: string) {
+    const thread = this.targets.get(task);
+    const request = thread?.request;
+    if (!thread || request?.kind !== "user_input" || request.userOnly) return;
+    const requestKey = opaqueId("r", this.namespace, request.id);
+    if (this.answered.has(requestKey)) return;
+    const question = this.requests.get(thread.id)?.freeText(request.id);
+    if (!question) return;
+    return { key: opaqueId("q", requestKey, question.id, question.context), requestKey, requestId: request.id, questionId: question.id };
+  }
+
+  private voiceLaunch(project: T3VoiceProject, text: string): OperateRequest | undefined {
+    const { model, mode, overrides, folded } = this.voiceSettings;
+    const override = overrides.get(project.id);
+    const configured = override?.model !== undefined ? override.model
+      : (!folded ? project.model : undefined) ?? model;
+    let selection = configured ?? this.voiceProvider;
+    if (!selection) {
+      const recent = [...this.threads.values()].filter((thread) => thread.projectId === project.id &&
+        thread.providerInstanceId && thread.model).sort((a, b) => b.updatedAt - a.updatedAt)[0];
+      if (recent) selection = { instanceId: recent.providerInstanceId, model: recent.model };
+    }
+    if (!selection) return;
+    return { tag: "orchestration.launchThread", payload: {
+      commandId: randomUUID(), threadId: randomUUID(), projectId: project.id, creationSource: "mobile",
+      title: "Voice task", generateTitle: false, modelSelection: selection,
+      runtimeMode: override?.mode ?? mode ?? "approval-required", interactionMode: "default",
+      workspaceStrategy: { type: "root" }, initialMessage: { messageId: randomUUID(), text, attachments: [] },
+    } };
+  }
+
+  async dispatchOperate(
+    prepare: () => OperateRequest | undefined, cancellation?: AbortSignal, timeout?: number,
+  ): Promise<"disabled" | "expired" | undefined> {
     const operate = this.operate;
     const credential = operate?.credential;
     if (!operate || !credential) return "disabled";
-    const { token } = credential;
-    const authorized = () => this.operate === operate && operate.credential === credential;
+    const { base } = operate;
+    const signal = cancellation ? AbortSignal.any([operate.signal, cancellation]) : operate.signal;
+    const authorized = async () => {
+      const latest = await this.options.operateToken?.(base, signal);
+      return this.operate === operate && operate.credential === credential && latest !== undefined &&
+        isDeepStrictEqual(latest, credential);
+    };
+    if (!await authorized()) return "disabled";
+    const url = await ticketUrl(base, credential, signal);
+    const sent = await operateRpc(url, signal, async () => await authorized() ? prepare() : undefined, timeout);
+    return sent ? undefined : "expired";
+  }
+
+  async respond(input: DeviceResponse, canSend: () => boolean): Promise<RespondError | undefined> {
+    if (!this.operate?.credential) return "disabled";
     const target = this.targets.get(input.task);
     const pending = target?.request;
     if (!target || !pending || opaqueId("r", this.namespace, pending.id) !== input.request) return "expired";
@@ -87,16 +285,14 @@ export class T3Adapter implements OrchestratorAdapter {
     if (!choice) return "invalid option";
     this.responding.add(key);
     try {
-      if (await this.options.operateToken?.() !== token || !authorized()) {
-        return "disabled";
-      }
-      const url = await ticketUrl(operate.base, token, operate.signal);
       const { decision, answers } = choice;
-      const sent = await dispatchResponse(url, {
+      const command: RespondCommand = {
         type: "runtime-request.respond", commandId: randomUUID(), threadId, requestId, decision, answers,
-      }, operate.signal, async () => await this.options.operateToken?.() === token && authorized() && canSend() &&
-        this.targets.get(input.task)?.request?.id === requestId && choices().includes(choice));
-      if (!sent) return "expired";
+      };
+      const error = await this.dispatchOperate(() => canSend() &&
+        this.targets.get(input.task)?.request?.id === requestId && choices().includes(choice)
+        ? { tag: "orchestration.dispatchCommand", payload: command } : undefined);
+      if (error) return error;
       if (this.targets.get(input.task)?.request?.id === requestId) this.answered.add(key);
       this.refresh();
     } catch {
@@ -109,16 +305,20 @@ export class T3Adapter implements OrchestratorAdapter {
   }
 
   private async probeOperate(operate: OperateSession): Promise<void> {
-    let authorized: string | undefined;
+    let authorized: T3Credential | undefined;
     try {
-      const token = await this.options.operateToken?.();
-      if (token && (await sessionScopes(operate.base, token, operate.signal)).includes("orchestration:operate") &&
-        token === await this.options.operateToken?.()) authorized = token;
+      const { base, signal } = operate;
+      const credential = await this.options.operateToken?.(base, signal);
+      if (credential && (await sessionScopes(base, credential, signal)).includes("orchestration:operate")) {
+        const latest = await this.options.operateToken?.(base, signal);
+        if (isDeepStrictEqual(credential, latest)) authorized = latest;
+      }
     } catch {
       // Scope validation fails closed. Read-only activity remains available.
     }
-    if (this.operate !== operate || operate.signal.aborted || operate.credential?.token === authorized) return;
-    operate.credential = authorized ? { token: authorized } : undefined;
+    if (this.operate !== operate || operate.signal.aborted) return;
+    if (isDeepStrictEqual(operate.credential, authorized)) return;
+    operate.credential = authorized;
     this.refresh();
   }
 
@@ -134,12 +334,14 @@ export class T3Adapter implements OrchestratorAdapter {
     while (!signal.aborted) {
       const connection = new AbortController();
       const connectionSignal = AbortSignal.any([signal, connection.signal]);
+      let renewal: NodeJS.Timeout | undefined;
       try {
         const base = await resolveT3Url(this.options.url);
         const identity = await describeT3(base, signal);
         if (this.environmentId && identity !== this.environmentId) {
           this.cursor = undefined;
           this.projects.clear();
+          this.voiceProjectRows.clear();
           this.threads.clear();
           this.subagents.clear();
           this.providers.clear();
@@ -151,24 +353,28 @@ export class T3Adapter implements OrchestratorAdapter {
           this.options.onIdentity?.();
         }
 
-        const readToken = await this.options.token();
+        const readToken = await this.options.token(base, connectionSignal);
         const scopes = await sessionScopes(base, readToken, signal);
         if (scopes.length !== 1 || scopes[0] !== "orchestration:read") {
           throw new T3ConnectionError("Subscriptions require an orchestration:read-only T3 session");
         }
         const url = await ticketUrl(base, readToken, signal);
+        if (typeof readToken !== "string" && readToken.privateKey) {
+          // Renew even while the ticketed WebSocket is healthy so it can outlive the access token.
+          renewal = setInterval(() => { void this.options.token(base, connectionSignal).catch(() => {}); }, 15_000);
+        }
         await subscribeT3({
           url, signal, cursor: this.cursor,
           threadIds: () => this.watched,
+          onDetailRefresh: (refresh) => { this.refreshDetails = refresh; },
           threadChunk: (threadId, values) => {
             const changed = this.updateSubagents(threadId, values);
-            if (this.options.operateToken) {
-              if (values) {
-                const requests = this.requests.get(threadId) ?? new ThreadRequests();
-                requests.update(values);
-                this.requests.set(threadId, requests);
-              } else this.requests.delete(threadId);
-            }
+            if (values) {
+              const requests = this.requests.get(threadId) ?? new ThreadRequests();
+              requests.update(values);
+              this.requests.set(threadId, requests);
+              this.detailWaiters.forEach((check) => check());
+            } else this.requests.delete(threadId);
             if (changed || this.options.operateToken) this.publish(emit, identity, false, false);
           },
           chunk: (channel, values) => {
@@ -193,6 +399,7 @@ export class T3Adapter implements OrchestratorAdapter {
                   this.cursor = cursor;
                   baseline = true;
                   this.projects.clear();
+                  this.voiceProjectRows.clear();
                   this.threads.clear();
                   for (const value of snapshot.threads) {
                     const thread = readThread(value);
@@ -209,14 +416,12 @@ export class T3Adapter implements OrchestratorAdapter {
               }
             }
             if (changed || synchronized) {
-              this.watched = new Set(activeThreadIds(this.threads, this.watched));
-              for (const id of this.requests.keys()) if (!this.watched.has(id)) this.requests.delete(id);
+              this.updateWatched();
               const pruned = this.pruneSubagents(nowSeconds());
               if (changed || pruned) this.publish(emit, identity, false, baseline);
             }
             if (synchronized) {
-              if (this.options.operateToken && !this.operate &&
-                  ["127.0.0.1", "[::1]", "localhost"].includes(base.hostname)) {
+              if (this.options.operateToken && !this.operate && allowsCredentials(base)) {
                 this.operate = { base, signal: connectionSignal };
                 this.refreshOperate();
               }
@@ -243,6 +448,7 @@ export class T3Adapter implements OrchestratorAdapter {
         await delay(backoff + Math.floor(Math.random() * 250), undefined, { signal }).catch(() => {});
         backoff = Math.min(backoff * 2, 30_000);
       } finally {
+        clearInterval(renewal);
         connection.abort();
         this.operate = undefined;
         this.requests.clear();
@@ -250,9 +456,23 @@ export class T3Adapter implements OrchestratorAdapter {
     }
   }
 
+  private updateWatched(): void {
+    const preferred = new Set([...this.voiceFocus.values()].flatMap((task) => this.targets.get(task)?.id ?? []));
+    this.watched = new Set(activeThreadIds(this.threads, this.watched, preferred));
+    for (const id of this.requests.keys()) if (!this.watched.has(id)) this.requests.delete(id);
+  }
+
   private putProject(project: Record<string, unknown>) {
     const id = string(project.id);
-    if (id) this.projects.set(id, string(project.title, "Project"));
+    if (!id) return;
+    const name = string(project.title, "Project");
+    this.projects.set(id, name);
+    if (project.archivedAt || project.deletedAt) this.voiceProjectRows.delete(id);
+    else this.voiceProjectRows.set(id, {
+      id, target: opaqueId("p", this.namespace, id, name, string(project.workspaceRoot)),
+      name: truncate(name, 32), updated: epochSeconds(project.updatedAt) ?? epochSeconds(project.createdAt) ?? 0,
+      model: modelSelection(project.defaultModelSelection),
+    });
   }
 
   private applyDelta(item: Record<string, unknown>): boolean {
@@ -264,6 +484,7 @@ export class T3Adapter implements OrchestratorAdapter {
         break;
       case "project.removed":
         this.projects.delete(string(item.projectId));
+        this.voiceProjectRows.delete(string(item.projectId));
         break;
       case "thread.updated": {
         const thread = readThread(item.thread);
@@ -286,10 +507,14 @@ export class T3Adapter implements OrchestratorAdapter {
     let changed = false;
     for (const value of values) {
       const item = record(value);
+      const settings = item.type === "snapshot" ? record(item.config).settings
+        : item.type === "settingsUpdated" ? record(item.payload).settings : undefined;
+      if (settings !== undefined) this.voiceSettings = voiceDefaults(settings);
       const raw = item.type === "snapshot" ? record(item.config).providers
         : item.type === "providerStatuses" ? record(item.payload).providers
         : undefined;
       if (!Array.isArray(raw)) continue;
+      this.voiceProvider = raw.map(providerVoiceDefault).find((selection) => selection !== undefined);
       this.providers.clear();
       for (const value of raw) {
         const provider = readProvider(value);
@@ -374,19 +599,19 @@ export class T3Adapter implements OrchestratorAdapter {
     this.targets.clear();
     const current = new Set<string>();
     for (const thread of this.threads.values()) {
-      if (!thread.request) continue;
       this.targets.set(opaqueId("t", this.namespace, thread.id), thread);
-      current.add(opaqueId("r", this.namespace, thread.request.id));
+      if (thread.request) current.add(opaqueId("r", this.namespace, thread.request.id));
     }
     for (const id of this.answered) if (!current.has(id)) this.answered.delete(id);
-    if (this.operate?.credential) {
-      for (const { task } of tasks) {
-        const thread = this.targets.get(task.id);
-        const pending = thread?.request;
-        if (!thread || !pending || !task.request || pending.userOnly || this.answered.has(task.request.id)) continue;
-        const options = this.requests.get(thread.id)?.choices(pending.id, pending.kind);
-        if (options?.length) task.request.options = options.map(({ id, label }) => ({ id, label }));
-      }
+    const canRespond = Boolean(this.operate?.credential && (this.options.respondEnabled?.() ?? true));
+    for (const { task } of tasks) {
+      const thread = this.targets.get(task.id);
+      const pending = thread?.request;
+      if (!thread || !pending || !task.request || pending.userOnly || this.answered.has(task.request.id)) continue;
+      const requests = this.requests.get(thread.id);
+      Object.assign(task.request, requests?.presentation(pending.id));
+      const options = canRespond ? requests?.choices(pending.id, pending.kind) : undefined;
+      if (options?.length) task.request.options = options.map(({ id, label }) => ({ id, label }));
     }
     emit({
       kind: "snapshot", baseline, resync: baseline && !includeQuotas, tasks,

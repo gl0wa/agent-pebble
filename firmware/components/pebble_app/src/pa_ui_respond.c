@@ -90,9 +90,10 @@ static void fire(pa_resp_ui_t *r, int i)
     pa_strlcpy_utf8(R.req, r->req, sizeof(R.req));
     pa_strlcpy_utf8(R.option, r->opt[i], sizeof(R.option));
     pa_strlcpy_utf8(R.label, r->opt_label[i], sizeof(R.label));
+    memcpy(R.offer, r->offer, sizeof(R.offer));
     R.error[0] = 0;
     char buf[PA_TX_BUF];
-    size_t n = pa_proto_fmt_respond(buf, sizeof(buf), R.task, R.req, R.option);
+    size_t n = pa_proto_fmt_respond(buf, sizeof(buf), R.task, R.req, R.option, R.offer);
     if (g_pa.model.conn != PA_CONN_CONNECTED || !n || !g_pa.hal->send || !g_pa.hal->send(buf, n)) {
         pa_strlcpy_utf8(R.error, "Not connected", sizeof(R.error));
         set_state(PA_RESP_ERR);
@@ -364,6 +365,7 @@ bool pa_resp_ui_bind(pa_resp_ui_t *r, const pa_task_t *t)
     pa_strlcpy_utf8(r->task, t->id, sizeof(r->task));
     pa_strlcpy_utf8(r->req, req, sizeof(r->req));
     if (has_opts && !ours_ok) {
+        memcpy(r->offer, t->req_offer, sizeof(r->offer)); /* the latest offer for this request */
         r->n = t->n_options;
         for (int i = 0; i < r->n; i++) {
             pa_strlcpy_utf8(r->opt[i], t->options[i].id, sizeof(r->opt[i]));

@@ -15,12 +15,10 @@
 #include "pebble_board.h"
 #include "pebble_platform.h"
 
-#define HEALTHY_AFTER_US (60 * 1000 * 1000LL)
 #define EPOCH_VALID_MIN  1700000000LL
 
 static const char *TAG = "main";
 static pebble_hal_t s_hal;
-static esp_timer_handle_t s_health_timer;
 static void (*s_board_set_brightness)(uint8_t percent);
 static volatile bool s_brightness_set_by_app;
 
@@ -55,6 +53,15 @@ __attribute__((weak)) bool pebble_board_debug_reg(const char *dev, uint8_t reg, 
     return false;
 }
 
+/* Boards without voice audio drop binary frames and have no mic sink. */
+__attribute__((weak)) void pebble_board_audio_rx(const uint8_t *data, size_t len)
+{
+}
+
+__attribute__((weak)) void pebble_board_set_mic_sink(bool (*sink)(const void *pcm, size_t len))
+{
+}
+
 const pebble_hal_t *pebble_hal(void)
 {
     return &s_hal;
@@ -82,21 +89,6 @@ void pebble_set_time_from_bridge(int64_t now)
         settimeofday(&tv, NULL);
         ESP_LOGI(TAG, "clock set from bridge");
     }
-}
-
-void pebble_mark_app_valid(const char *reason)
-{
-    const esp_partition_t *running = esp_ota_get_running_partition();
-    esp_ota_img_states_t st;
-    if (esp_ota_get_state_partition(running, &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY) {
-        esp_ota_mark_app_valid_cancel_rollback();
-        ESP_LOGI(TAG, "image %s marked valid (%s)", running->label, reason);
-    }
-}
-
-static void health_cb(void *arg)
-{
-    pebble_mark_app_valid("healthy for 60 s");
 }
 
 static void reboot_cb(void *arg)
@@ -153,6 +145,7 @@ void app_main(void)
     s_hal.kv_get = pebble_kv_get;
     s_hal.crash_report = pebble_crash_report;
     s_hal.start_provisioning = pebble_ble_prov_start_from_app;
+    pebble_board_set_mic_sink(pebble_bridge_send_bin); /* hal->mic_capture streams to the bridge */
     pebble_power_init();
     log_boot_info();
     s_heap_marks[1] = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
@@ -166,9 +159,7 @@ void app_main(void)
     s_heap_marks[3] = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     pebble_ble_prov_start_if_needed();
 
-    const esp_timer_create_args_t args = {.callback = health_cb, .name = "health"};
-    esp_timer_create(&args, &s_health_timer);
-    esp_timer_start_once(s_health_timer, HEALTHY_AFTER_US);
+    pebble_ota_boot(); /* a PENDING_VERIFY image: valid after sustained health + v2 session/local confirm */
 
 #ifdef PEBBLE_ROLLBACK_TEST
     ESP_LOGE(TAG, "rollback test image: aborting in 5 s");

@@ -52,6 +52,11 @@ typedef enum {
 /* Wake the display from dim/ambient/off as if the user touched it (v1.1). */
 void pebble_app_on_wake(pebble_wake_t reason);
 
+/* v1.2: a hardware push-to-talk (e.g. a held side button, or a test hook): pressed starts a voice
+ * session for the current screen (task detail or Home), released sends it. Returns false if voice
+ * is not available now (no `voice` in the bridge hello, no mic, not connected). */
+bool pebble_app_on_ptt(bool pressed);
+
 #ifdef __cplusplus
 }
 #endif

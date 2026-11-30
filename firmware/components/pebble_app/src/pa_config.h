@@ -55,6 +55,12 @@
 #ifndef PEBBLE_CFG_RECENT_S
 #define PEBBLE_CFG_RECENT_S 1800 /* failures/completions younger than this count as "recent" on Home */
 #endif
+#ifndef PEBBLE_CFG_POWER_POLL_S
+#define PEBBLE_CFG_POWER_POLL_S 30 /* hal->get_power poll for the battery indicator */
+#endif
+#ifndef PEBBLE_CFG_AMBIENT_LOW_BATT
+#define PEBBLE_CFG_AMBIENT_LOW_BATT 15 /* ambient face shows a battery only below this % */
+#endif
 #ifndef PEBBLE_CFG_STATUS_PERIOD_S
 #define PEBBLE_CFG_STATUS_PERIOD_S 60 /* device `status` frame period while connected, 0 = off */
 #endif

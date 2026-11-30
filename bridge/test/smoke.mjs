@@ -12,7 +12,7 @@ import WebSocket from "ws";
 const temporary = await mkdtemp("/tmp/pebble-smoke-");
 const config = join(temporary, "agentpebble");
 const token = randomBytes(32).toString("hex");
-const device = "pebble-a1b2";
+const device = randomBytes(16).toString("hex");
 const cwd = fileURLToPath(new URL("../", import.meta.url));
 const env = { ...process.env, XDG_CONFIG_HOME: temporary };
 const pebble = (...args) => promisify(execFile)("./bin/pebble", args, { cwd, env, timeout: 5000 });
@@ -20,7 +20,10 @@ let bridge;
 let socket;
 try {
   await mkdir(config, { mode: 0o700 });
-  await writeFile(join(config, "devices.json"), JSON.stringify({ [device]: { token } }), { mode: 0o600 });
+  await writeFile(join(config, "devices.json"), JSON.stringify({ version: 2, bridge_id: randomBytes(16).toString("hex"), pending: [], devices: [{
+    device_id: device, label: "pebble-a1b2", board: "round-demo", generation: 1,
+    k_link: token, k_admin: randomBytes(32).toString("hex"), grants: ["display"],
+  }] }), { mode: 0o600 });
   bridge = spawn("./bin/pebble", ["run", "--mock", "test/fixtures/demo.jsonl",
     "--listen", "127.0.0.1", "--port", "0", "--no-mdns"], {
     cwd, env,
@@ -34,8 +37,11 @@ try {
   assert.ok(port, "bridge reported a listening port");
 
   const frames = [];
-  socket = new WebSocket(`ws://127.0.0.1:${port}/device`, { headers: { authorization: `Bearer ${token}` } });
-  socket.on("open", () => socket.send(JSON.stringify({ t: "hello", v: 1, device })));
+  socket = new WebSocket(`wss://127.0.0.1:${port}/device`, {
+    minVersion: "TLSv1.2", maxVersion: "TLSv1.2", ciphers: "ECDHE-PSK-CHACHA20-POLY1305",
+    rejectUnauthorized: false, pskCallback: () => ({ identity: device, psk: Buffer.from(token, "hex") }),
+  });
+  socket.on("open", () => socket.send(JSON.stringify({ t: "hello", v: 1, device_id: device, gen: 1, tv: 2 })));
   await new Promise((resolve, reject) => {
     timeout.addEventListener("abort", () => reject(new Error("Smoke test timed out")), { once: true });
     socket.on("error", reject);

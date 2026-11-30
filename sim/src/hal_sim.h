@@ -46,3 +46,17 @@ uint32_t hal_sim_prov_calls(void);
 bool hal_sim_take_prov_request(void);
 void hal_sim_set_provisioning_hook(bool on);
 #define HAL_SIM_PROV_DETAIL "PROV_pebble-sim 246810"
+/* Voice (v1.2): the fake mic "captures" a 220 Hz sine (counted as 40 ms frames, nothing is sent)
+ * and reports a level that swells like speech. audio_stream calls are recorded. */
+bool hal_sim_mic_on(void);
+uint32_t hal_sim_mic_frames(void);      /* 40 ms frames the fake mic produced */
+uint32_t hal_sim_audio_starts(void);
+bool hal_sim_audio_on(void);
+uint32_t hal_sim_audio_drops(void);     /* audio_stream(false, 1): stopped early by the user */
+void hal_sim_set_voice_hooks(bool on);  /* remove mic_capture etc. (boards without a mic) */
+/* Battery reading returned by get_power (-1 = unknown) and info.has_battery. Kept across
+ * hal_sim_init; hal_sim_power_reset() restores the default (87 %, on battery). */
+void hal_sim_set_power(int percent, bool charging, bool usb);
+void hal_sim_set_has_battery(bool on);
+void hal_sim_power_reset(void);
+pebble_power_t hal_sim_get_power(void);

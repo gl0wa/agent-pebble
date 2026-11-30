@@ -8,7 +8,7 @@
 
 #include "pa_proto.h"
 
-pa_app_t g_pa;
+PA_EXT_BSS pa_app_t g_pa;
 
 uint32_t pa_ms(void)
 {
@@ -79,7 +79,7 @@ void pa_fade_list(lv_obj_t *list)
 
 void pa_label_set(lv_obj_t *lbl, const char *utf8)
 {
-    char buf[200];
+    char buf[320]; /* request.detail is up to 280 bytes */
     pa_text_for_font(buf, sizeof(buf), utf8, lv_obj_get_style_text_font(lbl, 0));
     /* Avoid needless invalidation. The label's own text cannot be compared: LONG_MODE_DOTS rewrites
      * it ("Flash firmware to the be..."), so a hash of what was last set lives in user_data. */
@@ -320,8 +320,8 @@ static void power_policy(void)
     bool needs_user = g_pa.home.attention > 0 || (g_pa.ov.shown && g_pa.ov.sticky);
     bool off = s->off_s && idle_s >= s->off_s && !needs_user;
     bool low = !off && s->dim_s && idle_s >= s->dim_s;
-    if (pa_prov_keeps_awake()) {
-        off = low = false; /* the PIN and QR must stay readable */
+    if (pa_prov_keeps_awake() || pa_voice_keeps_awake()) {
+        off = low = false; /* the PIN and QR, or a voice session, must stay readable */
     }
     set_power(off ? PA_PWR_OFF : low ? (s->ambient ? PA_PWR_AMBIENT : PA_PWR_DIM) : PA_PWR_ACTIVE);
 }
@@ -373,7 +373,35 @@ static void hdr_create(void)
     lv_obj_set_style_max_width(g_pa.hdr_status, 96, 0);
     lv_obj_align(g_pa.hdr_status, LV_ALIGN_RIGHT_MID, -10, 0);
     g_pa.hdr_dot = pa_circle(g_pa.hdr, 8, lv_color_hex(PA_C_OK));
+    pa_batt_create(&g_pa.hdr_batt, g_pa.hdr, PA_BATT_SMALL);
     pa_prov_attach_header(g_pa.hdr); /* long-press the status for Wi-Fi setup (Home only) */
+}
+
+/* Rect header on Home: battery after the clock (and moon); drops its % or itself if a title needs the room. */
+static void hdr_battery(void)
+{
+    pa_batt_t *b = &g_pa.hdr_batt;
+    /* Part of Home's status, like the round face: not on the other pages or in detail. */
+    bool home = g_pa.page == PA_PAGE_HOME && !g_pa.detail.open;
+    if (!pa_batt_bind(b, &g_pa.power, g_pa.power_known && home)) {
+        return;
+    }
+    lv_obj_t *after = lv_obj_has_flag(g_pa.hdr_moon.root, LV_OBJ_FLAG_HIDDEN) ? g_pa.hdr_clock : g_pa.hdr_moon.root;
+    lv_obj_update_layout(g_pa.hdr);
+    int32_t x = lv_obj_get_x(after) + lv_obj_get_width(after) + 10;
+    int32_t y = (g_pa.L.hdr_h - lv_obj_get_height(b->root)) / 2;
+    if (lv_obj_get_style_x(b->root, 0) != x || lv_obj_get_style_y(b->root, 0) != y) {
+        lv_obj_set_pos(b->root, x, y);
+    }
+    /* Widths with and without the %, measured without toggling anything (no extra redraws). */
+    int32_t pct_w = lv_obj_get_width(b->pct) + 4;
+    int32_t w = lv_obj_get_width(b->root);
+    int32_t w_full = lv_obj_has_flag(b->pct, LV_OBJ_FLAG_HIDDEN) ? w + pct_w : w;
+    const char *t = lv_label_get_text(g_pa.hdr_title);
+    int32_t limit = (t[0] ? lv_obj_get_x(g_pa.hdr_title) : g_pa.L.w) - 8;
+    bool with_pct = x + w_full <= limit;
+    pa_show(b->pct, with_pct);
+    pa_show(b->root, with_pct || x + w_full - pct_w <= limit);
 }
 
 static void hdr_refresh(void)
@@ -401,6 +429,7 @@ static void hdr_refresh(void)
         title = "QUOTA";
     }
     pa_label_set(g_pa.hdr_title, title);
+    hdr_battery();
 
     static const char *const names[PA_CONN_COUNT] = {"No Wi-Fi", "Searching", "Connecting", "",
                                                      "Re-pair",  "Updating",  "Wi-Fi setup"};
@@ -453,8 +482,11 @@ static void send_status(uint32_t now)
         return;
     }
     g_pa.last_status_ms = now;
-    pebble_power_t pw = {.percent = -1};
-    if (g_pa.hal->get_power) {
+    pa_power_poll(false);
+    pebble_power_t pw = g_pa.power;
+    if (!g_pa.hal->get_power) {
+        pw.percent = -1;
+    } else if (!g_pa.power_known) { /* no battery on this board: still report USB/charging as before */
         g_pa.hal->get_power(&pw);
     }
     int rssi = g_pa.hal->wifi_rssi ? g_pa.hal->wifi_rssi() : 0;
@@ -469,14 +501,16 @@ static void sec_timer_cb(lv_timer_t *t)
     quiet_refresh();
     power_policy();
     burn_in_shift(now);
+    pa_power_poll(false);
     send_status(now);
     pa_respond_tick();
     pa_prov_tick();
+    pa_voice_tick();
     if (g_pa.pwr == PA_PWR_AMBIENT) {
         pa_ambient_tick();
     } else if (g_pa.pwr != PA_PWR_OFF) {
         hdr_refresh();
-        if (!g_pa.detail.open && !g_pa.ov.shown && !pa_prov_covers()) {
+        if (!g_pa.detail.open && !g_pa.ov.shown && !pa_prov_covers() && !pa_voice_covers()) {
             pa_home_tick(); /* covered: refreshed on the next sync instead */
         }
         if (g_pa.page == PA_PAGE_TASKS) {
@@ -500,6 +534,10 @@ static void anim_timer_cb(lv_timer_t *t)
         return;
     }
     /* Home is fully hidden under the detail view and notification cards: don't animate it there. */
+    if (pa_voice_covers()) {
+        pa_voice_anim(ms); /* everything else is hidden under the voice layer */
+        return;
+    }
     if (g_pa.page == PA_PAGE_HOME && !g_pa.detail.open && !g_pa.ov.shown && !pa_prov_covers()) {
         pa_home_anim(ms);
     }
@@ -562,6 +600,7 @@ void pa_ui_sync(void)
     status_refresh();
     hdr_refresh();
     pa_prov_refresh();
+    pa_voice_refresh();
 }
 
 void pa_ui_refresh_chrome(void)
@@ -569,6 +608,7 @@ void pa_ui_refresh_chrome(void)
     status_refresh();
     hdr_refresh();
     pa_prov_refresh();
+    pa_voice_refresh();
 }
 
 static void scr_gesture(lv_event_t *e)
@@ -605,6 +645,7 @@ void pa_ui_create(void)
     lv_obj_add_event_cb(g_pa.tv, tv_changed, LV_EVENT_VALUE_CHANGED, NULL);
 
     pa_home_create(tiles[PA_PAGE_HOME]);
+    pa_voice_attach_home(tiles[PA_PAGE_HOME]);
     pa_tasks_create(tiles[PA_PAGE_TASKS]);
     pa_quotas_create(tiles[PA_PAGE_QUOTAS]);
 
@@ -615,14 +656,17 @@ void pa_ui_create(void)
     }
     status_create(g_pa.root);
     pa_detail_create(g_pa.root);
+    pa_voice_attach_detail(g_pa.detail.root);
     hdr_create();
     pa_overlay_create();
     pa_ambient_create();
     pa_prov_create();
+    pa_voice_create();
     place_dots();
 
     g_pa.anim_timer = lv_timer_create(anim_timer_cb, PEBBLE_CFG_ANIM_PERIOD_MS, NULL);
     g_pa.sec_timer = lv_timer_create(sec_timer_cb, 1000, NULL);
     pa_ui_apply_settings();
+    pa_power_poll(true);
     pa_ui_sync();
 }

@@ -135,8 +135,14 @@ void pebble_app_on_connection(pebble_conn_state_t state, const char *detail)
         if (!g_pa.hal->kv_get || !g_pa.hal->kv_get("device_id", id, sizeof(id)) || !id[0]) {
             strcpy(id, "pebble");
         }
+        /* Transport v2: the enrolled identity (read-only platform keys; absent on v1/sim). */
+        char uid[40] = "", gen[12] = "";
+        if (g_pa.hal->kv_get) {
+            g_pa.hal->kv_get("dev_uid", uid, sizeof(uid));
+            g_pa.hal->kv_get("enroll_gen", gen, sizeof(gen));
+        }
         char buf[PA_TX_BUF];
-        pa_send(buf, pa_proto_fmt_hello(buf, sizeof(buf), &g_pa.hal->info, id));
+        pa_send(buf, pa_proto_fmt_hello(buf, sizeof(buf), &g_pa.hal->info, id, uid, (uint32_t)strtoul(gen, NULL, 10)));
         /* v1.1: report how the previous boot ended, once, right after hello. */
         const char *crash = g_pa.hal->crash_report ? g_pa.hal->crash_report() : NULL;
         if (crash && crash[0]) {
@@ -180,6 +186,11 @@ void pebble_app_on_wake(pebble_wake_t reason)
         return; /* the user turned pick-up wake off in the bridge settings */
     }
     pa_ui_wake(); /* from dim, ambient or off back to the full UI; else just counts as activity */
+}
+
+bool pebble_app_on_ptt(bool pressed)
+{
+    return pa_voice_ptt(pressed);
 }
 
 /* ---- debug hooks used by the simulator and tests ---------------------------------------- */
@@ -230,7 +241,8 @@ int pebble_app_debug_power(void)
 
 bool pebble_app_debug_option_center(int i, int32_t *x, int32_t *y)
 {
-    pa_resp_ui_t *r = g_pa.prov.sheet_state ? &g_pa.prov.sheet_resp
+    pa_resp_ui_t *r = pa_voice_covers()      ? &g_pa.voice.resp
+                      : g_pa.prov.sheet_state ? &g_pa.prov.sheet_resp
                       : g_pa.ov.shown        ? &g_pa.ov.resp
                       : g_pa.detail.open     ? &g_pa.detail.resp
                                              : NULL;
@@ -261,6 +273,31 @@ bool pebble_app_debug_child_center(int i, int32_t *x, int32_t *y)
     return true;
 }
 
+void pebble_app_debug_poll_power(void)
+{
+    pa_power_poll(true);
+}
+
+const char *pebble_app_debug_battery_text(void)
+{
+    const pa_batt_t *b = g_pa.L.round ? &g_pa.home.batt : &g_pa.hdr_batt;
+    if (lv_obj_has_flag(b->root, LV_OBJ_FLAG_HIDDEN)) {
+        return NULL;
+    }
+    return lv_label_get_text(b->pct);
+}
+
+bool pebble_app_debug_battery_charging(void)
+{
+    const pa_batt_t *b = g_pa.L.round ? &g_pa.home.batt : &g_pa.hdr_batt;
+    return !lv_obj_has_flag(b->root, LV_OBJ_FLAG_HIDDEN) && !lv_obj_has_flag(b->bolt, LV_OBJ_FLAG_HIDDEN);
+}
+
+bool pebble_app_debug_ambient_battery(void)
+{
+    return !lv_obj_has_flag(g_pa.amb.batt.root, LV_OBJ_FLAG_HIDDEN);
+}
+
 int pebble_app_debug_prov_sheet(void)
 {
     return g_pa.prov.sheet_state;
@@ -279,4 +316,35 @@ const char *pebble_app_debug_prov_payload(void)
 const char *pebble_app_debug_detail_task(void)
 {
     return g_pa.detail.open ? g_pa.detail.task_id : NULL;
+}
+
+int pebble_app_debug_voice_state(void)
+{
+    return g_pa.voice.state;
+}
+
+bool pebble_app_debug_mic_center(int which, int32_t *x, int32_t *y)
+{
+    if (which < 0 || which > 1 || !g_pa.voice.mic[which] || lv_obj_has_flag(g_pa.voice.mic[which], LV_OBJ_FLAG_HIDDEN)) {
+        return false;
+    }
+    lv_obj_update_layout(g_pa.voice.mic[which]);
+    lv_area_t a;
+    lv_obj_get_coords(g_pa.voice.mic[which], &a);
+    *x = (a.x1 + a.x2) / 2;
+    *y = (a.y1 + a.y2) / 2;
+    return true;
+}
+
+bool pebble_app_debug_voice_project_center(int i, int32_t *x, int32_t *y)
+{
+    if (i < 0 || i >= PA_VOICE_PROJECTS || !g_pa.voice.proj[i] || lv_obj_has_flag(g_pa.voice.proj[i], LV_OBJ_FLAG_HIDDEN)) {
+        return false;
+    }
+    lv_obj_update_layout(g_pa.voice.proj[i]);
+    lv_area_t a;
+    lv_obj_get_coords(g_pa.voice.proj[i], &a);
+    *x = (a.x1 + a.x2) / 2;
+    *y = (a.y1 + a.y2) / 2;
+    return true;
 }

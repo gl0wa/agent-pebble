@@ -3,7 +3,7 @@ import { CliError } from "../config.js";
 
 const SERVICE_UUID = "1775244d6b43439b877c060f2d9bed07";
 const ADVERTISED_NAME = /^PROV_(pebble-[a-f0-9]{4})$/u;
-const ENDPOINTS = ["proto-ver", "prov-session", "pebble-token", "prov-config"] as const;
+const ENDPOINTS = ["proto-ver", "prov-session", "prov-config"] as const;
 
 type Endpoint = typeof ENDPOINTS[number];
 

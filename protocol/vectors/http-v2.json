@@ -1,0 +1,43 @@
+{
+  "bridge_id": "000102030405060708090a0b0c0d0e0f",
+  "device_id": "101112131415161718191a1b1c1d1e1f",
+  "k_admin": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "client_nonce": "202122232425262728292a2b2c2d2e2f",
+  "challenge": "303132333435363738393a3b3c3d3e3f",
+  "challenge_input": "pebble/v2/http/challenge\n000102030405060708090a0b0c0d0e0f\n101112131415161718191a1b1c1d1e1f\n202122232425262728292a2b2c2d2e2f\n303132333435363738393a3b3c3d3e3f",
+  "challenge_mac": "6c3c6d77c279615aed125973ec50b807ed1bc56ffe4edcdddeb6943c65092cb2",
+  "cases": [
+    {
+      "method": "POST",
+      "target": "/info",
+      "body_hex": "",
+      "length": 0,
+      "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "flags": "-",
+      "request_input": "pebble/v2/http/request\n000102030405060708090a0b0c0d0e0f\n101112131415161718191a1b1c1d1e1f\n303132333435363738393a3b3c3d3e3f\nPOST\n/info\n0\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n-",
+      "request_sha256": "aca0c73951f6c967eb67238219c2685bbb88a2a67cf5f87a9361f697919e7349",
+      "request_mac": "43fc23ed37c2e2f701e56bcdaaf750a1377920c513d000fe519ec3a5c36d3c14",
+      "authorization": "Pebble-HMAC id=101112131415161718191a1b1c1d1e1f,challenge=303132333435363738393a3b3c3d3e3f,sig=43fc23ed37c2e2f701e56bcdaaf750a1377920c513d000fe519ec3a5c36d3c14",
+      "status": 200,
+      "response_body_hex": "7b226677223a22322e302e30227d",
+      "response_input": "pebble/v2/http/response\naca0c73951f6c967eb67238219c2685bbb88a2a67cf5f87a9361f697919e7349\n200\n94080f7d7d58ad558958ca9288059b3f783ce8be596a5748e2588a8ecc83ccb1",
+      "response_mac": "2d5f0bbedeee5a3c8a15b931b512a02f7ffd1543ffa1966020de4ce25eefab99"
+    },
+    {
+      "method": "POST",
+      "target": "/ota",
+      "body_hex": "000a0d7f80ff",
+      "length": 6,
+      "body_sha256": "f9eb08d27f1a0a2962fa8c7c9b5d89b2b024507705ad536fd0e47a8e5ec00e51",
+      "flags": "allow-downgrade",
+      "request_input": "pebble/v2/http/request\n000102030405060708090a0b0c0d0e0f\n101112131415161718191a1b1c1d1e1f\n303132333435363738393a3b3c3d3e3f\nPOST\n/ota\n6\nf9eb08d27f1a0a2962fa8c7c9b5d89b2b024507705ad536fd0e47a8e5ec00e51\nallow-downgrade",
+      "request_sha256": "a45311046e2695a76abfe05c0201d2c5bd236f3f82de1ca5667b677525f06a36",
+      "request_mac": "e780605acbfe084f5ef4fbc5c6567949f0409474877709ad69677f612fa8db0e",
+      "authorization": "Pebble-HMAC id=101112131415161718191a1b1c1d1e1f,challenge=303132333435363738393a3b3c3d3e3f,sig=e780605acbfe084f5ef4fbc5c6567949f0409474877709ad69677f612fa8db0e",
+      "status": 409,
+      "response_body_hex": "7b226f6b223a66616c73657d",
+      "response_input": "pebble/v2/http/response\na45311046e2695a76abfe05c0201d2c5bd236f3f82de1ca5667b677525f06a36\n409\n38667e60226bf99701916900a2a265233dcc014e1206c173ade921d608824b53",
+      "response_mac": "9628813216cf7ecf533e2f3c6c62dda31a5483186854d665aed060d35a4dc864"
+    }
+  ]
+}

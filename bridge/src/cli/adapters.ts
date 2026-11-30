@@ -112,13 +112,27 @@ export function adaptersCommand(dir: string, [action, ...args]: string[]): void 
   if ((action !== "install" && action !== "uninstall") || !isProvider(provider) || extra.length) {
     throw new CliError("Use pebble adapters install|uninstall claude|codex [--dry-run]");
   }
-  const pebble = fileURLToPath(new URL("../../bin/pebble", import.meta.url));
-  const command = action === "install" ?
-    `${shellQuote(stableNodePath())} ${shellQuote(pebble)} hook ${provider} --config-dir ${shellQuote(resolve(dir))}` : undefined;
-  const settings = providerSettings(provider);
-  const changes = editHooks(settings, provider, command, values["dry-run"] === true);
+  const { changes, settings } = setAdapterHooks(dir, provider, action === "install", values["dry-run"] === true);
   const target = `${SOURCES[provider].name} user ${basename(settings)}`;
   if (!changes) process.stdout.write(`No AgentPebble hook changes needed in ${target}.\n`);
   else if (values["dry-run"]) process.stdout.write(`Would ${action} AgentPebble hooks in ${target}.\n`);
   else process.stdout.write(`${action === "install" ? "Installed" : "Removed"} AgentPebble hooks in ${target}.\n`);
+}
+
+export function setAdapterHooks(dir: string, provider: Provider, install: boolean, dryRun = false) {
+  const pebble = fileURLToPath(new URL("../../bin/pebble", import.meta.url));
+  const command = install ?
+    `${shellQuote(stableNodePath())} ${shellQuote(pebble)} hook ${provider} --config-dir ${shellQuote(resolve(dir))}` : undefined;
+  const settings = providerSettings(provider);
+  const changes = editHooks(settings, provider, command, dryRun);
+  return { changes, settings };
+}
+
+export function adapterHooksStatus(dir: string, provider: Provider): "installed" | "absent" | "unavailable" {
+  try {
+    if (!editHooks(providerSettings(provider), provider, undefined, true)) return "absent";
+    return setAdapterHooks(dir, provider, true, true).changes ? "unavailable" : "installed";
+  } catch {
+    return "unavailable";
+  }
 }

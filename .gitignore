@@ -29,6 +29,7 @@ dependencies.lock.local
 # Node / bridge
 node_modules/
 dist/
+/bridge/dist-ui/
 coverage/
 *.tsbuildinfo
 

@@ -7,12 +7,14 @@ and an AXP2101 PMU).
 ```
 firmware/
   CMakeLists.txt                  project "agentpebble" -> build/agentpebble.bin; board selection
-  sdkconfig.defaults              common settings (PSRAM, 240 MHz, -O2, rollback, console, memory budget)
+  sdkconfig.defaults              common settings (PSRAM, 240 MHz, -O2, rollback, console, memory budget, TLS-PSK)
   sdkconfig.defaults.<board>      per-board settings (flash, PSRAM mode, partition table)
+  sdkconfig.defaults.dev          opt-in developer profile (-DPEBBLE_PROFILE=dev): POST /debug, allow-downgrade
   partitions/<board>.csv
   config/lv_conf.h                the one LVGL config shared with the simulator
   main/                           platform: LVGL task, NVS config, USB console, Wi-Fi/SNTP/mDNS,
-                                  bridge WebSocket client, device HTTP API (info/OTA/reboot)
+                                  bridge WSS/TLS-PSK client, signed HTTP management API, signed OTA
+    pebble_enroll.c, pebble_http_auth.c   pure C (cJSON + mbedTLS), also unit-tested on the host by sim/
   components/pebble_app/          platform-independent app core + UI (also built by sim/)
   components/board_ws_amoled_175c board support: panel, touch, PMU, LVGL display/indev glue
   tools/ws_test_server.mjs        stand-in for the bridge's device WebSocket (bring-up and tests)
@@ -27,9 +29,40 @@ firmware/
 
 ## Build and flash
 
+The S3 boards build **signed apps** (Secure Boot V2 RSA-PSS-3072 image format, verified on update only; no
+secure boot, no eFuses: design review #9). A build needs the signing key, which never goes into the repo:
+
 ```sh
 cd firmware
-idf.py build                                   # -> build/agentpebble.bin
+idf.py -B build -DPEBBLE_SIGNING_KEY=$HOME/.config/agentpebble/signing/dev-rsa3072.pem build
+# or: export PEBBLE_SIGNING_KEY=<path>; idf.py build
+```
+
+Without a key the configure step stops with an error. `-DPEBBLE_UNSIGNED=ON` builds an unsigned developer
+image instead (signed-app checks off); a signed device rejects it over OTA, so it installs over USB only.
+
+| Option | Effect |
+|---|---|
+| `-DPEBBLE_SIGNING_KEY=<pem>` | RSA-3072 key; sets `CONFIG_SECURE_BOOT_SIGNING_KEY` through a generated `build/sdkconfig.defaults.signing` |
+| `-DPEBBLE_UNSIGNED=ON` | unsigned developer image |
+| `-DPEBBLE_PROFILE=dev` | also applies `sdkconfig.defaults.dev`: `POST /debug` and `allow-downgrade` OTA (never ship it) |
+| `-DPEBBLE_FW_SEQ=<n>` | release sequence in the app descriptor (default from `version.txt`: x.y.z -> x*1000000+y*1000+z) |
+| `-DPEBBLE_BOARD_ID=<id>` | board id in the app descriptor (default `PEBBLE_BOARD`) |
+
+These options own their Kconfig values: CMake drops them from the build's `sdkconfig` on every configure, so
+switching the profile or the key in an existing build directory takes effect.
+
+**Keys.** `pebble keys init` (bridge CLI) creates the developer key at
+`~/.config/agentpebble/signing/dev-rsa3072.pem` (mode 0600). By hand:
+`espsecure.py generate_signing_key --version 2 --scheme rsa3072 <path>`. Check a build with
+`espsecure.py signature_info_v2 build/agentpebble.bin` (exactly one signature block). A signed app accepts OTA
+images signed with **its own** key only, so moving a device between keys (developer to release, or after a key
+loss) goes over USB.
+
+**App descriptor.** `pebble_app_desc_t` (main/pebble_ota.c, 36 bytes, little-endian) sits right after
+`esp_app_desc_t` at image offset 288: `char magic[4] = "PBDS"; uint32 ver = 1; char board_id[24]; uint32 seq`.
+
+```sh
 idf.py -p /dev/cu.usbmodem101 flash monitor    # Ctrl-] quits the monitor
 ```
 
@@ -52,7 +85,7 @@ running `pebble provision`.
 Boot logs show the partition, the image state, `free heap` (internal and PSRAM), `touch down/up` events and
 `PWR key short press`. The console uses the driver-less USB-Serial/JTAG path: output written while no host is
 reading is dropped, not queued. After the first flash, prefer the network: warnings and errors arrive at the
-bridge as `log` frames, and `GET /info` reports health.
+bridge as `log` frames, and `/info` (signed) reports health.
 
 If the board stops answering on USB (esptool says "No serial data received"), hold BOOT while you replug USB.
 That forces ROM download mode, and you can then flash with `--before no_reset`.
@@ -60,70 +93,78 @@ That forces ROM download mode, and you can then flash with `--before no_reset`.
 ## USB console commands
 
 These follow the line protocol in `docs/provisioning.md`. Each reply is one line, `PEBBLE_OK <json>` or
-`PEBBLE_ERR <message>`, and replies are interleaved with the log output.
+`PEBBLE_ERR <message>`, and replies are interleaved with the log output. Lines are at most 768 bytes.
 
 | Command | Effect |
 |---|---|
-| `pebble.info` | Device id, board, firmware, Wi-Fi state, IP, bridge setting, provisioned |
-| `pebble.provision {"wifi_ssid":"…","wifi_pass":"…","token":"<64 hex>","bridge":"auto"}` | Stores the settings in NVS and restarts Wi-Fi and the bridge connection. Fields you leave out keep their value. `bridge` is `auto` (mDNS) or `host:port` |
-| `pebble.forget` | Erases the Wi-Fi settings and the token |
+| `pebble.info` | Label, `device_id` and `gen` (when enrolled), board, firmware, Wi-Fi state, IP, bridge setting |
+| `pebble.enroll {"v":2,"gen":3,"bridge_id":"…","device_id":"…","k_link":"…","k_admin":"…","bridge":"auto","wifi_ssid":"…","wifi_pass":"…"}` | Transport v2 pairing (below) |
+| `pebble.provision {"wifi_ssid":"…","wifi_pass":"…","bridge":"auto"}` | Wi-Fi and the bridge address only. A `token` is refused with `PEBBLE_ERR use pebble.enroll` |
+| `pebble.confirm` | Confirms a freshly updated image locally (see "Image validity") |
+| `pebble.forget` | Erases Wi-Fi and the enrollment (the OTA version floor survives) |
 | `pebble.reboot` | Restarts the device |
 | `pebble.ble` | Starts BLE provisioning (reboots into it; see below) |
 | `pebble.bench` | Development: full-screen and 120x120 redraw rate |
 | `pebble.selftest` | Development: write/read test of the flash above 16 MB (the `assets` partition) |
 
-The Wi-Fi password and the token are never echoed or logged. The normal way to provision is the bridge CLI:
+**Enrollment.** Wi-Fi, the bridge address and the enrollment (`bridge_id`, `device_id`, `k_link`, `k_admin`,
+`gen`) are one versioned record, stored as a single NVS blob, so `pebble.enroll` commits everything in one
+write and replies `PEBBLE_OK {"device_id":"…","gen":3}` only after that commit. Re-sending the same `gen` with
+the same content is idempotent (a lost acknowledgement is safe to retry); a lower `gen`, or the same `gen` with
+different keys, is refused. Without `device_id` on the first enrollment the device generates one. A successful
+enrollment erases the v1 bearer token from NVS and counts as the local confirmation of a pending image.
+Secrets are wiped from memory after use and never echoed or logged. The normal way is the bridge CLI:
 
 ```sh
-cd bridge && npx tsx bin/pebble provision --port /dev/cu.usbmodem101
+cd bridge && npx tsx bin/pebble enroll --port /dev/cu.usbmodem101 [--bridge auto|host:port] [--ssid <ssid> --wifi-pass-file <path>]
 ```
 
-## Device HTTP API and OTA
+## Device HTTP API and OTA (transport v2)
 
-Once the device has Wi-Fi, it serves port 80 as `pebble-xxxx.local` (it also advertises `_agentpebble-dev._tcp`).
-Every request needs `Authorization: Bearer <device token>`.
+Once the device has Wi-Fi and is enrolled, it serves port 80 as `pebble-xxxx.local`. Every route is `POST` with
+no query string. `POST /challenge {"nonce":"<32 hex>"}` returns a single-use challenge (30 s, at most 4
+outstanding, none survive a reboot) and a MAC that authenticates the device. The real request then carries
+`Authorization: Pebble-HMAC id=…,challenge=…,sig=…`, `X-Content-SHA256`, `X-Pebble-Flags` (`-` or
+`allow-downgrade`) and an exact `Content-Length`; every reply after authentication carries `X-Pebble-MAC`.
+The formats are in `docs/protocol.md` ("HTTP management"), with shared test vectors in
+`protocol/vectors/http-v2.json` (checked on the host by `ctest --test-dir sim/build -R http_auth`).
 
-Run these from the repo root. Keep the token in a file outside the repo (mode 0600), and never paste it on a
-command line that ends up in shell history:
+| Route | Body | Effect |
+|---|---|---|
+| `/challenge` | `{"nonce":"…"}` | issues a challenge (unsigned request) |
+| `/info` | empty | health: partition, image_state, `ota` (seq, floor, validity), heap, psram, rssi, power, frames, … |
+| `/ota` | the signed app image | signed OTA (below) |
+| `/reboot` | empty | restarts (refused while an OTA runs) |
+| `/provision/ble` | empty | reboots into BLE provisioning |
+| `/debug` | `{"op":…}` | developer profile only (below) |
+
+The server handles one request per connection and one connection at a time (it is the single management
+worker), with absolute deadlines: 10 s for the headers, 5 s for small bodies, 180 s for an OTA upload, and at
+most 10 s without data. Use the bridge CLI, which signs requests and verifies the replies:
 
 ```sh
-DEV=http://pebble-xxxx.local                 # or the device IP (faster than .local lookups on macOS)
-AUTH="Authorization: Bearer $(cat /path/outside/repo/device-token)"
-
-curl -H "$AUTH" $DEV/info                     # health: partition, image_state, heap, psram, rssi, power, frames, render_ms,
-                                              # pm, pmu, audio, imu, heap_boot, coredump, crash (this boot's report)
-curl -H "$AUTH" --data-binary @firmware/build/agentpebble.bin $DEV/ota
-curl -H "$AUTH" -X POST $DEV/reboot
-curl -H "$AUTH" $DEV/bench                    # development: redraw benchmark (takes ~9 s)
-curl -H "$AUTH" -X POST $DEV/provision/ble    # reboot into BLE provisioning (see below)
+cd bridge && bin/pebble ota <device ip>        # also: bin/pebble info / reboot
 ```
 
-The full OTA loop is `idf.py build`, then the `curl ... /ota` above. While the running image is still
-`pending_verify` (no bridge `hello` yet and under 60 s of uptime), `POST /ota` fails with
-`ESP_ERR_OTA_ROLLBACK_INVALID_STATE`, so wait for `valid` between back-to-back updates. The device replies when the image is
-written, reboots, and answers `GET /info` again about 7 s later. Check `"fw"`, `"partition"` and
-`"image_state"` (first `pending_verify`, then `valid`).
+**OTA order.** The device streams exactly the signed `Content-Length` into the inactive slot while hashing,
+requires the signed SHA-256, then calls `esp_ota_end` (RSA-PSS-3072 against the running app's key), requires
+`esp_image_verify` to report exactly the uploaded length, then checks `board_id` and the version floor from
+the verified slot's descriptor, and only then switches the boot slot, replies and reboots. The floor is
+`max(running seq, NVS floor)`; `allow-downgrade` is honoured only by developer-profile builds.
 
-You can also run `bridge/bin/pebble ota <host>`. `POST /ota` checks that the image is an `agentpebble` app,
-erases the image size in the next OTA slot (`ota_0` or `ota_1`), streams the image into it, and lets
-`esp_ota_end` verify the image and its SHA-256. It then switches the boot slot, replies
-`{"ok":true,"partition":…,"bytes":…,"ms":…}` and reboots. During the upload the screen shows progress.
-
-**Rollback:** a new image boots as `pending_verify` (shown as `image_state` in `GET /info`). It marks itself
-valid after the bridge `hello`, or after 60 s of uptime. If it crashes or resets before then, the bootloader
-returns to the previous image. To test this, build an image that aborts 5 s after boot and OTA it. The
-device should come back on the previous version:
-
-```sh
-idf.py -B build-rb -DPEBBLE_ROLLBACK_TEST=1 -DPROJECT_VER=0.0.0-rollbacktest build
-curl -H "$AUTH" --data-binary @build-rb/agentpebble.bin $DEV/ota   # then GET /info: old fw, image_state valid
-``` Anti-rollback, secure boot and flash encryption are **off** and must stay off on
-development boards, because they burn eFuses irreversibly.
+**Image validity.** A new image boots `pending_verify`. It is marked valid after 30 s of sustained local health
+(the UI loop running, internal heap above 10 KB with a 4 KB block) **and** either a v2 bridge session (a hello
+with the enrolled `bridge_id`) or a local confirmation (`pebble.confirm` or `pebble.enroll` over USB). Only
+then does the NVS version floor advance. If the image is still unhealthy at 120 s it rolls back; a healthy but
+unconfirmed image stays pending, and the next reboot returns to the previous slot. `/info` reports the result
+under `ota.validity`. To test the rollback path, build an image that aborts 5 s after boot:
+`idf.py -B build-rb -DPEBBLE_ROLLBACK_TEST=1 -DPEBBLE_PROFILE=dev -DPEBBLE_SIGNING_KEY=… build` and OTA it.
 
 ## BLE provisioning
 
 `main/pebble_ble_prov.c` implements the BLE flow in `docs/provisioning.md` with `espressif/network_provisioning`
-(NimBLE, security 1, a random 6-digit PIN on the screen, and the custom endpoint `pebble-token`). It runs
+(NimBLE, security 1, a random 6-digit PIN on the screen). **BLE sets Wi-Fi only**: the former custom
+endpoint `pebble-token` is disabled (transport v2, R3), because a 6-digit PoP can be guessed offline. It runs
 automatically when no SSID is stored, and on demand through `POST /provision/ble` or `pebble.ble`. It stops
 after success, or after 10 minutes.
 
@@ -134,7 +175,7 @@ and the controller, and the BT RAM is released too. The bridge WebSocket waits w
 would not fit in internal RAM. `sdkconfig.defaults` keeps NimBLE lean (one connection, peripheral only, host
 memory in PSRAM, controller code out of IRAM with `CONFIG_BT_CTRL_RUN_IN_FLASH_ONLY`).
 
-Measured on ws_amoled_175c (internal free bytes, `GET /info` `heap` and `ble.heap`):
+Measured on ws_amoled_175c (internal free bytes, `/info` `heap` and `ble.heap`):
 
 | | Internal free |
 |---|---|
@@ -150,24 +191,16 @@ The image grows by about 305 KB (1,775,024 to 2,087,264 bytes). Static internal 
 
 **Testing from a Mac without a phone.** `esp_prov.py` from ESP-IDF talks BLE through `bleak`. Install it in a
 virtualenv (`pip install bleak protobuf cryptography`) and set `IDF_PATH`. The first scan prompts for
-Bluetooth permission for the terminal app. Read the PIN from the screen, or from `GET /info` (`ble.pin`):
+Bluetooth permission for the terminal app. Read the PIN from the screen, or from `/info` (`ble.pin`):
 
 ```sh
-curl -H "$AUTH" -X POST $DEV/provision/ble            # or let a device without Wi-Fi start by itself
+# pebble.ble over USB, a signed POST /provision/ble, or no Wi-Fi stored: reboots into provisioning
 python $IDF_PATH/tools/esp_prov/esp_prov.py --transport ble --service_name PROV_pebble-xxxx \
     --sec_ver 1                                       # prompts for the PIN; scans, then prompts for SSID and password
 ```
 
-`esp_prov.py` only knows the standard endpoints, plus `custom-data`. `tools/ble_prov.py` reuses its modules
-and also calls `pebble-token`. It reads the PIN from `GET /info`, so it needs the device token, and it takes all
-secrets from files. Run it from the repo root:
-
-```sh
-export IDF_PATH=~/esp/esp-idf PEBBLE_DEV=<device ip> PEBBLE_TOKEN_FILE=/path/outside/repo/device-token
-python firmware/tools/ble_prov.py --trigger --checks       # session + pebble-token (resends the same token and bridge)
-PEBBLE_WIFI_ENV=/path/outside/repo/wifi.env \
-    python firmware/tools/ble_prov.py --trigger --wifi     # also Wi-Fi (WIFI_SSID=/WIFI_PASS= lines), then waits for the bridge
-```
+`tools/ble_prov.py` predates transport v2: it reads the PIN through the v1 `GET /info` and calls the removed
+`pebble-token` endpoint, so it no longer works as is.
 
 Without `--wifi`, the session stays open until the 10-minute timeout. The Espressif **ESP BLE Provisioning** app
 (iOS and Android) works too: choose BLE, pick `PROV_pebble-xxxx`, and enter the PIN. It sets Wi-Fi only.
@@ -177,26 +210,33 @@ The screen shows provisioning as the app state `PEBBLE_CONN_PROVISIONING`, with 
 same on-demand path as `POST /provision/ble`. At boot and after every session, the firmware erases the copy of
 the credentials that the provisioning manager writes into the Wi-Fi driver's own NVS.
 
-## Development endpoints (`CONFIG_PEBBLE_DEBUG_ENDPOINTS`)
+## Development endpoints (developer profile)
 
-`CONFIG_PEBBLE_DEBUG_ENDPOINTS` (menu "AgentPebble", **default on for now**) adds these endpoints. They need the
-same bearer token as every other endpoint. Turn the option off for release builds
-(`CONFIG_PEBBLE_DEBUG_ENDPOINTS=n` in `sdkconfig.defaults`).
+`CONFIG_PEBBLE_DEBUG_ENDPOINTS` is **off by default** (R7). The developer profile turns it on, together with
+`CONFIG_PEBBLE_ALLOW_DOWNGRADE`:
 
 ```sh
-curl -H "$AUTH" -X POST "$DEV/debug/crash?kind=panic"       # or abort | wdt (interrupt watchdog); the device reboots
-curl -H "$AUTH" -X POST "$DEV/debug/sound?cue=done"         # or attention | error
-curl -H "$AUTH" -X POST "$DEV/debug/wake"                   # the call a pick-up makes: pebble_app_on_wake(PICKUP)
-curl -H "$AUTH" "$DEV/debug/kv?key=volume"                  # read an app setting (NVS namespace "app")
-curl -H "$AUTH" -X POST "$DEV/debug/kv?key=volume&value=40" # write one (the bridge `settings` frame normally does this)
-curl -H "$AUTH" -X POST "$DEV/debug/reg?dev=imu&reg=0x08"   # read (and with &val=0x01 write) a QMI8658 register
+idf.py -B build-dev -DPEBBLE_PROFILE=dev -DPEBBLE_SIGNING_KEY=$HOME/.config/agentpebble/signing/dev-rsa3072.pem build
 ```
+
+It adds one signed route, `POST /debug`, whose JSON body selects the operation:
+
+| Body | Effect |
+|---|---|
+| `{"op":"crash","kind":"panic\|abort\|wdt"}` | crash on purpose to test crash reports |
+| `{"op":"sound","cue":"done\|attention\|error"}` | play a cue through the HAL |
+| `{"op":"wake"}` | the call a pick-up makes: `pebble_app_on_wake(PICKUP)` |
+| `{"op":"kv","key":"volume"}` / `{"op":"kv","key":"volume","value":"40"}` | read / write an app setting |
+| `{"op":"ptt","ms":5000}` / `{"op":"ptt","state":"down\|up"}` | push-to-talk (the whole app voice path) |
+| `{"op":"bridge","value":"host:port\|auto"}` | point the device at another bridge (persisted) |
+| `{"op":"bench"}` | full-screen and 120x120 redraw rate (about 9 s) |
 
 ## Board features (ws_amoled_175c)
 
-`GET /info` adds `pm` (panel on/off, total panel-off time), `pmu` (VBAT, VBUS and VSYS in mV, PWR-key registers),
-`audio` (volume, cues played, internal RAM used), `imu` (last sample in g, tilt from the rest position, wakes) and
-`heap_boot` (internal free RAM at four boot stages).
+`/info` adds `pm` (panel on/off, total panel-off time), `pmu` (VBAT, VBUS and VSYS in mV, PWR-key registers),
+`audio` (volume, cues played, internal RAM used, plus `mic` and `stream` counters, see "Voice audio"), `imu` (last
+sample in g, tilt from the rest position, wakes), `ws_bin` (binary WebSocket frames and bytes sent/received, sends
+dropped, free TX queue slots) and `heap_boot` (internal free RAM at four boot stages).
 
 **Settings.** The app persists `settings` through `hal->kv_set` into NVS namespace `app` (string values, keys of
 at most 15 bytes). `kv_get("device_id")` is read-only and derived from the Wi-Fi MAC. The board reads two keys
@@ -206,7 +246,7 @@ itself: `volume` (0–100, default 60, 0 = silent) and `pickup_wake` (`1`/`0` or
 backtrace addresses, the task name and the core in RTC no-init memory. If the next boot's reset reason is a
 panic, interrupt or task watchdog, or brownout (the task watchdog only logs by default and does not reset), `hal->crash_report()` returns one protocol v1.1 `crash` frame
 (`reason`, `fw`, `pc`, `bt`, `task`, `at` = boot time once the clock is valid), and the app sends it after
-`hello`. A brownout frame has no PC. `GET /info` shows the frame as `crash` (with `sent`). Decode addresses with
+`hello`. A brownout frame has no PC. `/info` shows the frame as `crash` (with `sent`). Decode addresses with
 `xtensa-esp32s3-elf-addr2line -pfiaC -e build/agentpebble.elf <pc> <bt…>` against the matching ELF. The ELF core dump
 to flash is disabled: on an interrupt-watchdog panic, writing it faulted in `xthal_window_spill` ("Re-entered core
 dump!"), while the RTC record worked for panic, abort and watchdog alike. A nested panic like that one is reported
@@ -214,9 +254,42 @@ as `nested`/`nested_pc`.
 
 **Audio cues.** The ES8311 codec and the NS4150B amplifier (PA enable on GPIO46) play three procedurally
 synthesised FM cues, 16 kHz mono, each under 400 ms: `done` (rising C6–G6), `attention` (A6–E6–A6 pulses) and
-`error` (falling A5–D#5 tritone). They are rendered into PSRAM at boot. An audio task plays them from a queue, so
-`play_sound()` never blocks. The codec is opened per cue and closed afterwards, which mutes the DAC, drops the PA
-enable and stops the I2S clocks. Only the I2S TX channel exists (the microphones are not used yet).
+`error` (falling A5–D#5 tritone). They are rendered into PSRAM at boot. The audio task plays them from a queue, so
+`play_sound()` never blocks. A codec is opened per job and closed afterwards, which mutes the DAC, drops the PA
+enable, powers the ADC down and stops the I2S clocks.
+
+**Voice audio (protocol v1.2).** `board_audio.c` also implements `hal->mic_capture`, `mic_level` and
+`audio_stream`. I2S0 is one full-duplex pair (TX → ES8311, RX ← ES7210, same BCLK/WS), but only one direction runs
+at a time: one task (stack in PSRAM) runs one job from its queue: a cue, a stream, or the mic. Starting the mic
+stops a stream; cues are dropped while either runs.
+
+- **Mic:** ES7210 MIC1/MIC2 (the two MEMS mics, I2S left/right) at 16 kHz, PGA 30 dB, a 100 Hz high-pass
+  (biquad), the two channels mixed (one alone if the other is 30 dB weaker, i.e. dead), +12 dB digital gain with
+  a clip counter, the first 100 ms dropped (ADC and filter settling), then 40 ms frames (1280 bytes PCM16 LE).
+  The frames go to `pebble_bridge_send_bin`, which queues them in PSRAM in the same FIFO as the text frames, so
+  voice.start → PCM → voice.end stay in order; `mic_capture(false)` returns once the last frame is queued.
+  `mic_level` is the frame RMS mapped from -60..-10 dBFS to 0..100, fast attack, slow release. Tuning keys (NVS
+  `app`, read at each start): `mic_ch` (0 auto, 1 left, 2 right), `mic_pga` (0–37 dB), `mic_gain` (-12..30 dB).
+- **Stream:** binary frames from the bridge go to `pebble_board_audio_rx()` and into a 128 KB PSRAM ring
+  (4 s at 16 kHz), but only between `audio_stream(true, rate)` and `audio_stream(false, …)`; otherwise they are
+  dropped (`stream.dropped`). Playback starts at 200 ms buffered (or 1.5 s, or at the end), with a 5 ms fade-in,
+  15 ms of lead silence for the amplifier and an 80 ms silent tail before the close. After an underrun it
+  rebuffers 100 ms. If the bridge sends faster than real time and the ring fills, the WebSocket task waits (up to
+  400 ms per piece) so TCP pushes back; only then is audio dropped (`stream.overflow`). `audio_stream(false, 0)`
+  plays out what is buffered; `audio_stream(false, 1)` drops it (the user closed the card). Volume is kv `volume`;
+  0 discards the stream silently.
+- **Counters** (`GET /info` `audio`): `mic` {captures, frames, drops, ms, first_ms, ch, rms_l_db, rms_r_db, rms_db,
+  peak_db, clips, rx_ovf, errors}; `stream` {rx, streams, bytes_in, dropped, overflow, underruns, dma_underflow,
+  played_ms, first_ms}.
+
+Measured on the board (fw 0.2.x + voice, against a test bridge on the LAN):
+
+| | |
+|---|---|
+| Capture | 16 kHz mono PCM16, 40 ms frames, average arrival gap 39.9 ms (max 131–145 ms Wi-Fi jitter), 0 drops, 0 I2S RX overflows, no all-zero 20 ms windows over 5 s captures; first frame 146 ms after start (100 ms settling + one frame) |
+| Levels | quiet room: each raw channel about -72 dBFS, output about -63 dBFS; nearby speech: -24 to -32 dBFS RMS, peaks to -3 dBFS, no clipping |
+| Playback | 3.8 s TTS paced by the bridge: 0 underruns, 0 DMA underflows, started 33 ms after `audio.start` (200 ms jitter buffer + 64 ms DMA). 9.3 s clip sent as one burst: back-pressure, 0 overflow, all played |
+| Internal RAM | audio init 6.5 KB (RX DMA added, task stack moved to PSRAM); static RAM about 2.4 KB more (voice model and UI). Free with a bridge connected: about 36 KB idle, 32 KB while recording (minimum 29 KB), 34 KB while playing |
 
 **Pick-up wake.** The QMI8658 accelerometer runs alone at 31 Hz, and an LVGL timer polls it at
 25 Hz. A wake fires when the gravity vector tilts more than 28° from its rest direction for about 120 ms. The rest
@@ -245,31 +318,39 @@ with an `ls.defaults` containing `CONFIG_PEBBLE_LIGHT_SLEEP=y`, `CONFIG_ESP_SLEE
 **Time.** SNTP (`pool.ntp.org`) and the bridge's `hello`/`ping` `now` both set the UTC system clock, and
 `hal->epoch_s()` returns UTC. The firmware never sets `TZ`. The app applies `utc_offset` itself.
 
-## Bridge connection
+## Bridge connection (transport v2)
 
-The device connects to `ws://<bridge>:8787/device` (the path comes from the mDNS TXT `path`) with its bearer
-token. It finds the bridge through the mDNS service `_agentpebble._tcp`, or uses the configured `host:port`.
-It sends `hello` on connect, answers `ping` with `pong`, sends `status` every 60 s, and forwards warning and
-error log lines as `log` frames (at most 5 in a burst, then 1 every 2 s). If no frame arrives for 45 s, it
-reconnects with backoff (1, 2, 4 … 30 s). A 401 shows "re-pair" on the screen, and the device retries every
-60 s. Frames up to 32 KiB are reassembled before the app core sees them, under the LVGL lock. The app core
-produces `hello`, `pong`, `status`, `ack` and `focus` itself. The platform adds only the rate-limited `log`
-frames, the clock from `hello`/`ping`, and the rollback handshake.
+The device connects to `wss://<bridge>:8787/device` (the path comes from the mDNS TXT `path`) with TLS 1.2,
+cipher `ECDHE-PSK-CHACHA20-POLY1305` only, no certificate and no resumption. The PSK identity is the
+enrolled `device_id` (hex) and the PSK is `k_link`; there is no Authorization header. It finds the bridge
+through the mDNS service `_agentpebble._tcp`, or uses the configured `host:port`. Nothing from the bridge
+reaches the app core until the bridge `hello` carries the enrolled `bridge_id`; any other `bridge_id` closes
+the session. The device `hello` adds `device_id`, `gen` and `"tv":2`.
+
+It answers `ping` with `pong`, sends `status` every 60 s, and forwards warning and error log lines as `log`
+frames (at most 5 in a burst, then 1 every 2 s). If no frame arrives for 45 s, it reconnects with backoff
+(1, 2, 4 … 30 s). A failed TLS handshake or WS upgrade (wrong or revoked key) looks like an alert or a reset;
+after 3 in a row with an unchanged config the screen shows "re-pair" and the device retries every 60 s. A
+device that is not enrolled shows "pair over USB". mbedTLS allocates in PSRAM with dynamic buffers
+(`docs/research/tls-psk-spike.md`).
 
 ### Test server (no bridge needed)
 
-`tools/ws_test_server.mjs` accepts the device with a bearer token, sends `hello` and a `state` with invented
-tasks, pings every 15 s, and prints every frame the device sends. Run it from the repo root (it reuses
-`bridge/node_modules`, so run `cd bridge && npm install` once):
+`tools/ws_test_server.mjs` speaks the v1 bearer transport and no longer matches the firmware. For v2, run the
+bridge itself, or the spike's TLS-PSK server described in `docs/research/tls-psk-spike.md`.
 
-```sh
-node firmware/tools/ws_test_server.mjs --token-file /path/outside/repo/device-token --tasks 3 [--attention]
-dns-sd -R pebbletest _agentpebble._tcp local 8787 v=1 path=/device    # macOS: advertise it for bridge "auto"
-```
+## Recovery
 
-A wrong token shows `REJECTED (401)`. The device then shows "re-pair" and retries every 60 s.
+- **Lost or changed keys, "re-pair" on screen:** run `pebble enroll` again over USB. The bridge stages a higher
+  `gen`; the device commits it and the bridge promotes it after `PEBBLE_OK`.
+- **Image never confirmed:** a healthy image without a v2 session stays `pending_verify`; `pebble.confirm` over
+  USB confirms it, or a reboot returns to the previous slot.
+- **Wrong signing key, downgrade on a release build, or a v1 image after rollback:** install over USB
+  (`idf.py flash`). A rollback into a v1 image is a legacy state (R1): it needs the v1 token, which enrollment
+  erased, so re-flash the current firmware and enroll.
+- **Physical loss:** NVS is not encrypted (R10). Revoke the device on the bridge and rotate the Wi-Fi password.
 
-## Restore the factory firmware
+### Restore the factory firmware
 
 Make a full backup before you flash the board for the first time:
 
@@ -323,10 +404,9 @@ chip. `pebble.selftest` checks reads and writes above 16 MB.
 - LVGL's heap is in PSRAM (`LV_STDLIB_CUSTOM`, see `main/pebble_lv_mem.c` and the `ESP_PLATFORM` block in
   `config/lv_conf.h`), because small LVGL allocations would otherwise use up internal RAM. Code and rodata run from
   PSRAM (`CONFIG_SPIRAM_XIP_FROM_PSRAM`). Wi-Fi code is kept out of IRAM, and its static buffers are trimmed.
-- `GET /bench` (or `pebble.bench`) measures full-screen and 120x120 redraw rates through the normal LVGL
-  task. Rates are capped at about 66 fps by `LV_DEF_REFR_PERIOD`. `GET /info` reports `frames` and `render_ms`
-  (totals since boot). Sample them twice to get the live frame rate and the render cost per frame:
-
-```sh
-for i in 1 2; do curl -s -H "$AUTH" $DEV/info | grep -o '"frames":[0-9]*,"render_ms":[0-9]*'; sleep 5; done
-```
+- `pebble.bench` (or `/debug {"op":"bench"}` in the developer profile) measures full-screen and 120x120
+  redraw rates through the normal LVGL task. Rates are capped at about 66 fps by `LV_DEF_REFR_PERIOD`.
+  `/info` reports `frames` and `render_ms` (totals since boot); sample it twice for the live frame rate.
+- The app core's model and decode scratch (`PA_EXT_BSS`, about 40 KB) are in PSRAM
+  (`CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY`). Static internal RAM (DIRAM) is 122 KB with transport v2,
+  against 180 KB for the TLS spike image.

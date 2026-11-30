@@ -1,12 +1,11 @@
 import { createCipheriv, createHash, createPrivateKey, createPublicKey, diffieHellman } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { provisionBle } from "../src/cli/provision-ble.js";
 import { connectProvisioningGatt } from "../src/cli/provision-gatt.js";
-import { DeviceRegistry } from "../src/device/registry.js";
 
 const noble = vi.hoisted(() => ({ adapter: {} }));
 vi.mock("@stoprocent/noble", () => ({
@@ -21,7 +20,6 @@ vi.mock("@stoprocent/noble", () => ({
 const hex = (value: string) => Buffer.from(value, "hex");
 const DEVICE = "pebble-a1b2";
 const PIN = "001234";
-const OLD_TOKEN = "f".repeat(64);
 const KEY_PREFIX = hex("302a300506032b656e032100");
 const deviceKey = createPrivateKey({
   key: hex("302e020100300506032b656e042204205dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb"),
@@ -43,13 +41,12 @@ function mockAdapter(peripherals: unknown[]) {
   return adapter;
 }
 
-type DeviceBehavior = "connected" | "auth-error" | "lost-ack" | "rejected";
+type DeviceBehavior = "connected" | "auth-error";
 
-function mockPebble(registry: DeviceRegistry, behavior: DeviceBehavior) {
+function mockPebble(behavior: DeviceBehavior) {
   let clientPublic: Buffer;
   let cipher: ReturnType<typeof createCipheriv>;
   let step = 0;
-  let token = "";
   const requests: string[] = [];
   const config = [
     ["080262150a05436166c3a9120c6578616d706c652d70617373", "08036a00"],
@@ -79,18 +76,7 @@ function mockPebble(registry: DeviceRegistry, behavior: DeviceBehavior) {
         expect(cipher.update(data.subarray(11))).toEqual(devicePublic);
         return Buffer.concat([hex("10015a270803ba01221a20"), cipher.update(clientPublic)]);
       }
-      case "pebble-token": {
-        const payload = JSON.parse(cipher.update(data).toString());
-        token = payload.token;
-        expect(payload).toEqual({ token: expect.stringMatching(/^[0-9a-f]{64}$/u), bridge: "auto" });
-        expect(token).not.toBe(OLD_TOKEN);
-        expect(registry.read().get(DEVICE)).toMatchObject({ token: OLD_TOKEN, pendingToken: token });
-        if (behavior === "lost-ack") throw new Error("link lost");
-        const reply = behavior === "rejected" ? { ok: false } : { ok: true, device: DEVICE };
-        return cipher.update(Buffer.from(JSON.stringify(reply)));
-      }
       case "prov-config": {
-        expect(registry.read().get(DEVICE)).toMatchObject({ token, pendingToken: undefined });
         const [command, reply] = config[step++]!;
         expect(cipher.update(data)).toEqual(hex(command));
         return cipher.update(hex(reply));
@@ -123,21 +109,15 @@ function mockPebble(registry: DeviceRegistry, behavior: DeviceBehavior) {
     }],
   };
   const adapter = mockAdapter([peripheral]);
-  return { adapter, peripheral, requests, token: () => token };
+  return { adapter, peripheral, requests };
 }
 
 describe("BLE provisioning", () => {
   let dir: string;
-  let registry: DeviceRegistry;
-  let options: Parameters<typeof provisionBle>[1];
+  let options: Parameters<typeof provisionBle>[0];
 
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), "pebble-ble-"));
-    registry = new DeviceRegistry(dir);
-    await registry.provisioning(async (devices, save) => {
-      devices.set(DEVICE, { token: OLD_TOKEN, board: "test-board", host: "192.0.2.2" });
-      save();
-    });
     options = { ssid: "Café", device: DEVICE, pinFile: join(dir, "pin"), wifiPassFile: join(dir, "password") };
     writeFileSync(options.pinFile!, `${PIN}\n`, { mode: 0o600 });
     writeFileSync(options.wifiPassFile!, "example-pass\r\n", { mode: 0o600 });
@@ -151,44 +131,22 @@ describe("BLE provisioning", () => {
   });
 
   it("discovers GATT endpoints, pairs, applies Wi-Fi, and polls until connected", async () => {
-    const mock = mockPebble(registry, "connected");
-    await expect(provisionBle(registry, options)).resolves.toBe(DEVICE);
+    const mock = mockPebble("connected");
+    await expect(provisionBle(options)).resolves.toBe(DEVICE);
     expect(mock.requests).toEqual([
-      "proto-ver", "prov-session", "prov-session", "pebble-token",
+      "proto-ver", "prov-session", "prov-session",
       "prov-config", "prov-config", "prov-config", "prov-config",
     ]);
     expect(mock.adapter.stopScanningAsync).toHaveBeenCalledOnce();
     expect(mock.peripheral.disconnectAsync).toHaveBeenCalledOnce();
     expect(mock.adapter.stop).toHaveBeenCalledOnce();
-    expect(registry.read().get(DEVICE)).toMatchObject({ token: mock.token(), board: "test-board", host: "192.0.2.4" });
-    expect(statSync(join(dir, "devices.json")).mode & 0o777).toBe(0o600);
   });
 
-  it("keeps the acknowledged token when Wi-Fi authentication fails", async () => {
-    const mock = mockPebble(registry, "auth-error");
+  it("closes GATT when Wi-Fi authentication fails", async () => {
+    const mock = mockPebble("auth-error");
     vi.stubEnv("PEBBLE_WIFI_PASS", "example-pass");
-    await expect(provisionBle(registry, { ...options, wifiPassFile: undefined })).rejects.toThrow("authenticate to Wi-Fi");
-    expect(registry.read().get(DEVICE)).toMatchObject({ token: mock.token(), pendingToken: undefined });
+    await expect(provisionBle({ ...options, wifiPassFile: undefined })).rejects.toThrow("authenticate to Wi-Fi");
     expect(mock.peripheral.disconnectAsync).toHaveBeenCalledOnce();
-  });
-
-  it("retains both tokens on a lost acknowledgement and reuses the pending token on retry", async () => {
-    const first = mockPebble(registry, "lost-ack");
-    await expect(provisionBle(registry, options)).rejects.toThrow("exchanging pebble-token data");
-    expect(registry.authenticate(`Bearer ${OLD_TOKEN}`)).toBe(DEVICE);
-    expect(registry.authenticate(`Bearer ${first.token()}`)).toBe(DEVICE);
-
-    const retry = mockPebble(registry, "auth-error");
-    await expect(provisionBle(registry, options)).rejects.toThrow("authenticate to Wi-Fi");
-    expect(retry.token()).toBe(first.token());
-    expect(registry.read().get(DEVICE)).toMatchObject({ token: first.token(), pendingToken: undefined });
-  });
-
-  it("restores the registry after an explicit token rejection", async () => {
-    const mock = mockPebble(registry, "rejected");
-    await expect(provisionBle(registry, options)).rejects.toThrow("rejected its bridge settings");
-    expect(mock.requests).not.toContain("prov-config");
-    expect(registry.read().get(DEVICE)).toMatchObject({ token: OLD_TOKEN, pendingToken: undefined });
   });
 
   it("does not pick a device automatically when several Pebbles advertise", async () => {

@@ -131,6 +131,13 @@ void pa_overlay_create(void)
     lv_label_set_long_mode(O.text, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_set_style_max_height(O.text, lv_font_get_line_height(xf) * 3, 0);
 
+    /* v2 request.detail under the summary (approval/input cards only). */
+    O.det = pa_label(col, L->f_tiny, PA_C_TEXT2);
+    lv_obj_set_width(O.det, tw);
+    lv_obj_set_style_text_align(O.det, L->round ? LV_TEXT_ALIGN_CENTER : LV_TEXT_ALIGN_LEFT, 0);
+    lv_label_set_long_mode(O.det, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_add_flag(O.det, LV_OBJ_FLAG_HIDDEN);
+
     O.ro_hint = pa_label(col, L->f_tiny, PA_C_TEXT3);
     pa_label_set(O.ro_hint, "Respond on your computer");
     lv_obj_add_flag(O.ro_hint, LV_OBJ_FLAG_HIDDEN);
@@ -250,6 +257,14 @@ static void bind_resp(void)
     bool att = O.cur.kind == PA_NK_NEEDS_APPROVAL || O.cur.kind == PA_NK_NEEDS_INPUT;
     bool shown = pa_resp_ui_bind(&O.resp, (t && (att || R_OK_FOR(t))) ? t : NULL);
     pa_show(O.ro_hint, att && !shown && t && t->req_kind != PA_REQ_NONE);
+    /* With request context (v2), the card shows the redacted summary and detail, not the toast text. */
+    bool ctx = att && t && t->req_kind != PA_REQ_NONE && t->req_summary[0];
+    pa_label_set(O.text, ctx ? t->req_summary : O.cur.text);
+    bool det = ctx && t->req_detail[0];
+    pa_show(O.det, det);
+    pa_label_set(O.det, det ? t->req_detail : "");
+    int det_lines = !shown ? 3 : L->round ? 2 : 1; /* rect: the answer row needs the room */
+    lv_obj_set_style_max_height(O.det, lv_font_get_line_height(L->f_tiny) * det_lines, 0);
     if (L->round) {
         pa_show(O.wrap, !shown);
         lv_obj_set_style_max_height(O.text, lv_font_get_line_height(L->f_mid) * (shown ? 2 : 3), 0);

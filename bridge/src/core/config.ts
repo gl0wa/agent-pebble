@@ -1,8 +1,9 @@
-import { readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { CliError, prepareConfig, writePrivateFile } from "../config.js";
+import { CliError, prepareConfig, readPrivateFile, writePrivateFile } from "../config.js";
 import { PROVIDERS, SOURCES } from "../adapters/standalone/events.js";
 import { parseT3Url } from "../adapters/t3/rpc.js";
+import { WHISPER_MODELS } from "../voice/whisper.js";
+import type { WhisperModel } from "../voice/whisper.js";
 import { DEVICE_PORT, integer, NOTICE_KINDS, record } from "./protocol.js";
 import type { DeviceSettings, Notice } from "./protocol.js";
 
@@ -17,23 +18,26 @@ export interface EnvironmentConfig {
 export interface AdaptersConfig {
   claude: boolean;
   codex: boolean;
+  t3Linked: boolean;
   port: number;
   idleSeconds: number;
   expireSeconds: number;
   dedupT3: boolean;
 }
 
-interface BridgeConfig {
+export interface BridgeConfig {
   environments: EnvironmentConfig[];
   adapters: AdaptersConfig;
+  quotas: { codexAppServer?: boolean };
   device: Omit<DeviceSettings, "quiet_start" | "quiet_end"> & { quiet_start: string; quiet_end: string };
   notifications: Notice["kind"][];
   respond: { enabled: boolean };
+  voice: { enabled: boolean; model: WhisperModel; language: string };
 }
 
 export const DEFAULT_ENVIRONMENT: EnvironmentConfig = { id: "t3", name: "T3 Code", kind: "t3" };
 const DEFAULT_ADAPTERS: AdaptersConfig = {
-  claude: false, codex: false, port: 8789, idleSeconds: 120, expireSeconds: 3600, dedupT3: true,
+  claude: false, codex: false, t3Linked: false, port: 8789, idleSeconds: 120, expireSeconds: 3600, dedupT3: true,
 };
 const DEFAULT_DEVICE: BridgeConfig["device"] = {
   sound: true, volume: 60, quiet_start: "00:00", quiet_end: "00:00",
@@ -55,7 +59,7 @@ const ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,15}$/u;
 const CLOCK = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/u;
 
 export function validateConfig(value: unknown): BridgeConfig {
-  const raw = object(value, ["environments", "adapters", "device", "notifications", "respond"], "config");
+  const raw = object(value, ["environments", "adapters", "quotas", "device", "notifications", "respond", "voice"], "config");
   const listed = raw.environments === undefined ? [DEFAULT_ENVIRONMENT] : raw.environments;
   if (!Array.isArray(listed) || listed.length > 8) invalid("environments");
   const ids = new Set<string>();
@@ -81,7 +85,7 @@ export function validateConfig(value: unknown): BridgeConfig {
 
   const adapters = { ...DEFAULT_ADAPTERS };
   const adapterSettings = object(raw.adapters, Object.keys(adapters), "adapters");
-  for (const key of [...PROVIDERS, "dedupT3"] as const) {
+  for (const key of [...PROVIDERS, "t3Linked", "dedupT3"] as const) {
     const value = adapterSettings[key];
     if (value === undefined) continue;
     if (typeof value !== "boolean") invalid(`adapters.${key}`);
@@ -100,6 +104,9 @@ export function validateConfig(value: unknown): BridgeConfig {
   const standalone = PROVIDERS.filter((provider) => adapters[provider]);
   if (environments.length + standalone.length > 8) invalid("adapters (at most eight environments total)");
   if (standalone.some((provider) => ids.has(SOURCES[provider].id))) invalid("environments.id (used by a standalone adapter)");
+
+  const { codexAppServer } = object(raw.quotas, ["codexAppServer"], "quotas");
+  if (codexAppServer !== undefined && typeof codexAppServer !== "boolean") invalid("quotas.codexAppServer");
 
   const device = { ...DEFAULT_DEVICE };
   const settings = object(raw.device, Object.keys(device), "device");
@@ -127,7 +134,16 @@ export function validateConfig(value: unknown): BridgeConfig {
   if (!Array.isArray(notifications) || notifications.some((kind) => !NOTICE_KINDS.includes(kind))) invalid("notifications");
   const { enabled = false } = object(raw.respond, ["enabled"], "respond");
   if (typeof enabled !== "boolean") invalid("respond.enabled");
-  return { environments, adapters, device, notifications: [...new Set(notifications)], respond: { enabled } };
+  const { enabled: voiceEnabled = false, model = "base.en", language = "en" } =
+    object(raw.voice, ["enabled", "model", "language"], "voice");
+  if (typeof voiceEnabled !== "boolean") invalid("voice.enabled");
+  if (typeof model !== "string" || !Object.hasOwn(WHISPER_MODELS, model)) invalid("voice.model");
+  if (typeof language !== "string" || !/^(?:[a-z]{2,3}|auto)$/u.test(language) ||
+      (model.endsWith(".en") && language !== "en")) invalid("voice.language");
+  return {
+    environments, adapters, quotas: { codexAppServer }, device, notifications: [...new Set(notifications)], respond: { enabled },
+    voice: { enabled: voiceEnabled, model: model as WhisperModel, language },
+  };
 }
 
 export function settingsForDevice(device: BridgeConfig["device"]): DeviceSettings {
@@ -142,7 +158,7 @@ export function configPath(dir: string): string {
 export function readConfig(dir: string): BridgeConfig {
   let json: string;
   try {
-    json = readFileSync(configPath(dir), "utf8");
+    json = readPrivateFile(configPath(dir), 64 * 1024);
   } catch (error) {
     if (record(error).code === "ENOENT") return validateConfig({});
     throw new CliError("Could not read config.json");

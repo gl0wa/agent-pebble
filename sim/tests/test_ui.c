@@ -255,7 +255,8 @@ static void test_ambient(void)
 
 #define TASK_OPTS                                                                                         \
     "{\"t\":\"state\",\"seq\":1,\"tasks\":[{\"id\":\"t_r01\",\"title\":\"Flash\",\"phase\":\"waiting_approval\"," \
-    "\"request\":{\"id\":\"r_o1\",\"kind\":\"approval\",\"summary\":\"Run x\",\"options\":["                     \
+    "\"request\":{\"id\":\"r_o1\",\"kind\":\"approval\",\"summary\":\"Run x\",\"detail\":\"x in repo\","     \
+    "\"offer\":\"a1b2c3d4e5f60718293a4b5c6d7e8f90\",\"options\":["                                                       \
     "{\"id\":\"accept\",\"label\":\"Approve\"},{\"id\":\"decline\",\"label\":\"Deny\"}]}}]}"
 
 static void test_respond(const char *board)
@@ -278,7 +279,8 @@ static void test_respond(const char *board)
     /* Holding past 1.2 s sends exactly one respond. */
     uint32_t hap = hal_sim_haptic_count();
     CHECK(hold_option(1, 1400));
-    CHECK(sent("{\"t\":\"respond\",\"task\":\"t_r01\",\"request\":\"r_o1\",\"option\":\"decline\"}"));
+    CHECK(sent("{\"t\":\"respond\",\"task\":\"t_r01\",\"request\":\"r_o1\",\"option\":\"decline\","
+               "\"offer\":\"a1b2c3d4e5f60718293a4b5c6d7e8f90\"}"));
     CHECK(strstr(strstr(hal_sim_tx_log(), "\"respond\"") + 1, "\"respond\"") == NULL);
     CHECK(hal_sim_haptic_count() >= hap + 2); /* tick at press + confirm */
     CHECK(g_pa.resp.state == PA_RESP_PENDING);
@@ -336,6 +338,20 @@ static void test_respond(const char *board)
     int32_t x, y;
     CHECK(!pebble_app_debug_option_center(0, &x, &y));
     CHECK(!lv_obj_has_flag(g_pa.ov.ro_hint, LV_OBJ_FLAG_HIDDEN)); /* "Respond on your computer" */
+    /* v2: options without a single-use offer stay read-only; the card shows summary and detail. */
+    pebble_app_debug_dismiss();
+    rx("{\"t\":\"task\",\"task\":{\"id\":\"t_c\",\"title\":\"C\",\"phase\":\"waiting_approval\","
+       "\"request\":{\"id\":\"r_c\",\"kind\":\"approval\",\"summary\":\"Edit: src/app.ts\",\"detail\":\"Adds a "
+       "retry\",\"options\":[{\"id\":\"accept\",\"label\":\"OK\"}]}}}");
+    rx("{\"t\":\"notify\",\"id\":\"n_c\",\"task\":\"t_c\",\"level\":\"attention\",\"kind\":\"needs_approval\","
+       "\"title\":\"p\",\"text\":\"toast text\"}");
+    run(300);
+    CHECK(strcmp(g_pa.ov.cur.id, "n_c") == 0);
+    CHECK(!pebble_app_debug_option_center(0, &x, &y));
+    CHECK(!lv_obj_has_flag(g_pa.ov.ro_hint, LV_OBJ_FLAG_HIDDEN));
+    CHECK(strcmp(lv_label_get_text(g_pa.ov.text), "Edit: src/app.ts") == 0);
+    CHECK(!lv_obj_has_flag(g_pa.ov.det, LV_OBJ_FLAG_HIDDEN));
+    CHECK(strcmp(lv_label_get_text(g_pa.ov.det), "Adds a retry") == 0);
     shutdown();
 }
 
@@ -488,6 +504,266 @@ static void test_provisioning(const char *board)
     shutdown();
 }
 
+/* ---- voice (v1.2) ------------------------------------------------------------------------ */
+
+#define HELLO_VOICE                                                                                  \
+    "{\"t\":\"hello\",\"v\":1,\"now\":" NOW ",\"utc_offset\":60,\"voice\":{\"stt\":true,\"tts\":true," \
+    "\"actions\":[\"reply\",\"answer\",\"status\",\"new\"]}}"
+#define TASK_RUN "{\"t\":\"task\",\"task\":{\"id\":\"t_v1\",\"title\":\"Tune the buffer\",\"phase\":\"running\"}}"
+
+static bool mic_xy(int which, int32_t *x, int32_t *y)
+{
+    run(10);
+    return pebble_app_debug_mic_center(which, x, y);
+}
+
+/* Press the mic, optionally slide to (x + dx, y) halfway, release after `ms`. */
+static void talk(int which, uint32_t ms, int32_t dx)
+{
+    int32_t x, y;
+    CHECK(mic_xy(which, &x, &y));
+    s_touch.x = x;
+    s_touch.y = y;
+    s_touch.from = s_t + 10;
+    s_touch.to = s_t + 10 + ms;
+    run(ms / 2);
+    CHECK(hal_sim_mic_on() && pebble_app_debug_voice_state() == PA_V_REC);
+    s_touch.x = x + dx;
+    run(ms / 2 + 120);
+    CHECK(!hal_sim_mic_on());
+}
+
+static void test_voice(const char *board)
+{
+    int32_t x, y;
+    /* No `voice` in hello: no mic anywhere. */
+    boot(board, true, true);
+    rx("{\"t\":\"hello\",\"v\":1,\"now\":" NOW ",\"utc_offset\":60}");
+    rx(TASK_RUN);
+    CHECK(!mic_xy(0, &x, &y));
+    CHECK(!pebble_app_on_ptt(true));
+    rx(HELLO_VOICE);
+    CHECK(mic_xy(0, &x, &y));
+    pebble_app_on_connection(PEBBLE_CONN_SEARCHING, NULL);
+    CHECK(!mic_xy(0, &x, &y)); /* not connected */
+    shutdown();
+
+    /* Detail: reply flow, hold to confirm. */
+    boot(board, true, true);
+    rx(HELLO_VOICE);
+    rx(TASK_RUN);
+    CHECK(pebble_app_debug_open_detail("t_v1"));
+    run(200);
+    hal_sim_tx_log_clear();
+    talk(1, 1500, 0);
+    CHECK(sent("{\"t\":\"voice.start\",\"id\":\"v_1\",\"mode\":\"auto\",\"task\":\"t_v1\"}"));
+    CHECK(sent("{\"t\":\"voice.end\",\"id\":\"v_1\"}"));
+    CHECK(hal_sim_mic_frames() >= 30);
+    CHECK(pebble_app_debug_voice_state() == PA_V_THINK);
+    CHECK(g_pa.detail.open); /* the press did not bubble to "tap to go back" */
+    rx("{\"t\":\"voice.transcript\",\"id\":\"v_9\",\"text\":\"stale\",\"intent\":\"reply\",\"actions\":[{\"id\":\"send\"}]}");
+    CHECK(pebble_app_debug_voice_state() == PA_V_THINK); /* another session's frame */
+    rx("{\"t\":\"voice.transcript\",\"id\":\"v_1\",\"text\":\"Ship it\",\"intent\":\"reply\","
+       "\"target\":{\"task\":\"t_v1\",\"title\":\"Tune the buffer\"},\"actions\":[{\"id\":\"send\",\"label\":\"Send\"}]}");
+    CHECK(pebble_app_debug_voice_state() == PA_V_CARD);
+    CHECK(strcmp(lv_label_get_text(g_pa.voice.target), "Reply to Tune the buffer") == 0);
+    CHECK(hold_option(0, 600)); /* released early: nothing */
+    CHECK(!sent("voice.confirm"));
+    CHECK(hold_option(0, 1400));
+    CHECK(sent("{\"t\":\"voice.confirm\",\"id\":\"v_1\",\"action\":\"send\"}"));
+    CHECK(pebble_app_debug_voice_state() == PA_V_SENDING);
+    rx("{\"t\":\"voice.result\",\"id\":\"v_1\",\"ok\":true,\"text\":\"Sent\"}");
+    CHECK(pebble_app_debug_voice_state() == PA_V_DONE);
+    run(3200);
+    CHECK(pebble_app_debug_voice_state() == PA_V_IDLE);
+    CHECK(!pebble_app_debug_is_dimmed());
+
+    /* Slide away: cancelled, nothing else happens. */
+    hal_sim_tx_log_clear();
+    talk(1, 1500, g_pa.L.round ? -150 : -100);
+    CHECK(sent("{\"t\":\"voice.cancel\",\"id\":\"v_2\"}"));
+    CHECK(!sent("voice.end"));
+    CHECK(pebble_app_debug_voice_state() == PA_V_IDLE);
+    /* A tap is not a recording. */
+    hal_sim_tx_log_clear();
+    CHECK(mic_xy(1, &x, &y));
+    press_at(x, y, 120);
+    CHECK(sent("voice.cancel"));
+    CHECK(pebble_app_debug_voice_state() == PA_V_ERR);
+    run(7000);
+    CHECK(pebble_app_debug_voice_state() == PA_V_IDLE);
+    /* No transcript: an error after the timeout, and the session is cancelled. */
+    hal_sim_tx_log_clear();
+    talk(1, 1000, 0);
+    run(16000);
+    CHECK(pebble_app_debug_voice_state() == PA_V_ERR);
+    CHECK(sent("{\"t\":\"voice.cancel\",\"id\":\"v_4\"}"));
+    run(7000);
+    talk(1, 1000, 0);
+    CHECK(pebble_app_debug_voice_state() == PA_V_THINK);
+    rx("{\"t\":\"voice.result\",\"id\":\"v_5\",\"ok\":false,\"error\":\"transcription timed out\"}");
+    CHECK(pebble_app_debug_voice_state() == PA_V_ERR);
+    run(7000);
+    talk(1, 1000, 0);
+    rx("{\"t\":\"voice.transcript\",\"id\":\"v_6\",\"text\":\"Ship it\",\"intent\":\"reply\",\"actions\":[]}");
+    CHECK(pebble_app_debug_voice_state() == PA_V_REPLY_WAIT);
+    rx("{\"t\":\"voice.result\",\"id\":\"v_6\",\"ok\":false,\"error\":\"voice grant required\"}");
+    CHECK(pebble_app_debug_voice_state() == PA_V_ERR);
+    /* Answer buttons on the task: no mic there. */
+    rx("{\"t\":\"task\",\"task\":{\"id\":\"t_v1\",\"phase\":\"waiting_approval\",\"request\":{\"id\":\"r_1\","
+       "\"kind\":\"approval\",\"summary\":\"Run x\",\"offer\":\"a1b2c3d4e5f60718293a4b5c6d7e8f90\",\"options\":[{\"id\":\"accept\",\"label\":\"OK\"}]}}}");
+    CHECK(!mic_xy(1, &x, &y));
+    shutdown();
+
+    /* Home, status question: reply text, then TTS; quiet hours stay silent. */
+    boot(board, true, true);
+    rx(HELLO_VOICE);
+    hal_sim_tx_log_clear();
+    talk(0, 1200, 0);
+    CHECK(sent("{\"t\":\"voice.start\",\"id\":\"v_1\",\"mode\":\"auto\"}"));
+    rx("{\"t\":\"voice.transcript\",\"id\":\"v_1\",\"text\":\"Anything?\",\"intent\":\"status\",\"actions\":[]}");
+    CHECK(pebble_app_debug_voice_state() == PA_V_REPLY_WAIT);
+    rx("{\"t\":\"voice.reply\",\"id\":\"v_1\",\"text\":\"All quiet.\"}");
+    CHECK(pebble_app_debug_voice_state() == PA_V_REPLY);
+    rx("{\"t\":\"audio.start\",\"id\":\"a_1\",\"rate\":16000}");
+    CHECK(hal_sim_audio_on() && hal_sim_audio_starts() == 1);
+    rx("{\"t\":\"audio.end\",\"id\":\"a_1\"}");
+    CHECK(!hal_sim_audio_on() && hal_sim_audio_drops() == 0);
+    rx("{\"t\":\"audio.start\",\"id\":\"a_2\",\"rate\":16000}");
+    CHECK(hal_sim_audio_on());
+    s_touch.x = g_pa.L.w / 2; /* a tap on the reply closes it and stops the speech */
+    s_touch.y = 20;
+    s_touch.from = s_t + 10;
+    s_touch.to = s_t + 80;
+    run(300);
+    CHECK(pebble_app_debug_voice_state() == PA_V_IDLE && !hal_sim_audio_on() && hal_sim_audio_drops() == 1);
+    /* 23:00 local inside 22:00-07:00: text only */
+    rx("{\"t\":\"settings\",\"values\":{\"quiet_start\":1320,\"quiet_end\":420}}");
+    rx("{\"t\":\"ping\",\"now\":1764453600,\"utc_offset\":0}");
+    run(1100);
+    rx("{\"t\":\"audio.start\",\"id\":\"a_3\",\"rate\":16000}");
+    CHECK(!hal_sim_audio_on() && hal_sim_audio_starts() == 2);
+    shutdown();
+
+    /* New task: pick a project, confirm carries it. Hardware PTT works too. */
+    boot(board, true, true);
+    rx(HELLO_VOICE);
+    hal_sim_tx_log_clear();
+    CHECK(pebble_app_on_ptt(true));
+    run(1000);
+    CHECK(hal_sim_mic_on());
+    CHECK(pebble_app_on_ptt(false));
+    CHECK(sent("{\"t\":\"voice.end\",\"id\":\"v_1\"}"));
+    rx("{\"t\":\"voice.transcript\",\"id\":\"v_1\",\"text\":\"New task: x\",\"intent\":\"new\","
+       "\"actions\":[{\"id\":\"create\",\"label\":\"Start\"}],\"projects\":[{\"id\":\"p_1\",\"name\":\"one\"},{\"id\":\"p_2\",\"name\":\"two\"}]}");
+    CHECK(strcmp(lv_label_get_text(g_pa.voice.target), "New task in one") == 0);
+    CHECK(pebble_app_debug_voice_project_center(1, &x, &y));
+    press_at(x, y, 80);
+    CHECK(strcmp(lv_label_get_text(g_pa.voice.target), "New task in two") == 0);
+    CHECK(pebble_app_debug_voice_state() == PA_V_CARD);
+    CHECK(hold_option(0, 1400));
+    CHECK(sent("{\"t\":\"voice.confirm\",\"id\":\"v_1\",\"action\":\"create\",\"project\":\"p_2\"}"));
+    rx("{\"t\":\"voice.result\",\"id\":\"v_1\",\"ok\":false,\"error\":\"No operate credential\"}");
+    CHECK(pebble_app_debug_voice_state() == PA_V_ERR);
+    /* Disconnect while recording: the mic stops. */
+    run(7000);
+    CHECK(pebble_app_on_ptt(true));
+    pebble_app_on_connection(PEBBLE_CONN_SEARCHING, NULL);
+    CHECK(!hal_sim_mic_on() && pebble_app_debug_voice_state() == PA_V_ERR);
+    shutdown();
+
+    /* A board without a mic shows no mic button. */
+    boot(board, true, true);
+    hal_sim_set_voice_hooks(false);
+    rx(HELLO_VOICE);
+    CHECK(!mic_xy(0, &x, &y));
+    hal_sim_set_voice_hooks(true);
+    shutdown();
+}
+
+static lv_color_t batt_color(void)
+{
+    const pa_batt_t *b = g_pa.L.round ? &g_pa.home.batt : &g_pa.hdr_batt;
+    return lv_obj_get_style_text_color(b->pct, 0);
+}
+
+static void test_battery(const char *board)
+{
+    hal_sim_power_reset();
+    hal_sim_set_power(85, false, false);
+    boot(board, true, true);
+    rx("{\"t\":\"hello\",\"v\":1,\"now\":" NOW ",\"utc_offset\":60}");
+    CHECK(pebble_app_debug_battery_text() && strcmp(pebble_app_debug_battery_text(), "85%") == 0);
+    CHECK(!pebble_app_debug_battery_charging());
+
+    /* Polled every 30 s, not faster. */
+    hal_sim_set_power(15, false, false);
+    run(20000);
+    CHECK(strcmp(pebble_app_debug_battery_text(), "85%") == 0);
+    run(11000);
+    CHECK(strcmp(pebble_app_debug_battery_text(), "15%") == 0);
+    CHECK(lv_color_eq(batt_color(), lv_color_hex(PA_C_ATT))); /* amber below 20 % */
+
+    hal_sim_set_power(7, false, false);
+    pebble_app_debug_poll_power();
+    CHECK(strcmp(pebble_app_debug_battery_text(), "7%") == 0);
+    CHECK(lv_color_eq(batt_color(), lv_color_hex(PA_C_ERR))); /* red below 10 % */
+
+    hal_sim_set_power(42, true, true);
+    pebble_app_debug_poll_power();
+    CHECK(pebble_app_debug_battery_charging());
+    CHECK(strcmp(pebble_app_debug_battery_text(), "42%") == 0);
+
+    hal_sim_set_power(100, false, true);
+    pebble_app_debug_poll_power();
+    CHECK(strcmp(pebble_app_debug_battery_text(), "Full") == 0);
+    CHECK(!pebble_app_debug_battery_charging());
+
+    hal_sim_set_power(-1, false, false); /* unknown */
+    pebble_app_debug_poll_power();
+    CHECK(pebble_app_debug_battery_text() == NULL);
+    hal_sim_set_power(60, false, false);
+    hal_sim_set_has_battery(false); /* board without a battery */
+    pebble_app_debug_poll_power();
+    CHECK(pebble_app_debug_battery_text() == NULL);
+    hal_sim_set_has_battery(true);
+    pebble_app_debug_poll_power();
+    CHECK(strcmp(pebble_app_debug_battery_text(), "60%") == 0);
+
+    /* Ambient: only a tiny cell, and only when low and not charging. */
+    rx("{\"t\":\"settings\",\"values\":{\"ambient\":true,\"dim_s\":5,\"off_s\":0}}");
+    run(6000);
+    CHECK(pebble_app_debug_power() == PA_PWR_AMBIENT);
+    CHECK(!pebble_app_debug_ambient_battery());
+    hal_sim_set_power(12, false, false);
+    pebble_app_debug_poll_power();
+    CHECK(pebble_app_debug_ambient_battery());
+    hal_sim_set_power(12, true, true);
+    pebble_app_debug_poll_power();
+    CHECK(!pebble_app_debug_ambient_battery());
+    shutdown();
+
+    /* The round status-area long-press still opens Wi-Fi setup with the battery in that row. */
+    if (strcmp(board, "round466") == 0) {
+        hal_sim_set_power(85, false, false);
+        boot(board, true, true);
+        rx("{\"t\":\"hello\",\"v\":1,\"now\":" NOW ",\"utc_offset\":60}");
+        int32_t x = 0, y = 0;
+        lv_area_t a;
+        lv_obj_get_coords(g_pa.home.batt.root, &a);
+        x = (a.x1 + a.x2) / 2;
+        y = (a.y1 + a.y2) / 2;
+        s_touch.x = x;
+        s_touch.y = y;
+        s_touch.from = s_t + 10;
+        s_touch.to = s_t + 3310;
+        run(3500);
+        CHECK(pebble_app_debug_prov_sheet() == 1);
+        shutdown();
+    }
+    hal_sim_power_reset();
+}
+
 int main(void)
 {
     test_settings_persist();
@@ -497,8 +773,12 @@ int main(void)
     test_respond("rect320x240");
     test_crash();
     test_subagents();
+    test_battery("round466");
+    test_battery("rect320x240");
     test_provisioning("round466");
     test_provisioning("rect320x240");
+    test_voice("round466");
+    test_voice("rect320x240");
     printf("%d checks, %d failed\n", s_checks, s_fail);
     return s_fail ? 1 : 0;
 }

@@ -248,10 +248,19 @@ static void test_encoders(void)
     char b[PA_TX_BUF];
     pebble_board_info_t info = {.board_id = "ws_amoled_175c", .fw_version = "0.1.0", .width = 466, .height = 466,
                                 .shape = PEBBLE_SHAPE_ROUND};
-    size_t n = pa_proto_fmt_hello(b, sizeof(b), &info, "pebble-a1b2");
+    size_t n = pa_proto_fmt_hello(b, sizeof(b), &info, "pebble-a1b2", NULL, 0);
     CHECK(n > 0);
     CHECK_STR(b, "{\"t\":\"hello\",\"v\":1,\"device\":\"pebble-a1b2\",\"board\":\"ws_amoled_175c\",\"fw\":\"0.1.0\","
                  "\"w\":466,\"h\":466,\"shape\":\"round\"}");
+    /* Transport v2: enrolled identity, generation and transport version. */
+    n = pa_proto_fmt_hello(b, sizeof(b), &info, "pebble-a1b2", "00112233445566778899aabbccddeeff", 3);
+    CHECK(n > 0);
+    CHECK_STR(b, "{\"t\":\"hello\",\"v\":1,\"device\":\"pebble-a1b2\",\"board\":\"ws_amoled_175c\",\"fw\":\"0.1.0\","
+                 "\"w\":466,\"h\":466,\"shape\":\"round\",\"device_id\":\"00112233445566778899aabbccddeeff\","
+                 "\"gen\":3,\"tv\":2}");
+    /* A malformed id never reaches the wire. */
+    pa_proto_fmt_hello(b, sizeof(b), &info, "pebble-a1b2", "00112233\"", 3);
+    CHECK(strstr(b, "device_id") == NULL);
     pa_proto_fmt_ack(b, sizeof(b), "n_\"81");
     CHECK_STR(b, "{\"t\":\"ack\",\"id\":\"n_\\\"81\"}");
     pa_proto_fmt_focus(b, sizeof(b), NULL);
@@ -353,7 +362,8 @@ static void test_v11_respond(void)
 {
     pa_model_init(&M);
     CHECK(rx("{\"t\":\"task\",\"task\":{\"id\":\"t1\",\"phase\":\"waiting_approval\",\"request\":{\"id\":\"r_1\","
-             "\"kind\":\"approval\",\"summary\":\"Run x\",\"options\":[{\"id\":\"accept\",\"label\":\"Approve\"},"
+             "\"kind\":\"approval\",\"summary\":\"Run x\",\"detail\":\"npm test in ~/proj\",\"offer\":\"0123456789abcdef0123456789abcdef\","
+             "\"options\":[{\"id\":\"accept\",\"label\":\"Approve\"},"
              "{\"label\":\"no id\"},7,{\"id\":\"decline\"},{\"id\":\"a3\",\"label\":\"Three\"},"
              "{\"id\":\"a4\",\"label\":\"A label that is far too long\"},{\"id\":\"a5\",\"label\":\"Five\"}]}}}") ==
           PA_RX_OK);
@@ -364,15 +374,27 @@ static void test_v11_respond(void)
     CHECK_STR(t->options[1].id, "decline");
     CHECK_STR(t->options[1].label, "decline"); /* label falls back to the id */
     CHECK(strlen(t->options[3].label) <= 16);
+    CHECK_STR(t->req_detail, "npm test in ~/proj");
+    CHECK_STR(t->req_offer, "0123456789abcdef0123456789abcdef");
+    /* v2: options without a valid single-use offer are read-only. */
+    CHECK(rx("{\"t\":\"task\",\"task\":{\"id\":\"t6\",\"request\":{\"id\":\"r\",\"kind\":\"approval\","
+             "\"options\":[{\"id\":\"ok\",\"label\":\"OK\"}]}}}") == PA_RX_OK);
+    CHECK(pa_model_find_task(&M, "t6")->n_options == 0);
+    CHECK(rx("{\"t\":\"task\",\"task\":{\"id\":\"t7\",\"request\":{\"id\":\"r\",\"kind\":\"approval\","
+             "\"offer\":\"0123456789ABCDEF0123456789abcdef\",\"options\":[{\"id\":\"ok\",\"label\":\"OK\"}]}}}") == PA_RX_OK);
+    CHECK(pa_model_find_task(&M, "t7")->n_options == 0);
+    CHECK(pa_model_find_task(&M, "t7")->req_offer[0] == 0);
+    CHECK(rx("{\"t\":\"task.del\",\"id\":\"t6\"}") == PA_RX_OK);
+    CHECK(rx("{\"t\":\"task.del\",\"id\":\"t7\"}") == PA_RX_OK);
     /* Without a request id nothing can be answered. */
-    CHECK(rx("{\"t\":\"task\",\"task\":{\"id\":\"t2\",\"phase\":\"waiting_input\",\"request\":{\"kind\":\"question\","
+    CHECK(rx("{\"t\":\"task\",\"task\":{\"id\":\"t2\",\"phase\":\"waiting_input\",\"request\":{\"kind\":\"question\",\"offer\":\"0123456789abcdef0123456789abcdef\","
              "\"options\":[{\"id\":\"a\",\"label\":\"A\"}]}}}") == PA_RX_OK);
     CHECK(M.tasks[1].n_options == 0);
     /* Ids that would be truncated are never answerable. */
-    CHECK(rx("{\"t\":\"task\",\"task\":{\"id\":\"t4\",\"request\":{\"id\":\"r\",\"kind\":\"approval\",\"options\":["
+    CHECK(rx("{\"t\":\"task\",\"task\":{\"id\":\"t4\",\"request\":{\"id\":\"r\",\"kind\":\"approval\",\"offer\":\"0123456789abcdef0123456789abcdef\",\"options\":["
              "{\"id\":\"an_option_id_longer_than_24_bytes\",\"label\":\"L\"},{\"id\":\"ok\",\"label\":\"OK\"}]}}}") == PA_RX_OK);
     CHECK(M.tasks[2].n_options == 1);
-    CHECK(rx("{\"t\":\"task\",\"task\":{\"id\":\"t5\",\"request\":{\"id\":\"r_request_id_longer_than_24\",\"kind\":\"approval\","
+    CHECK(rx("{\"t\":\"task\",\"task\":{\"id\":\"t5\",\"request\":{\"id\":\"r_request_id_longer_than_24\",\"kind\":\"approval\",\"offer\":\"0123456789abcdef0123456789abcdef\","
              "\"options\":[{\"id\":\"ok\",\"label\":\"OK\"}]}}}") == PA_RX_OK);
     CHECK(M.tasks[3].n_options == 0);
     /* v1 request: read-only */
@@ -391,14 +413,17 @@ static void test_v11_respond(void)
     CHECK(M.resp.count == 2);
 
     char b[PA_TX_BUF];
-    CHECK(pa_proto_fmt_respond(b, sizeof(b), "t_9f2c", "r_1", "accept") > 0);
-    CHECK_STR(b, "{\"t\":\"respond\",\"task\":\"t_9f2c\",\"request\":\"r_1\",\"option\":\"accept\"}");
-    CHECK(pa_proto_fmt_respond(b, sizeof(b), "t", "r\"x", "o") > 0);
+    CHECK(pa_proto_fmt_respond(b, sizeof(b), "t_9f2c", "r_1", "accept", "0123456789abcdef0123456789abcdef") > 0);
+    CHECK_STR(b, "{\"t\":\"respond\",\"task\":\"t_9f2c\",\"request\":\"r_1\",\"option\":\"accept\","
+                 "\"offer\":\"0123456789abcdef0123456789abcdef\"}");
+    CHECK(pa_proto_fmt_respond(b, sizeof(b), "t_9f2c", "r_1", "accept", NULL) == 0);
+    CHECK(pa_proto_fmt_respond(b, sizeof(b), "t_9f2c", "r_1", "accept", "abc") == 0);
+    CHECK(pa_proto_fmt_respond(b, sizeof(b), "t", "r\"x", "o", "0123456789abcdef0123456789abcdef") > 0);
     cJSON *j = cJSON_Parse(b);
     CHECK(j != NULL);
     cJSON_Delete(j);
-    CHECK(pa_proto_fmt_respond(b, sizeof(b), "t", "", "o") == 0);
-    CHECK(pa_proto_fmt_respond(b, sizeof(b), "t", "r", NULL) == 0);
+    CHECK(pa_proto_fmt_respond(b, sizeof(b), "t", "", "o", "0123456789abcdef0123456789abcdef") == 0);
+    CHECK(pa_proto_fmt_respond(b, sizeof(b), "t", "r", NULL, "0123456789abcdef0123456789abcdef") == 0);
 }
 
 /* ---- fixtures ---------------------------------------------------------------------------- */
@@ -456,6 +481,70 @@ static void check_fixture_frame(const char *frame, size_t len, void *ud)
         fprintf(stderr, "fixture frame rejected (%d): %.80s\n", (int)r, frame);
     }
     CHECK(r == PA_RX_OK || r == PA_RX_IGNORED);
+}
+
+static void test_v12_voice(void)
+{
+    pa_model_init(&M);
+    /* Capability comes from hello; a hello without it turns voice off again. */
+    CHECK(rx("{\"t\":\"hello\",\"v\":1,\"voice\":{\"stt\":true,\"tts\":true,\"actions\":[\"reply\",\"status\",\"bogus\",7]}}") == PA_RX_OK);
+    CHECK(M.voice.enabled && M.voice.tts);
+    CHECK(M.voice.actions == (PA_VI_BIT(PA_VI_REPLY) | PA_VI_BIT(PA_VI_STATUS)));
+    CHECK(rx("{\"t\":\"hello\",\"v\":1,\"voice\":{\"stt\":false}}") == PA_RX_OK);
+    CHECK(!M.voice.enabled); /* no speech-to-text: nothing to talk to */
+    CHECK(rx("{\"t\":\"hello\",\"v\":1,\"voice\":\"yes\"}") == PA_RX_OK);
+    CHECK(!M.voice.enabled);
+    CHECK(rx("{\"t\":\"hello\",\"v\":1,\"voice\":{\"actions\":{\"x\":1}}}") == PA_RX_OK);
+    CHECK(M.voice.enabled && M.voice.actions == 0);
+
+    uint32_t c = M.voice.count;
+    CHECK(rx("{\"t\":\"voice.transcript\",\"id\":\"v_1\",\"text\":\"hello there\",\"intent\":\"new\","
+             "\"offer\":\"fedcba9876543210fedcba9876543210\",\"actions\":[{\"id\":\"create\",\"label\":\"Start\"},{\"label\":\"no id\"},{\"id\":\"an_action_id_longer_than_24_bytes\"},"
+             "{\"id\":\"b\"},{\"id\":\"c\"},{\"id\":\"d\"},{\"id\":\"e\"}],"
+             "\"projects\":[{\"id\":\"p_1\",\"name\":\"one\"},{\"id\":\"p_2\"},3,{\"id\":\"p_3\"},{\"id\":\"p_4\"},{\"id\":\"p_5\"},"
+             "{\"id\":\"p_6\"},{\"id\":\"p_7\"}]}") == PA_RX_OK);
+    CHECK(M.voice.count == c + 1 && M.voice.last == PA_VF_TRANSCRIPT && M.voice.intent == PA_VI_NEW);
+    CHECK_STR(M.voice.text, "hello there");
+    CHECK_STR(M.voice.offer, "fedcba9876543210fedcba9876543210");
+    CHECK(M.voice.n_actions == 4);
+    CHECK_STR(M.voice.actions_v[0].label, "Start");
+    CHECK_STR(M.voice.actions_v[1].id, "b");
+    CHECK_STR(M.voice.actions_v[1].label, "b");
+    CHECK(M.voice.n_projects == 6);
+    CHECK_STR(M.voice.projects[1].name, "p_2");
+    CHECK(M.changed & PA_CH_VOICE);
+    /* 280-byte text cap, never a split UTF-8 sequence. */
+    char big[700] = "{\"t\":\"voice.reply\",\"id\":\"v_1\",\"text\":\"";
+    for (int i = 0; i < 200; i++) {
+        strcat(big, "\xC3\xA9");
+    }
+    strcat(big, "\"}");
+    CHECK(rx(big) == PA_RX_OK);
+    CHECK(M.voice.last == PA_VF_REPLY && strlen(M.voice.text) <= 280 && strlen(M.voice.text) % 2 == 0);
+    CHECK(rx("{\"t\":\"voice.result\",\"id\":\"v_1\",\"ok\":false,\"error\":\"expired\"}") == PA_RX_OK);
+    CHECK(M.voice.last == PA_VF_RESULT && !M.voice.ok);
+    CHECK_STR(M.voice.error, "expired");
+    CHECK(rx("{\"t\":\"voice.result\",\"ok\":true}") == PA_RX_BAD_FRAME); /* no id */
+    CHECK(rx("{\"t\":\"audio.start\",\"id\":\"a_1\",\"rate\":99999999}") == PA_RX_OK);
+    CHECK(M.voice.audio_on && M.voice.audio_rate == 48000);
+    CHECK(rx("{\"t\":\"audio.start\",\"id\":\"a_2\"}") == PA_RX_OK);
+    CHECK(M.voice.audio_rate == 16000);
+    CHECK(rx("{\"t\":\"audio.end\",\"id\":\"a_2\"}") == PA_RX_OK);
+    CHECK(!M.voice.audio_on && M.voice.audio_count == 3);
+
+    char b[PA_TX_BUF];
+    CHECK(pa_proto_fmt_voice_start(b, sizeof(b), "v_1", PA_VI_NONE, NULL));
+    CHECK_STR(b, "{\"t\":\"voice.start\",\"id\":\"v_1\",\"mode\":\"auto\"}");
+    CHECK(pa_proto_fmt_voice_start(b, sizeof(b), "v_2", PA_VI_REPLY, "t_\"9"));
+    CHECK_STR(b, "{\"t\":\"voice.start\",\"id\":\"v_2\",\"mode\":\"reply\",\"task\":\"t_\\\"9\"}");
+    CHECK(pa_proto_fmt_voice_end(b, sizeof(b), "v_1", true));
+    CHECK_STR(b, "{\"t\":\"voice.cancel\",\"id\":\"v_1\"}");
+    CHECK(pa_proto_fmt_voice_confirm(b, sizeof(b), "v_1", "create", "p_2", NULL));
+    CHECK_STR(b, "{\"t\":\"voice.confirm\",\"id\":\"v_1\",\"action\":\"create\",\"project\":\"p_2\"}");
+    CHECK(pa_proto_fmt_voice_confirm(b, sizeof(b), "v_1", "send", NULL, "0123456789abcdef0123456789abcdef"));
+    CHECK_STR(b, "{\"t\":\"voice.confirm\",\"id\":\"v_1\",\"action\":\"send\",\"offer\":\"0123456789abcdef0123456789abcdef\"}");
+    CHECK(!pa_proto_fmt_voice_confirm(b, sizeof(b), "v_1", "", NULL, NULL));
+    CHECK(!pa_proto_fmt_voice_end(b, sizeof(b), "", false));
 }
 
 static void test_fixtures(void)
@@ -589,6 +678,7 @@ int main(void)
     test_v11_clock();
     test_v11_settings();
     test_v11_respond();
+    test_v12_voice();
     test_fixtures();
     test_fuzz();
     printf("%d checks, %d failed\n", s_checks, s_fail);

@@ -28,7 +28,7 @@ typedef struct {
     lv_obj_t *root, *row, *btn[PA_MAX_OPTIONS], *ring[PA_MAX_OPTIONS], *disc[PA_MAX_OPTIONS],
         *icon[PA_MAX_OPTIONS], *lbl[PA_MAX_OPTIONS];
     lv_obj_t *status, *spin, *st_icon, *st_lbl, *hint;
-    char task[PA_ID_SZ], req[PA_ID_SZ];
+    char task[PA_ID_SZ], req[PA_ID_SZ], offer[PA_OFFER_SZ];
     char opt[PA_MAX_OPTIONS][PA_OPT_ID_SZ];
     char opt_label[PA_MAX_OPTIONS][PA_OPT_LABEL_SZ];
     uint8_t n;
@@ -47,16 +47,24 @@ typedef enum { PA_RESP_IDLE = 0, PA_RESP_PENDING, PA_RESP_OK, PA_RESP_ERR } pa_r
 
 typedef struct {
     pa_resp_state_t state;
-    char task[PA_ID_SZ], req[PA_ID_SZ], option[PA_OPT_ID_SZ], label[PA_OPT_LABEL_SZ];
+    char task[PA_ID_SZ], req[PA_ID_SZ], option[PA_OPT_ID_SZ], label[PA_OPT_LABEL_SZ], offer[PA_OFFER_SZ];
     char error[PA_ERR_SZ];
     uint32_t t0; /* when `state` was entered */
 } pa_respond_t;
 
 typedef enum { PA_PWR_ACTIVE = 0, PA_PWR_DIM, PA_PWR_AMBIENT, PA_PWR_OFF } pa_pwr_t;
 
+/* Battery indicator (pa_ui_batt.c). */
+typedef enum { PA_BATT_NORMAL = 0, PA_BATT_SMALL, PA_BATT_TINY } pa_batt_size_t;
+typedef struct {
+    lv_obj_t *root, *body, *fill, *nub, *bolt, *pct;
+    int32_t inner_w;
+} pa_batt_t;
+
 /* Ambient (always-on) face on lv_layer_top. */
 typedef struct {
     lv_obj_t *root, *face, *clock, *row, *run_dot, *run_lbl, *att_dot, *att_lbl, *q_dot, *q_lbl, *moon;
+    pa_batt_t batt;
     uint8_t shift_i;
     int32_t breathe_last;
 } pa_ambient_t;
@@ -74,6 +82,26 @@ typedef struct {
     bool shown, lp_active;
     uint8_t sheet_state;
 } pa_prov_t;
+
+/* Push-to-talk voice (pa_ui_voice.c). */
+enum { PA_V_IDLE = 0, PA_V_REC, PA_V_THINK, PA_V_CARD, PA_V_SENDING, PA_V_DONE, PA_V_ERR, PA_V_REPLY_WAIT, PA_V_REPLY };
+
+typedef struct {
+    lv_obj_t *mic[2];  /* Home, task detail */
+    lv_obj_t *root;    /* full-screen layer: recording view or card */
+    lv_obj_t *rec, *halo, *vu, *disc, *icon, *x_icon, *timer, *ctx, *hint;
+    lv_obj_t *card, *chip, *chip_lbl, *target, *quote, *quote_lbl, *reply, *projs, *proj[PA_VOICE_PROJECTS], *close;
+    pa_resp_ui_t resp; /* hold-to-confirm for voice.confirm */
+    uint8_t state;
+    pa_vintent_t intent;
+    bool cancel_zone, audio_on, ptt_hw;
+    int8_t proj_sel;
+    uint8_t level;
+    int32_t secs;
+    char id[PA_ID_SZ], task[PA_ID_SZ], ctx_title[PA_TITLE_SZ];
+    uint32_t seq, t0, rec_t0, seen, audio_seen, audio_t0;
+    lv_point_t p0;
+} pa_voice_t;
 
 /* Moon glyph (quiet hours): a disc with an offset black disc cut out. */
 typedef struct {
@@ -98,8 +126,9 @@ typedef struct {
     lv_obj_t *badge, *badge_lbl;
     lv_obj_t *head_row, *head_num, *head_word;
     lv_obj_t *sub, *third;
-    lv_obj_t *clock;
+    lv_obj_t *clock, *clock_row;
     pa_moon_t moon;
+    pa_batt_t batt;
     /* rect profile: list-based home */
     lv_obj_t *rows[PA_HOME_ROWS], *row_dot[PA_HOME_ROWS], *row_title[PA_HOME_ROWS], *row_meta[PA_HOME_ROWS];
     lv_obj_t *bar_name[PA_HOME_BARS], *bar[PA_HOME_BARS], *bar_pct[PA_HOME_BARS];
@@ -131,7 +160,7 @@ typedef struct {
 
 typedef struct {
     lv_obj_t *root, *body, *ring, *ring_lbl, *hero, *col, *parent, *chip, *chip_lbl, *title, *meta, *elapsed,
-        *elapsed_cap, *progress, *req_box, *req_lbl, *ro_hint, *kids_hdr, *kids_more, *hint;
+        *elapsed_cap, *progress, *req_box, *req_lbl, *req_det, *ro_hint, *kids_hdr, *kids_more, *hint;
     lv_obj_t *kid[PA_MAX_KIDS], *kid_dot[PA_MAX_KIDS], *kid_title[PA_MAX_KIDS], *kid_meta[PA_MAX_KIDS];
     char kid_id[PA_MAX_KIDS][PA_ID_SZ];
     lv_obj_t *comet[3]; /* head + tail dots circling the ring while running (small redraws) */
@@ -155,7 +184,7 @@ typedef struct {
 } pa_quotas_t;
 
 typedef struct {
-    lv_obj_t *root, *card, *ring, *wrap, *disc, *pulse, *icon, *kind, *title, *text, *ro_hint, *hint;
+    lv_obj_t *root, *card, *ring, *wrap, *disc, *pulse, *icon, *kind, *title, *text, *det, *ro_hint, *hint;
     pa_resp_ui_t resp;
     bool shown;
     bool sticky;
@@ -173,6 +202,10 @@ typedef struct {
     /* rect profile: header bar with clock, page title and status glyphs */
     lv_obj_t *hdr, *hdr_clock, *hdr_title, *hdr_status, *hdr_dot;
     pa_moon_t hdr_moon;
+    pa_batt_t hdr_batt;
+    pebble_power_t power; /* last get_power() reading */
+    bool power_known, power_polled;
+    uint32_t power_ms;
     pa_model_t model;
     pa_config_t cfg;
     pa_layout_t L;
@@ -183,6 +216,7 @@ typedef struct {
     pa_overlay_t ov;
     pa_ambient_t amb;
     pa_prov_t prov;
+    pa_voice_t voice;
     pa_moon_t amb_moon;
     pa_respond_t resp;
     lv_timer_t *anim_timer, *sec_timer;
@@ -261,6 +295,13 @@ void pa_ambient_leave(void);
 void pa_ambient_tick(void);         /* 1 Hz: clock, glyphs, pixel shift */
 void pa_ambient_anim(uint32_t ms);  /* attention breathing only */
 
+/* Battery (pa_ui_batt.c) */
+void pa_batt_create(pa_batt_t *b, lv_obj_t *parent, pa_batt_size_t size);
+bool pa_batt_bind(pa_batt_t *b, const pebble_power_t *p, bool known);
+void pa_power_poll(bool force);     /* get_power every PEBBLE_CFG_POWER_POLL_S; redraws only on change */
+void pa_home_battery(const pebble_power_t *p, bool known);
+void pa_ambient_battery(const pebble_power_t *p, bool known);
+
 /* Wi-Fi setup (pa_ui_prov.c) */
 void pa_prov_create(void);
 void pa_prov_attach_home(lv_obj_t *tile);
@@ -269,6 +310,17 @@ void pa_prov_refresh(void);         /* connection / page changed */
 void pa_prov_tick(void);            /* 1 Hz: countdown, sheet timeouts */
 bool pa_prov_keeps_awake(void);
 bool pa_prov_covers(void);          /* the QR screen or the sheet hides Home */
+
+/* Voice (pa_ui_voice.c) */
+void pa_voice_create(void);
+void pa_voice_attach_home(lv_obj_t *tile);
+void pa_voice_attach_detail(lv_obj_t *root);
+void pa_voice_refresh(void);        /* model / connection / screen changed */
+void pa_voice_tick(void);           /* 1 Hz: timeouts */
+void pa_voice_anim(uint32_t ms);    /* recording: VU ring and timer */
+bool pa_voice_keeps_awake(void);
+bool pa_voice_covers(void);
+bool pa_voice_ptt(bool pressed);    /* pebble_app_on_ptt */
 
 /* Respond (pa_ui_respond.c) */
 void pa_resp_ui_create(pa_resp_ui_t *r, lv_obj_t *parent, int32_t w, bool compact);

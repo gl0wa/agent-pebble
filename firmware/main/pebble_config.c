@@ -1,31 +1,46 @@
 /*
- * Device configuration in NVS (namespace "pebble") plus a small key/value store for the app
- * core (namespace "app", short string values; keys are at most 15 bytes, the NVS limit). Secrets (Wi-Fi password, token) are never logged.
+ * Device configuration in NVS (namespace "pebble") plus a small key/value store for the app core
+ * (namespace "app", short string values; keys are at most 15 bytes, the NVS limit).
+ *
+ * Wi-Fi, the bridge address and the transport v2 enrollment live in ONE versioned blob ("rec",
+ * pebble_enroll.h), so every change, enrollment included, is a single atomic NVS write. Older
+ * firmware kept separate strings (ssid, pass, bridge, token): they are read once as a fallback when no
+ * record exists, and the v1 token is erased after the first successful enrollment.
+ *
+ * Secrets (Wi-Fi password, keys) are never logged.
  *
  * SPDX-License-Identifier: MIT
  */
-#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "pebble_http_auth.h"
 #include "pebble_platform.h"
 
 static const char *TAG = "config";
 static const char *NS = "pebble";
 static const char *NS_KV = "app";
+static const char *KEY_REC = "rec";
+static const char *KEY_FLOOR = "seq_floor";
 
 static SemaphoreHandle_t s_lock;
-static pebble_cfg_t s_cfg;
+static pebble_rec_t s_rec;
 
-static void load_str(nvs_handle_t h, const char *key, char *out, size_t len, const char *def)
+static void load_legacy(nvs_handle_t h)
 {
-    size_t n = len;
-    if (nvs_get_str(h, key, out, &n) != ESP_OK) {
-        strlcpy(out, def, len);
+    size_t n = sizeof(s_rec.ssid);
+    nvs_get_str(h, "ssid", s_rec.ssid, &n);
+    n = sizeof(s_rec.pass);
+    nvs_get_str(h, "pass", s_rec.pass, &n);
+    char b[PEBBLE_BRIDGE_MAX + 1];
+    n = sizeof(b);
+    if (nvs_get_str(h, "bridge", b, &n) == ESP_OK && pebble_rec_bridge_ok(b)) {
+        strcpy(s_rec.bridge, b);
     }
 }
 
@@ -41,166 +56,197 @@ esp_err_t pebble_config_init(void)
     if (err != ESP_OK) {
         return err;
     }
+    pebble_rec_init(&s_rec);
     nvs_handle_t h;
-    strlcpy(s_cfg.bridge, "auto", sizeof(s_cfg.bridge));
     if (nvs_open(NS, NVS_READONLY, &h) == ESP_OK) {
-        load_str(h, "ssid", s_cfg.ssid, sizeof(s_cfg.ssid), "");
-        load_str(h, "pass", s_cfg.pass, sizeof(s_cfg.pass), "");
-        load_str(h, "token", s_cfg.token, sizeof(s_cfg.token), "");
-        load_str(h, "bridge", s_cfg.bridge, sizeof(s_cfg.bridge), "auto");
+        pebble_rec_t r;
+        size_t n = sizeof(r);
+        if (nvs_get_blob(h, KEY_REC, &r, &n) == ESP_OK && n == sizeof(r) && pebble_rec_valid(&r)) {
+            s_rec = r;
+        } else {
+            load_legacy(h);
+        }
+        memset(&r, 0, sizeof(r));
         nvs_close(h);
     }
-    ESP_LOGI(TAG, "provisioned=%d bridge=%s", pebble_config_provisioned(), s_cfg.bridge);
+    ESP_LOGI(TAG, "wifi=%d enrolled gen %" PRIu32 " bridge=%s", s_rec.ssid[0] != 0, s_rec.gen, s_rec.bridge);
     return ESP_OK;
+}
+
+/* Writes the whole record as one blob; on success it becomes the live config. */
+static esp_err_t commit(const pebble_rec_t *r)
+{
+    nvs_handle_t h;
+    esp_err_t e = nvs_open(NS, NVS_READWRITE, &h);
+    if (e != ESP_OK) {
+        return e;
+    }
+    e = nvs_set_blob(h, KEY_REC, r, sizeof(*r));
+    if (e == ESP_OK) {
+        e = nvs_commit(h);
+    }
+    nvs_close(h);
+    if (e == ESP_OK) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        s_rec = *r;
+        xSemaphoreGive(s_lock);
+    }
+    return e;
 }
 
 void pebble_config_get(pebble_cfg_t *out)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    *out = s_cfg;
+    memcpy(out->ssid, s_rec.ssid, sizeof(out->ssid));
+    memcpy(out->pass, s_rec.pass, sizeof(out->pass));
+    memcpy(out->bridge, s_rec.bridge, sizeof(out->bridge));
+    xSemaphoreGive(s_lock);
+}
+
+void pebble_config_record(pebble_rec_t *out)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    *out = s_rec;
     xSemaphoreGive(s_lock);
 }
 
 bool pebble_config_provisioned(void)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    bool ok = s_cfg.ssid[0] && strlen(s_cfg.token) == PEBBLE_TOKEN_LEN;
+    bool ok = s_rec.ssid[0] != 0;
     xSemaphoreGive(s_lock);
     return ok;
 }
 
-static bool valid_token(const char *t)
+uint32_t pebble_config_gen(void)
 {
-    if (strlen(t) != PEBBLE_TOKEN_LEN) {
-        return false;
-    }
-    for (const char *p = t; *p; p++) {
-        if (!isxdigit((unsigned char)*p)) {
-            return false;
-        }
-    }
-    return true;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    uint32_t g = s_rec.gen;
+    xSemaphoreGive(s_lock);
+    return g;
 }
 
-static bool valid_bridge(const char *b)
+void pebble_config_ids(char device_hex[33], char bridge_hex[33])
 {
-    if (strcmp(b, "auto") == 0) {
-        return true;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool enrolled = s_rec.gen > 0;
+    if (device_hex) {
+        enrolled ? pebble_hex(s_rec.device_id, 16, device_hex) : (void)(device_hex[0] = 0);
     }
-    const char *colon = strrchr(b, ':');
-    if (!colon || colon == b || !colon[1] || strlen(b) > PEBBLE_BRIDGE_MAX) {
-        return false;
+    if (bridge_hex) {
+        enrolled ? pebble_hex(s_rec.bridge_id, 16, bridge_hex) : (void)(bridge_hex[0] = 0);
     }
-    int port = atoi(colon + 1);
-    return port > 0 && port < 65536;
-}
-
-/* Returns the string value of `key`, NULL if absent, or sets *bad if present but not a string. */
-static const char *opt_str(const cJSON *obj, const char *key, bool *bad)
-{
-    const cJSON *it = cJSON_GetObjectItemCaseSensitive(obj, key);
-    if (!it) {
-        return NULL;
-    }
-    if (!cJSON_IsString(it)) {
-        *bad = true;
-        return NULL;
-    }
-    return it->valuestring;
+    xSemaphoreGive(s_lock);
 }
 
 esp_err_t pebble_config_provision(const cJSON *obj, const char **err)
 {
-    bool bad = false;
-    const char *ssid = opt_str(obj, "wifi_ssid", &bad);
-    const char *pass = opt_str(obj, "wifi_pass", &bad);
-    const char *token = opt_str(obj, "token", &bad);
-    const char *bridge = opt_str(obj, "bridge", &bad);
-    if (bad) {
-        *err = "fields must be strings";
+    pebble_rec_t cur, next;
+    pebble_config_record(&cur);
+    bool ok = pebble_rec_provision(&cur, obj, &next, err);
+    memset(&cur, 0, sizeof(cur));
+    if (!ok) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (ssid && (!ssid[0] || strlen(ssid) > PEBBLE_SSID_MAX)) {
-        *err = "wifi_ssid must be 1..32 bytes";
-        return ESP_ERR_INVALID_ARG;
-    }
-    if (pass && strlen(pass) > PEBBLE_PASS_MAX) {
-        *err = "wifi_pass must be <= 64 bytes";
-        return ESP_ERR_INVALID_ARG;
-    }
-    if (token && !valid_token(token)) {
-        *err = "token must be 64 hex chars";
-        return ESP_ERR_INVALID_ARG;
-    }
-    if (bridge && !valid_bridge(bridge)) {
-        *err = "bridge must be auto or host:port";
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    nvs_handle_t h;
-    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) {
-        *err = "nvs open failed";
-        return ESP_FAIL;
-    }
-    esp_err_t e = ESP_OK;
-    if (ssid) e |= nvs_set_str(h, "ssid", ssid);
-    if (pass) e |= nvs_set_str(h, "pass", pass);
-    if (token) e |= nvs_set_str(h, "token", token);
-    if (bridge) e |= nvs_set_str(h, "bridge", bridge);
-    if (e == ESP_OK) {
-        e = nvs_commit(h);
-    }
-    nvs_close(h);
+    esp_err_t e = commit(&next);
+    memset(&next, 0, sizeof(next));
     if (e != ESP_OK) {
         *err = "nvs write failed";
         return ESP_FAIL;
     }
-
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    if (ssid) strlcpy(s_cfg.ssid, ssid, sizeof(s_cfg.ssid));
-    if (pass) strlcpy(s_cfg.pass, pass, sizeof(s_cfg.pass));
-    if (token) strlcpy(s_cfg.token, token, sizeof(s_cfg.token));
-    if (bridge) strlcpy(s_cfg.bridge, bridge, sizeof(s_cfg.bridge));
-    xSemaphoreGive(s_lock);
-    ESP_LOGI(TAG, "provisioned (ssid %s, pass %s, token %s, bridge %s)", ssid ? "set" : "kept",
-             pass ? "set" : "kept", token ? "set" : "kept", bridge ? bridge : "kept");
+    ESP_LOGI(TAG, "provisioned (Wi-Fi / bridge address)");
     return ESP_OK;
+}
+
+static void rnd(void *buf, size_t len)
+{
+    esp_fill_random(buf, len);
+}
+
+static void erase_v1_token(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READWRITE, &h) == ESP_OK) {
+        if (nvs_erase_key(h, "token") == ESP_OK) {
+            nvs_commit(h);
+            ESP_LOGI(TAG, "v1 token erased");
+        }
+        nvs_close(h);
+    }
+}
+
+esp_err_t pebble_config_enroll(const cJSON *obj, bool *same, const char **err)
+{
+    pebble_rec_t cur, next;
+    pebble_config_record(&cur);
+    pebble_enroll_res_t r = pebble_rec_enroll(&cur, obj, rnd, &next, err);
+    memset(&cur, 0, sizeof(cur));
+    *same = r == PEBBLE_ENROLL_SAME;
+    esp_err_t e = ESP_OK;
+    if (r == PEBBLE_ENROLL_ERR) {
+        e = ESP_ERR_INVALID_ARG;
+    } else if (r == PEBBLE_ENROLL_NEW && commit(&next) != ESP_OK) {
+        *err = "nvs write failed";
+        e = ESP_FAIL;
+    }
+    memset(&next, 0, sizeof(next));
+    if (e == ESP_OK) {
+        erase_v1_token(); /* R1: the v1 bearer is retired once a v2 record is committed */
+        ESP_LOGI(TAG, "enrolled, gen %" PRIu32 "%s", pebble_config_gen(), *same ? " (unchanged)" : "");
+    }
+    return e;
 }
 
 esp_err_t pebble_config_forget(void)
 {
     nvs_handle_t h;
     if (nvs_open(NS, NVS_READWRITE, &h) == ESP_OK) {
+        uint32_t floor = 0;
+        nvs_get_u32(h, KEY_FLOOR, &floor);
         nvs_erase_all(h);
+        if (floor) {
+            nvs_set_u32(h, KEY_FLOOR, floor); /* the OTA version floor survives a factory reset */
+        }
         nvs_commit(h);
         nvs_close(h);
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    memset(&s_cfg, 0, sizeof(s_cfg));
-    strlcpy(s_cfg.bridge, "auto", sizeof(s_cfg.bridge));
+    pebble_rec_init(&s_rec);
     xSemaphoreGive(s_lock);
     ESP_LOGI(TAG, "config erased");
     return ESP_OK;
 }
 
-bool pebble_config_check_bearer(const char *auth)
+uint32_t pebble_config_seq_floor(void)
 {
-    static const char prefix[] = "Bearer ";
-    if (!auth || strncmp(auth, prefix, sizeof(prefix) - 1) != 0) {
-        return false;
+    uint32_t v = 0;
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READONLY, &h) == ESP_OK) {
+        nvs_get_u32(h, KEY_FLOOR, &v);
+        nvs_close(h);
     }
-    const char *given = auth + sizeof(prefix) - 1;
-    if (strlen(given) != PEBBLE_TOKEN_LEN) {
-        return false;
+    return v;
+}
+
+void pebble_config_raise_seq_floor(uint32_t seq)
+{
+    if (seq <= pebble_config_seq_floor()) {
+        return;
     }
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    bool have = strlen(s_cfg.token) == PEBBLE_TOKEN_LEN;
-    uint8_t diff = have ? 0 : 1;
-    for (int i = 0; i < PEBBLE_TOKEN_LEN; i++) {
-        diff |= (uint8_t)(tolower((unsigned char)given[i]) ^ tolower((unsigned char)s_cfg.token[i]));
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READWRITE, &h) == ESP_OK) {
+        if (nvs_set_u32(h, KEY_FLOOR, seq) == ESP_OK && nvs_commit(h) == ESP_OK) {
+            ESP_LOGI(TAG, "version floor -> %" PRIu32, seq);
+        }
+        nvs_close(h);
     }
-    xSemaphoreGive(s_lock);
-    return diff == 0;
+}
+
+/* ---- app key/value store ---- */
+
+static bool reserved_key(const char *key)
+{
+    return strcmp(key, "device_id") == 0 || strcmp(key, "dev_uid") == 0 || strcmp(key, "enroll_gen") == 0;
 }
 
 static bool valid_kv_key(const char *key)
@@ -211,7 +257,7 @@ static bool valid_kv_key(const char *key)
 
 bool pebble_kv_set(const char *key, const char *value)
 {
-    if (!valid_kv_key(key) || !value || strcmp(key, "device_id") == 0) {
+    if (!valid_kv_key(key) || !value || reserved_key(key)) {
         return false;
     }
     nvs_handle_t h;
@@ -231,10 +277,23 @@ bool pebble_kv_set(const char *key, const char *value)
 
 bool pebble_kv_get(const char *key, char *out, size_t out_len)
 {
-    if (strcmp(key, "device_id") == 0) { /* read-only, derived from the Wi-Fi MAC */
+    if (!key || !out || !out_len) {
+        return false;
+    }
+    /* Read-only platform keys for the app core's hello. */
+    if (strcmp(key, "device_id") == 0) { /* label, derived from the Wi-Fi MAC */
         return strlcpy(out, pebble_device_id(), out_len) < out_len;
     }
-    if (!valid_kv_key(key) || !out || !out_len) {
+    if (strcmp(key, "dev_uid") == 0) { /* transport v2 device_id (32 hex), empty if not enrolled */
+        char id[33];
+        pebble_config_ids(id, NULL);
+        return id[0] && strlcpy(out, id, out_len) < out_len;
+    }
+    if (strcmp(key, "enroll_gen") == 0) {
+        uint32_t g = pebble_config_gen();
+        return g && snprintf(out, out_len, "%" PRIu32, g) < (int)out_len;
+    }
+    if (!valid_kv_key(key)) {
         return false;
     }
     nvs_handle_t h;

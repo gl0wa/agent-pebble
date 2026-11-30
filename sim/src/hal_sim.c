@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "hal_sim.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -103,11 +104,14 @@ static void sim_haptic(uint16_t ms)
     }
 }
 
+/* Battery: settable from fixtures (`sim.power`), pebble_shot (`batt=`) and pebble_sim (g / j keys).
+ * It survives hal_sim_init so a shot can set it before the app boots; reset with hal_sim_power_reset. */
+static pebble_power_t s_power = {.percent = 87, .charging = false, .usb_powered = false};
+static bool s_has_battery = true;
+
 static void sim_power(pebble_power_t *out)
 {
-    out->percent = 87;
-    out->charging = false;
-    out->usb_powered = true;
+    *out = s_power;
 }
 
 static int8_t sim_rssi(void) { return -52; }
@@ -180,6 +184,54 @@ static const char *sim_crash(void)
     return s_crash;
 }
 
+/* ---- voice ---- */
+static bool s_mic_on, s_audio_on;
+static uint32_t s_mic_t0, s_mic_frames, s_audio_starts, s_audio_drops;
+static int16_t s_pcm[640];
+
+static bool sim_mic_capture(bool on)
+{
+    if (on && !s_mic_on) {
+        s_mic_t0 = sim_uptime();
+    } else if (!on && s_mic_on) {
+        uint32_t ms = sim_uptime() - s_mic_t0;
+        s_mic_frames += ms / 40;
+        /* What the device would stream: a 220 Hz sine at -12 dBFS (kept only to exercise the path). */
+        for (int i = 0; i < 640; i++) {
+            s_pcm[i] = (int16_t)(8192.0 * sin(2.0 * M_PI * 220.0 * i / 16000.0));
+        }
+    }
+    s_mic_on = on;
+    if (!s_quiet) {
+        printf("[hal] mic %s\n", on ? "on" : "off");
+    }
+    return true;
+}
+
+static uint8_t sim_mic_level(void)
+{
+    if (!s_mic_on) {
+        return 0;
+    }
+    /* Syllable-like swell: 0..90 at ~3 Hz. */
+    double t = (sim_uptime() - s_mic_t0) / 1000.0;
+    double v = 45.0 + 45.0 * sin(2.0 * M_PI * 3.0 * t);
+    return (uint8_t)(v < 0 ? 0 : v);
+}
+
+static void sim_audio_stream(bool on, uint32_t rate)
+{
+    if (on) {
+        s_audio_starts++;
+    } else if (rate) {
+        s_audio_drops++;
+    }
+    s_audio_on = on;
+    if (!s_quiet) {
+        printf("[hal] audio_stream %s %u\n", on ? "on" : "off", (unsigned)rate);
+    }
+}
+
 static pebble_hal_t s_hal;
 
 const pebble_hal_t *hal_sim_init(const sim_board_t *board, bool fake_clock, bool quiet)
@@ -197,6 +249,8 @@ const pebble_hal_t *hal_sim_init(const sim_board_t *board, bool fake_clock, bool
     s_crash_sent = false;
     s_prov_calls = 0;
     s_prov_pending = false;
+    s_mic_on = s_audio_on = false;
+    s_mic_frames = s_audio_starts = s_audio_drops = 0;
     snprintf(s_board_id, sizeof(s_board_id), "sim_%s", board->name);
     memset(&s_hal, 0, sizeof(s_hal));
     s_hal.info.board_id = s_board_id;
@@ -206,7 +260,9 @@ const pebble_hal_t *hal_sim_init(const sim_board_t *board, bool fake_clock, bool
     s_hal.info.shape = board->shape;
     s_hal.info.has_speaker = true;
     s_hal.info.has_haptics = true;
+    s_hal.info.has_battery = s_has_battery;
     s_hal.info.has_imu = true;
+    s_hal.info.has_mic = true;
     s_hal.send = sim_send;
     s_hal.epoch_s = sim_epoch;
     s_hal.uptime_ms = sim_uptime;
@@ -220,6 +276,9 @@ const pebble_hal_t *hal_sim_init(const sim_board_t *board, bool fake_clock, bool
     s_hal.set_volume = sim_volume;
     s_hal.crash_report = sim_crash;
     s_hal.start_provisioning = sim_start_provisioning;
+    s_hal.mic_capture = sim_mic_capture;
+    s_hal.mic_level = sim_mic_level;
+    s_hal.audio_stream = sim_audio_stream;
     return &s_hal;
 }
 
@@ -256,3 +315,32 @@ bool hal_sim_take_prov_request(void)
     return p;
 }
 void hal_sim_set_provisioning_hook(bool on) { s_hal.start_provisioning = on ? sim_start_provisioning : NULL; }
+bool hal_sim_mic_on(void) { return s_mic_on; }
+uint32_t hal_sim_mic_frames(void) { return s_mic_frames; }
+uint32_t hal_sim_audio_starts(void) { return s_audio_starts; }
+bool hal_sim_audio_on(void) { return s_audio_on; }
+uint32_t hal_sim_audio_drops(void) { return s_audio_drops; }
+void hal_sim_set_voice_hooks(bool on)
+{
+    s_hal.mic_capture = on ? sim_mic_capture : NULL;
+    s_hal.mic_level = on ? sim_mic_level : NULL;
+    s_hal.audio_stream = on ? sim_audio_stream : NULL;
+    s_hal.info.has_mic = on;
+}
+void hal_sim_set_power(int percent, bool charging, bool usb)
+{
+    s_power.percent = (int8_t)(percent < -1 ? -1 : percent > 100 ? 100 : percent);
+    s_power.charging = charging;
+    s_power.usb_powered = usb;
+}
+void hal_sim_set_has_battery(bool on)
+{
+    s_has_battery = on;
+    s_hal.info.has_battery = on;
+}
+void hal_sim_power_reset(void)
+{
+    hal_sim_set_power(87, false, false);
+    hal_sim_set_has_battery(true);
+}
+pebble_power_t hal_sim_get_power(void) { return s_power; }

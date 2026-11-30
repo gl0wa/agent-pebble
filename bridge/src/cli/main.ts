@@ -9,25 +9,38 @@ import { configCommand, envCommand } from "./config.js";
 import { deviceLogs } from "./logs.js";
 import { run } from "./run.js";
 import { serviceCommand } from "./service.js";
-import { ota } from "./ota.js";
+import { enroll } from "./enroll.js";
+import { initSigningKey, signingKeyPath } from "./keys.js";
+import { deviceManagement, ota } from "./ota.js";
 import { provision } from "./provision.js";
 import { t3Login } from "./t3-login.js";
+import { uiCommand } from "./ui.js";
+import { voiceCommand } from "./voice.js";
 
 const usage = `Usage
   pebble run [--t3-url <url> | --mock <fixture.jsonl> [--loop]]
              [--listen <host>] [--port <number>] [--no-mdns]
+             [--legacy-v1 --legacy-device <pebble-xxxx> ...]
   pebble t3-login [--operate]
+  pebble voice setup | test <wav> [--mode <mode>] [--focused [--free-text]]
+  pebble ui [--port <number>] [--print-url]
   pebble config get [key] | set <key> <value> | path
   pebble env add <id> --url <url> [--token-file <path>] | remove <id> | list
+  pebble env pair <id> --url <url> [--scope read|operate] [--name <name>] [--code-file <path>]
+  pebble env import-linked [--operate]
   pebble service install|uninstall|status|logs [--dry-run]
   pebble adapters install|uninstall claude|codex [--dry-run]
   pebble hook claude|codex
-  pebble devices
+  pebble devices [grant|revoke <device-id> voice|respond]
+  pebble devices rename <device-id> <label> | revoke <device-id>
+  pebble enroll --port <tty> [--bridge auto|host:port] [--ssid <ssid>] [--wifi-pass-file <path>]
   pebble provision --port <tty> [--ssid <ssid>] [--wifi-pass-file <path>]
-                   [--bridge auto|host:port]
   pebble provision --ble --ssid <ssid> [--device <pebble-xxxx>] [--pin-file <path>]
-                   [--wifi-pass-file <path>] [--bridge auto|host:port]
-  pebble ota <device-or-host> [--bin <path>]
+                   [--wifi-pass-file <path>]
+  pebble ota <device-or-host> [--bin <path>] [--allow-downgrade | --legacy-v1]
+  pebble info <device-or-host>
+  pebble reboot <device-or-host>
+  pebble keys init|path
   pebble logs <device> [--level <level>] [--tag <tag>] [--since <time>] [--color]
   pebble crashes [--decode --elf <path>]
   pebble state`;
@@ -57,8 +70,14 @@ async function main([command, ...args]: string[]): Promise<void> {
       process.stdout.write(values.operate ? "Saved a 30-day T3 operate session.\n" : "Saved a 30-day read-only T3 session.\n");
       return;
     }
+    case "ui":
+      await uiCommand(dir, args);
+      return;
     case "config":
       await configCommand(dir, args, print);
+      return;
+    case "voice":
+      await voiceCommand(dir, args, print);
       return;
     case "env":
       await envCommand(dir, args, print);
@@ -75,54 +94,102 @@ async function main([command, ...args]: string[]): Promise<void> {
     case "crashes": {
       const { values } = parseArgs({ args, options: { decode: { type: "boolean" }, elf: { type: "string" } } });
       if (Boolean(values.decode) !== Boolean(values.elf)) throw new CliError("Use --decode with --elf <path>");
-      print(readCrashes(dir, values.elf));
+      print(await readCrashes(dir, values.elf));
       return;
     }
     case "state":
-    case "devices":
+    case "devices": {
+      if (command === "devices" && args.length) {
+        const [action, id, grant, ...extra] = args;
+        if (action === "rename" && id && grant && !extra.length) {
+          registry.rename(id, grant);
+          return;
+        }
+        if (action === "revoke" && id && grant === undefined) {
+          registry.revoke(id);
+          return;
+        }
+        if ((action !== "grant" && action !== "revoke") || !id ||
+            (grant !== "voice" && grant !== "respond") || extra.length) {
+          throw new CliError("Use pebble devices grant|revoke <id> voice|respond");
+        }
+        print({ id, grants: await registry.setGrant(id, grant, action === "grant") });
+        return;
+      }
+    }
       parseArgs({ args });
       try {
         for await (const value of controlRequest(dir, { command })) print(value);
       } catch (error) {
         if (command !== "devices" || !(error instanceof BridgeUnavailable)) throw error;
-        print([...registry.read()].map(([id, device]) => ({ id, board: device.board, connected: false })));
+        print([...registry.read()].map(([id, device]) => ({
+          id, label: device.label, board: device.board, connected: false, grants: device.grants,
+        })));
       }
       return;
+    case "enroll": {
+      const { values } = parseArgs({ args, options: {
+        port: { type: "string" }, bridge: { type: "string" }, ssid: { type: "string" },
+        "wifi-pass-file": { type: "string" },
+      } });
+      if (!values.port) throw new CliError("USB enrollment requires --port <tty>");
+      const id = await enroll(registry, {
+        port: values.port, bridge: values.bridge, ssid: values.ssid, wifiPassFile: values["wifi-pass-file"],
+      });
+      process.stdout.write(`Enrolled ${id}.\n`);
+      return;
+    }
     case "provision": {
       const { values } = parseArgs({ args, options: {
         port: { type: "string" }, ble: { type: "boolean" }, ssid: { type: "string" },
         device: { type: "string" }, "pin-file": { type: "string" },
-        "wifi-pass-file": { type: "string" }, bridge: { type: "string" },
+        "wifi-pass-file": { type: "string" },
       } });
-      const options = { ssid: values.ssid, wifiPassFile: values["wifi-pass-file"], bridge: values.bridge };
+      const options = { ssid: values.ssid, wifiPassFile: values["wifi-pass-file"] };
       let id: string;
       if (values.ble) {
         if (values.port !== undefined) throw new CliError("Choose either --ble or --port <tty>");
         const { provisionBle } = await import("./provision-ble.js");
-        id = await provisionBle(registry, { ...options, device: values.device, pinFile: values["pin-file"] });
+        id = await provisionBle({ ...options, device: values.device, pinFile: values["pin-file"] });
       } else {
         if (values.device !== undefined || values["pin-file"] !== undefined) {
           throw new CliError("--device and --pin-file require --ble");
         }
         if (!values.port) throw new CliError("Provisioning requires --ble or --port <tty>");
-        id = await provision(registry, { ...options, port: values.port });
+        id = await provision({ ...options, port: values.port });
       }
       process.stdout.write(`Provisioned ${id}.\n`);
       return;
     }
     case "ota": {
       const { values, positionals: [target, ...extra] } = parseArgs({
-        args, options: { bin: { type: "string" } }, allowPositionals: true,
+        args, options: { bin: { type: "string" }, "allow-downgrade": { type: "boolean" },
+          "legacy-v1": { type: "boolean" } }, allowPositionals: true,
       });
       if (!target || extra.length) throw new CliError("OTA requires one device ID or host");
       let displayed = -1;
-      await ota({ target, bin: values.bin, dir, registry, progress: (sent, total) => {
+      await ota({ target, bin: values.bin, dir, registry, allowDowngrade: values["allow-downgrade"],
+        legacyV1: values["legacy-v1"], progress: (sent, total) => {
         const percent = Math.floor(sent * 100 / total);
         if (percent === displayed || (percent !== 100 && percent - displayed < 5)) return;
         displayed = percent;
         process.stderr.write(`Firmware upload ${percent}% (${sent}/${total} bytes)\n`);
       } });
       process.stdout.write("Device accepted the firmware image and is rebooting.\n");
+      return;
+    }
+    case "info":
+    case "reboot": {
+      const { positionals: [target, ...extra] } = parseArgs({ args, allowPositionals: true });
+      if (!target || extra.length) throw new CliError("Provide one device ID or host");
+      print(await deviceManagement({ target, dir, registry }, command === "info" ? "/info" : "/reboot"));
+      return;
+    }
+    case "keys": {
+      const [action, ...extra] = args;
+      if ((action !== "init" && action !== "path") || extra.length) throw new CliError("Use pebble keys init|path");
+      const path = action === "init" ? await initSigningKey(dir) : signingKeyPath(dir);
+      process.stdout.write(path + "\n");
       return;
     }
     case "logs":

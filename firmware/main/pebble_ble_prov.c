@@ -1,8 +1,9 @@
 /*
  * BLE Wi-Fi provisioning (docs/provisioning.md, "BLE provisioning") with espressif/network_provisioning:
  * NimBLE GATT transport, security 1 (X25519 + AES-CTR) with a random 6-digit PoP shown on the display.
- * Works with esp_prov.py and Espressif's "ESP BLE Provisioning" phone apps. A custom endpoint
- * "pebble-token" sets the bridge token and address, like pebble.provision.
+ * Works with esp_prov.py and Espressif's "ESP BLE Provisioning" phone apps. BLE sets Wi-Fi only:
+ * the former "pebble-token" endpoint is disabled (transport v2, R3) because Security 1's 6-digit PoP
+ * is guessable offline; keys are enrolled over USB (pebble.enroll).
  *
  * Memory: the BLE controller and NimBLE cost internal RAM that the UI and WebSocket need, so BLE
  * only exists in a provisioning boot. A normal boot releases the BT RAM to the heap at once
@@ -11,7 +12,7 @@
  * It ends on success (credentials stored, Wi-Fi connected) or after 10 minutes; then the manager is
  * de-initialised (NimBLE + controller down) and the BT RAM is released.
  *
- * Secrets (Wi-Fi password, token, PoP) are never logged.
+ * Secrets (Wi-Fi password, PoP) are never logged.
  *
  * SPDX-License-Identifier: MIT
  */
@@ -32,7 +33,6 @@
 
 #define PROV_TIMEOUT_MS    (10 * 60 * 1000)
 #define PROV_REQUEST_MAGIC 0x50524f56u /* "PROV" */
-#define TOKEN_ENDPOINT     "pebble-token"
 #define EV_END             BIT0
 #define EV_CRED_RECV       BIT1
 #define EV_CRED_FAIL       BIT2
@@ -216,45 +216,6 @@ static void on_prov_sync(void *user, network_prov_cb_event_t event, void *data)
     }
 }
 
-/* Custom endpoint: JSON {"token":"<64 hex>","bridge":"auto|host:port"}, both optional. Replies
- * {"ok":true,"device":"pebble-xxxx"} or {"ok":false,"error":"…"}. Wi-Fi goes through prov-config. */
-static esp_err_t token_handler(uint32_t session_id, const uint8_t *in, ssize_t inlen, uint8_t **out,
-                               ssize_t *outlen, void *priv)
-{
-    const char *err = NULL;
-    cJSON *obj = inlen > 0 ? cJSON_ParseWithLength((const char *)in, inlen) : NULL;
-    if (!cJSON_IsObject(obj)) {
-        err = "expected a JSON object";
-    } else if (cJSON_GetObjectItem(obj, "wifi_ssid") || cJSON_GetObjectItem(obj, "wifi_pass")) {
-        err = "send Wi-Fi through prov-config";
-    } else if (pebble_config_provision(obj, &err) == ESP_OK) {
-        err = NULL;
-        ESP_LOGI(TAG, "bridge settings received");
-    }
-    for (cJSON *it = obj ? obj->child : NULL; it; it = it->next) {
-        if (cJSON_IsString(it)) {
-            memset(it->valuestring, 0, strlen(it->valuestring));
-        }
-    }
-    cJSON_Delete(obj);
-
-    cJSON *r = cJSON_CreateObject();
-    cJSON_AddBoolToObject(r, "ok", err == NULL);
-    if (err) {
-        cJSON_AddStringToObject(r, "error", err);
-    } else {
-        cJSON_AddStringToObject(r, "device", pebble_device_id());
-    }
-    char *s = cJSON_PrintUnformatted(r);
-    cJSON_Delete(r);
-    if (!s) {
-        return ESP_ERR_NO_MEM;
-    }
-    *out = (uint8_t *)s;
-    *outlen = strlen(s);
-    return ESP_OK;
-}
-
 #define CHECK_STEP(step, call)                                                     \
     do {                                                                           \
         esp_err_t e_ = (call);                                                     \
@@ -274,14 +235,12 @@ static esp_err_t start_manager(char *pop, char *name, size_t name_len)
         .network_prov_wifi_conn_cfg = {.wifi_conn_attempts = 0},
     };
     CHECK_STEP("init", network_prov_mgr_init(cfg));
-    static const char *caps[] = {"pebble-token"};
-    network_prov_mgr_set_app_info("pebble", "1", caps, 1);
-    CHECK_STEP("endpoint", network_prov_mgr_endpoint_create(TOKEN_ENDPOINT));
+    static const char *caps[] = {NULL}; /* no custom endpoints: Wi-Fi only */
+    network_prov_mgr_set_app_info("pebble", "2", caps, 0);
 
     snprintf(pop, 7, "%06u", (unsigned)(esp_random() % 1000000));
     snprintf(name, name_len, "PROV_%s", pebble_device_id());
     CHECK_STEP("start", network_prov_mgr_start_provisioning(NETWORK_PROV_SECURITY_1, pop, name, NULL));
-    CHECK_STEP("register", network_prov_mgr_endpoint_register(TOKEN_ENDPOINT, token_handler, NULL));
     return ESP_OK;
 }
 

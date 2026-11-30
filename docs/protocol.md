@@ -11,7 +11,7 @@ default (e.g. unknown `phase` → treat as `idle`).
 
 ## Transport
 
-- WebSocket, text frames, one JSON object per frame, UTF-8.
+- WebSocket, text frames, one JSON object per frame, UTF-8. Opt-in voice also uses binary frames.
 - The **bridge is the server**; the **device is the client**.
   - Default port `8787`, path `/device`.
   - The bridge advertises mDNS `_agentpebble._tcp` with TXT `v=1`, `path=/device`. Devices may also have
@@ -109,7 +109,8 @@ uses it for its clock and quiet hours. It follows the bridge host's time zone.
 Answers a pending approval, or a multiple-choice question.
 
 The device may send it only when `request.options` is present, which means the bridge holds an
-operate-scoped credential and the user has enabled responding. The device MUST require a deliberate
+operate-scoped credential, the user has enabled responding, and the device has the `respond` grant.
+The device MUST require a deliberate
 gesture: hold-to-confirm for at least 1 s, never a single tap. The bridge then:
 - re-checks that the request is still pending and that the option id was offered;
 - maps the option id back to the orchestrator decision;
@@ -160,18 +161,24 @@ gesture: hold-to-confirm for at least 1 s, never a single tap. The bridge then:
 ## Voice (v1.2, opt-in)
 
 Push-to-talk from the device. Audio is transcribed **on the bridge host**; nothing goes to a cloud service unless
-the user configures one. An action that changes orchestrator state (reply, answer, new task) needs the bridge's
-operate credential and a hold-to-confirm on the device **after** the user has seen the transcript.
+the user configures one. An action that changes orchestrator state (reply, answer, new task) needs the target
+environment's operate credential, the device's `voice` grant, and a hold-to-confirm on the device **after** the
+user has seen the transcript.
 
 The bridge advertises support in `hello`: `"voice":{"stt":true,"tts":true,"actions":["reply","answer","status","new"]}`.
-Without that field, the device hides its mic button.
+Without that field, the device hides its mic button. `tts` indicates whether local speech synthesis is available.
+`actions` lists the device's supported intents. Devices without the `voice` grant are offered `status` only.
+The transcript's `actions` contains the choices available for that session.
 
 ### Audio transport
 - The voice session's audio uses **binary WebSocket frames**: raw PCM, 16-bit signed little-endian, mono,
   16 kHz, at most 4096 bytes per frame. Only one voice session and one playback stream can exist at a time, so binary
-  frames need no header. Device → bridge binary frames always belong to the open voice session. Bridge → device
-  binary frames always belong to the current `audio.start` stream.
-- A recording lasts at most 30 s, after which the device ends it. The bridge drops sessions that have been idle for more than 5 s.
+  frames need no header. Device → bridge binary frames always belong to the open voice session. The device
+  normally sends 40 ms (1280-byte) frames. Bridge → device binary frames always belong to the current
+  `audio.start` stream and are paced by the amount of audio sent. Playback is text-only during quiet hours,
+  when sound is off or when volume is zero.
+- A recording lasts at most 30 s, after which the device ends it. The bridge drops recordings that have received
+  no audio for 5 s, including when no audio has arrived since `voice.start`.
 
 ### Device → bridge
 | Frame | Meaning |
@@ -179,15 +186,24 @@ Without that field, the device hides its mic button.
 | `{"t":"voice.start","id":"v_1","mode":"auto","task":"t_9f2c"}` | Starts recording. `mode` is `auto`, `reply`, `answer`, `status` or `new`. `task` is the focused task, if any. |
 | *(binary PCM frames)* | Audio. |
 | `{"t":"voice.end","id":"v_1"}` / `{"t":"voice.cancel","id":"v_1"}` | Released, or cancelled. |
-| `{"t":"voice.confirm","id":"v_1","action":"send","project":"p_2"}` | Sent after the hold-to-confirm. `action` is one of the offered action ids. `project` is required for `new`. |
+| `{"t":"voice.confirm","id":"v_1","action":"start","project":"p_2","offer":"<32 hex>"}` | Sent after the hold-to-confirm. `action` is one of the offered action ids. `project` is required for `new`. In transport v2, echo the transcript’s `offer`. |
 
 ### Bridge → device
 | Frame | Meaning |
 |---|---|
-| `{"t":"voice.transcript","id":"v_1","text":"≤ 280","intent":"reply","target":{"task":"t_9f2c","title":"…"},"actions":[{"id":"send","label":"Send"}],"projects":[{"id":"p_2","name":"agent-pebble"}]}` | Shows what the bridge heard and what it will do. `projects` (≤ 6) appears only for `new`. With `intent:"status"`, `actions` is empty: the bridge answers right away with `voice.reply`. |
+| `{"t":"voice.transcript","id":"v_1","text":"≤ 280","intent":"reply","target":{"task":"t_9f2c","title":"…"},"actions":[{"id":"send","label":"Send"}],"offer":"<32 hex>"}` | Shows what the bridge heard and what it will do. `projects` (≤ 6, each with `id` and `name`) appears only for `new`. With `intent:"status"`, `actions` is empty: the bridge answers right away with `voice.reply`. |
 | `{"t":"voice.reply","id":"v_1","text":"≤ 280"}` | A spoken or written answer, for status queries. It is followed by an optional audio stream. |
 | `{"t":"voice.result","id":"v_1","ok":true,"text":"Sent to agent-pebble"}` | Result of a confirmed action. On failure, `ok` is false and `error` says why. |
 | `{"t":"audio.start","id":"a_1","rate":16000}` … binary … `{"t":"audio.end","id":"a_1"}` | TTS playback, at most 20 s. |
+
+The bridge offers `send` for reply, `answer` for a free-text answer, and `start` for a new thread. The device
+uses the offered id in `voice.confirm` and requires a hold of at least 1 s after showing the transcript.
+In transport v2 the transcript carries a single-use `offer` when it offers a mutation. Only the connection
+that recorded the audio may confirm it, once, within 120 s of the transcript. A session ID
+may be used once per connection, so a reboot can start again at `v_1`. The bridge uses the transcript and target
+that it offered and checks that the target is still current before dispatch. If no action
+is available, the bridge sends the transcript with no actions and a failed `voice.result`. The bridge may also
+send a failed `voice.result` for recording or transcription errors.
 
 ### Intent resolution (bridge)
 - `mode` other than `auto` → that intent.
@@ -198,3 +214,76 @@ Without that field, the device hides its mic button.
   - `status` for questions ("what…", "how much…", "status", "anything need me");
   - `new` for an utterance starting with "new task" or "start";
   - otherwise `status`.
+
+## Transport v2 (secure) — implementation contract
+
+Implements `docs/security-design.md` decisions R1–R10. Wire details that are not listed here follow
+`docs/reviews/2026-11-security-design-review.md`. Once both sides ship v2, v1 bearer transport is accepted only
+by a bridge started with `--legacy-v1`, which is off by default.
+
+### Identities and keys (created at USB enrollment)
+- `bridge_id` and `device_id` are 16 random bytes, written as 32 lowercase hex characters. The short name `pebble-xxxx` is now only a label.
+- `k_link` (TLS PSK) and `k_admin` (HTTP HMAC) are 32 random bytes each, independent of each other.
+- The bridge registry entry holds `{device_id, label, board, generation, k_link, k_admin, grants[], bridge_id}`.
+  Its file has mode 0600 and is written atomically through a temp file and rename.
+
+### WebSocket over TLS-PSK
+- `wss://<bridge>:8787/device`. The device connects with TLS 1.2, cipher `ECDHE-PSK-CHACHA20-POLY1305` only. There is no
+  session resumption, no tickets, no renegotiation and no certificate. The PSK identity is `device_id` hex and the PSK is `k_link`.
+- After the WS upgrade, frames are the v1/v1.1/v1.2 frame set unchanged. TLS protects them.
+- `hello` (bridge → device) adds `"bridge_id"`. The device closes the connection if it differs from the enrolled
+  `bridge_id`. The device's own `hello` adds `"device_id"`, `"gen"` (the enrollment generation) and `"tv":2`.
+- A failed handshake looks like a TLS alert or a reset. After 3 consecutive failed handshakes with an unchanged
+  config, the device reports `PEBBLE_CONN_AUTH_FAILED` ("re-pair").
+- Admission limits (M2): at most 4 TLS handshakes in flight per source IP and 16 in total. The TLS handshake and the WS upgrade
+  must finish within 10 s, and each device may hold one session at a time (a newer session replaces the older one).
+
+### USB enrollment (`pebble.enroll`, replaces `pebble.provision` for keys)
+```
+pebble.enroll {"v":2,"gen":3,"bridge_id":"…","device_id":"…","k_link":"…","k_admin":"…",
+               "bridge":"auto|host:port","wifi_ssid":"…","wifi_pass":"…"}
+```
+- The device stages the record, validates it completely, and commits it in **one NVS commit** (the record is stored as
+  a single versioned blob). It replies `PEBBLE_OK {"device_id":"…","gen":3}` only after the commit has succeeded.
+- Re-sending the same `gen` is idempotent. A lower `gen` is rejected.
+- The host promotes the pending registry generation only after it sees `PEBBLE_OK` with the matching `gen`.
+- `device_id` may be omitted on first enrollment, in which case the device generates one and returns it.
+- `pebble.provision` keeps working for Wi-Fi fields only. Its `token` field is rejected with `PEBBLE_ERR use pebble.enroll`.
+- BLE `pebble-token` is disabled (R3). BLE sets Wi-Fi only.
+
+### HTTP management (port 80, review #6/#7 exact formats)
+1. `POST /challenge` with body `{"nonce":"<32 hex client nonce>"}` → `{"challenge":"<32 hex>","mac":"<challenge_mac>"}`.
+   The client verifies `challenge_mac` before going further, which authenticates the device. A challenge lives 30 s and is
+   single-use. At most 4 can be outstanding, and they are cleared on reboot.
+2. The real request carries `Authorization: Pebble-HMAC id=<device_id>,challenge=<hex>,sig=<request_mac>`,
+   `X-Content-SHA256`, `X-Pebble-Flags: -` (or `allow-downgrade`) and an exact `Content-Length`.
+3. Every response carries `X-Pebble-MAC: <response_mac>`, and the client verifies it before reporting success.
+- Routes are a fixed allowlist with no query strings, and parameters go in a signed JSON body: `POST /info`,
+  `POST /ota`, `POST /reboot`, `POST /provision/ble`. With `CONFIG_PEBBLE_DEBUG_ENDPOINTS=y` only, there is also
+  `POST /debug` with body `{"op":"crash|sound|wake|kv|ptt|bridge|bench",…}`.
+
+### OTA (review #8–#10)
+- The device verifies the full streamed length and the digest, then `esp_ota_end` (RSA-PSS-3072 signature against the
+  running app's key), then the board id and version from the signed custom app descriptor `pebble_app_desc_t`:
+  36 bytes, little-endian, at image offset 288. Fields: `magic "PBDS"`, `ver u32 = 1`, `board_id char[24]` (NUL-padded) and `seq u32`
+  (derived from `firmware/version.txt` as major·10000 + minor·1000 + patch, so 0.3.0 → 3000). Only after all of that does it call `esp_ota_set_boot_partition`.
+- Version floor: `seq` must be at least `max(running seq, NVS floor)` unless `allow-downgrade` is set (developer builds only).
+- The image is marked valid after 30 s of sustained local health **and** either a completed v2 session or a local confirmation.
+  It rolls back at 120 s if it is still unhealthy.
+
+### Approvals with context and single-use offers (R8/R9, M1)
+- `request` gains:
+  - `offer`: 32 hex characters, single-use, bound to (device, session, environment, request id, options snapshot), expiring after 120 s. While the request stays pending,
+    the bridge resends the task with a fresh `offer` once the current one is 60 s old, and the previous token stays valid
+    until its own expiry. Consuming either token retires both. A `respond` with a stale token gets `expired` and the task
+    is resent with a fresh offer;
+  - `summary`: the redacted kind and target, ≤ 96 bytes, e.g. `Run: npm test`, `Edit: src/app.ts`;
+  - `detail`: ≤ 280 bytes, redacted. Secrets, home paths, tokens and URLs with credentials are masked before projection.
+- `options` is present only when the device has the `respond` grant **and** the context is complete. Otherwise the
+  request is shown read-only.
+- `voice.transcript` may carry an `offer`, which `voice.confirm` echoes. Voice mutations follow the same single-use rules.
+- `respond` adds `"offer"`. The bridge consumes the offer atomically before dispatching. Session-wide and always-allow
+  options are never offered to devices.
+
+- Voice mutations use the same 120 s offer lifetime. The bridge binds the offer to the recording session,
+  transcript, action and task or offered projects, then rechecks the voice grant and live destination at dispatch.

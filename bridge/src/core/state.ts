@@ -2,13 +2,25 @@ import type { AdapterEvent, TaskObservation } from "../adapters/adapter.js";
 import { boundedEnv, boundedNotice, boundedQuota, boundedTask } from "./limits.js";
 import { NotificationGate } from "./notifications.js";
 import { jsonBytes, nowSeconds, STATE_BYTES } from "./protocol.js";
-import type { BridgeFrame, Env, Phase, Quota, StateFrame } from "./protocol.js";
+import type { BridgeFrame, Env, Phase, Quota, StateFrame, Task } from "./protocol.js";
 
 const PRIORITY: Record<Phase, number> = {
   waiting_approval: 0, waiting_input: 0, limited: 0, running: 1, starting: 1, queued: 1,
   idle: 2, failed: 0, interrupted: 3, completed: 3,
 };
 const RECENT_SECONDS = 24 * 60 * 60;
+const QUOTA_STATUS_RANK = { unavailable: 0, stale: 1, ok: 2 };
+
+function preferQuota(candidate: Quota, previous: Quota): boolean {
+  const status = QUOTA_STATUS_RANK[candidate.status] - QUOTA_STATUS_RANK[previous.status];
+  const recency = candidate.checked - previous.checked;
+  if (candidate.provider === "codex") {
+    const hasWindows = (quota: Quota) => quota.status !== "unavailable" && quota.windows.length > 0;
+    const data = Number(hasWindows(candidate)) - Number(hasWindows(previous));
+    return (data || recency || status) > 0;
+  }
+  return (status || recency) > 0;
+}
 
 function isSettled(phase: Phase): boolean {
   return phase === "completed" || phase === "failed" || phase === "interrupted";
@@ -33,6 +45,24 @@ export class StateStore {
 
   get current(): StateFrame {
     return this.state;
+  }
+
+  task(id: string): Task | undefined {
+    const now = this.now();
+    for (const source of this.sources.values()) {
+      const observation = source.tasks.get(id);
+      if (observation && (observation.expiresAt === undefined || observation.expiresAt > now)) return observation.task;
+    }
+  }
+
+  observedTasks(now = this.now()): Task[] {
+    const tasks = new Map<string, Task>();
+    for (const { tasks: sourceTasks } of this.sources.values()) {
+      for (const [id, { task, expiresAt }] of sourceTasks) {
+        if (expiresAt === undefined || expiresAt > now) tasks.set(id, task);
+      }
+    }
+    return [...tasks.values()];
   }
 
   remove(source: string): BridgeFrame[] {
@@ -130,9 +160,7 @@ export class StateStore {
           ? { ...quota, status: "stale" as const }
           : quota;
         const old = quotas.get(candidate.provider);
-        const rank = { unavailable: 0, stale: 1, ok: 2 };
-        if (!old || rank[candidate.status] > rank[old.status] ||
-          (candidate.status === old.status && candidate.checked > old.checked)) {
+        if (!old || preferQuota(candidate, old)) {
           quotas.set(candidate.provider, candidate);
         }
       }

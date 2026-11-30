@@ -1,0 +1,4 @@
+# Developer profile (opt-in): idf.py -B build-dev -DPEBBLE_PROFILE=dev -DPEBBLE_SIGNING_KEY=<pem> build
+# Adds POST /debug and honours "allow-downgrade" on OTA. Never ship an image built with this file.
+CONFIG_PEBBLE_DEBUG_ENDPOINTS=y
+CONFIG_PEBBLE_ALLOW_DOWNGRADE=y

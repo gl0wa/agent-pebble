@@ -14,8 +14,8 @@
 #define PA_MAX_DEPTH 12
 
 /* Scratch for full-state decodes; static to keep it off the stack (about 10 KB). */
-static pa_task_t s_tasks[PA_MAX_TASKS];
-static pa_env_t s_envs[PA_MAX_ENVS];
+PA_EXT_BSS static pa_task_t s_tasks[PA_MAX_TASKS];
+PA_EXT_BSS static pa_env_t s_envs[PA_MAX_ENVS];
 
 static bool depth_ok(const char *s, size_t len)
 {
@@ -78,6 +78,22 @@ static bool jbool(const cJSON *o, const char *key, bool def)
 
 #define EPOCH_MAX ((int64_t)1 << 40)
 #define COPY(dst, obj, key) pa_strlcpy_utf8((dst), jstr((obj), (key)), sizeof(dst))
+
+/* Transport v2 offers are exactly 32 lowercase hex characters; anything else is no offer. */
+static void copy_offer(char dst[PA_OFFER_SZ], const cJSON *obj)
+{
+    const char *s = jstr(obj, "offer");
+    dst[0] = 0;
+    if (!s || strlen(s) != PA_OFFER_SZ - 1) {
+        return;
+    }
+    for (const char *p = s; *p; p++) {
+        if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f'))) {
+            return;
+        }
+    }
+    memcpy(dst, s, PA_OFFER_SZ);
+}
 
 typedef struct {
     const char *name;
@@ -185,6 +201,8 @@ static bool decode_task(const cJSON *o, pa_task_t *t)
         t->req_blocking = jbool(r, "blocking", t->req_kind == PA_REQ_APPROVAL || t->req_kind == PA_REQ_QUESTION);
         COPY(t->req_id, r, "id");
         COPY(t->req_summary, r, "summary");
+        COPY(t->req_detail, r, "detail");
+        copy_offer(t->req_offer, r);
         const cJSON *opts = cJSON_GetObjectItemCaseSensitive(r, "options");
         const cJSON *o2;
         const cJSON *oarr = cJSON_IsArray(opts) ? opts : NULL;
@@ -211,6 +229,9 @@ static bool decode_task(const cJSON *o, pa_task_t *t)
         const char *rid = jstr(r, "id");
         if (!t->req_id[0] || strlen(rid) >= sizeof(t->req_id) || strlen(t->id) != strlen(jstr(o, "id"))) {
             t->n_options = 0; /* a respond must name the request and task exactly (no truncated ids) */
+        }
+        if (!t->req_offer[0]) {
+            t->n_options = 0; /* v2: no single-use offer, nothing to answer with: read-only */
         }
     }
     return true;
@@ -389,6 +410,130 @@ static void handle_respond_result(pa_model_t *m, const cJSON *root)
     m->changed |= PA_CH_RESPOND;
 }
 
+pa_vintent_t pa_proto_vintent(const char *s)
+{
+    static const pa_enum_entry_t k[] = {
+        {"reply", PA_VI_REPLY}, {"answer", PA_VI_ANSWER}, {"status", PA_VI_STATUS}, {"new", PA_VI_NEW},
+    };
+    return (pa_vintent_t)LOOKUP(k, s, PA_VI_NONE);
+}
+
+const char *pa_proto_vintent_name(pa_vintent_t i)
+{
+    static const char *const names[] = {"auto", "reply", "answer", "status", "new"};
+    return (unsigned)i < 5 ? names[i] : "auto";
+}
+
+/* hello.voice: {"stt":true,"tts":true,"actions":["reply","answer","status","new"]}; absent = no voice. */
+static void apply_voice_caps(pa_model_t *m, const cJSON *root)
+{
+    pa_voice_rx_t *v = &m->voice;
+    const cJSON *o = cJSON_GetObjectItemCaseSensitive(root, "voice");
+    bool was = v->enabled;
+    uint8_t was_actions = v->actions;
+    v->enabled = cJSON_IsObject(o);
+    v->stt = v->enabled && jbool(o, "stt", true);
+    v->tts = v->enabled && jbool(o, "tts", false);
+    v->actions = 0;
+    const cJSON *a = v->enabled ? cJSON_GetObjectItemCaseSensitive(o, "actions") : NULL;
+    const cJSON *it;
+    if (!cJSON_IsArray(a)) {
+        a = NULL;
+    }
+    cJSON_ArrayForEach(it, a)
+    {
+        pa_vintent_t i = cJSON_IsString(it) ? pa_proto_vintent(it->valuestring) : PA_VI_NONE;
+        if (i != PA_VI_NONE) {
+            v->actions |= (uint8_t)PA_VI_BIT(i);
+        }
+    }
+    if (v->enabled && !v->stt) {
+        v->enabled = false; /* nothing to talk to */
+    }
+    if (was != v->enabled || was_actions != v->actions) {
+        m->changed |= PA_CH_VOICE;
+    }
+}
+
+static void handle_voice(pa_model_t *m, const cJSON *root, pa_frame_t f)
+{
+    pa_voice_rx_t *v = &m->voice;
+    COPY(v->id, root, "id");
+    COPY(v->text, root, "text");
+    if (f == PA_FRAME_VOICE_TRANSCRIPT) {
+        v->last = PA_VF_TRANSCRIPT;
+        v->intent = pa_proto_vintent(jstr(root, "intent"));
+        const cJSON *t = cJSON_GetObjectItemCaseSensitive(root, "target");
+        COPY(v->target_task, t, "task");
+        COPY(v->target_title, t, "title");
+        v->n_actions = 0;
+        const cJSON *it;
+        const cJSON *acts = cJSON_GetObjectItemCaseSensitive(root, "actions");
+        if (!cJSON_IsArray(acts)) {
+            acts = NULL;
+        }
+        cJSON_ArrayForEach(it, acts)
+        {
+            if (v->n_actions >= PA_VOICE_ACTIONS) {
+                break;
+            }
+            pa_option_t *a = &v->actions_v[v->n_actions];
+            const char *id = jstr(it, "id");
+            if (!id || !id[0] || strlen(id) >= sizeof(a->id)) {
+                continue; /* a confirm must echo the id exactly */
+            }
+            COPY(a->id, it, "id");
+            COPY(a->label, it, "label");
+            if (!a->label[0]) {
+                pa_strlcpy_utf8(a->label, a->id, sizeof(a->label));
+            }
+            v->n_actions++;
+        }
+        copy_offer(v->offer, root);
+        v->n_projects = 0;
+        const cJSON *projs = cJSON_GetObjectItemCaseSensitive(root, "projects");
+        if (!cJSON_IsArray(projs)) {
+            projs = NULL;
+        }
+        cJSON_ArrayForEach(it, projs)
+        {
+            if (v->n_projects >= PA_VOICE_PROJECTS) {
+                break;
+            }
+            pa_vproject_t *p = &v->projects[v->n_projects];
+            const char *id = jstr(it, "id");
+            if (!id || !id[0] || strlen(id) >= sizeof(p->id)) {
+                continue;
+            }
+            COPY(p->id, it, "id");
+            COPY(p->name, it, "name");
+            if (!p->name[0]) {
+                pa_strlcpy_utf8(p->name, p->id, sizeof(p->name));
+            }
+            v->n_projects++;
+        }
+    } else if (f == PA_FRAME_VOICE_REPLY) {
+        v->last = PA_VF_REPLY;
+    } else {
+        v->last = PA_VF_RESULT;
+        v->ok = jbool(root, "ok", false);
+        COPY(v->error, root, "error");
+    }
+    v->count++;
+    m->changed |= PA_CH_VOICE;
+}
+
+static void handle_audio(pa_model_t *m, const cJSON *root, bool start)
+{
+    pa_voice_rx_t *v = &m->voice;
+    v->audio_on = start;
+    if (start) {
+        v->audio_rate = (uint32_t)jint(root, "rate", 16000, 8000, 48000);
+    }
+    v->audio_count++;
+    m->changed |= PA_CH_VOICE;
+}
+
 static void apply_offset(pa_model_t *m, const cJSON *root)
 {
     const cJSON *o = cJSON_GetObjectItemCaseSensitive(root, "utc_offset");
@@ -403,7 +548,9 @@ static pa_frame_t frame_type(const char *t)
         {"hello", PA_FRAME_HELLO}, {"state", PA_FRAME_STATE}, {"task", PA_FRAME_TASK},
         {"task.del", PA_FRAME_TASK_DEL}, {"quota", PA_FRAME_QUOTA}, {"notify", PA_FRAME_NOTIFY},
         {"ping", PA_FRAME_PING}, {"ota", PA_FRAME_OTA}, {"settings", PA_FRAME_SETTINGS},
-        {"respond.result", PA_FRAME_RESPOND_RESULT},
+        {"respond.result", PA_FRAME_RESPOND_RESULT}, {"voice.transcript", PA_FRAME_VOICE_TRANSCRIPT},
+        {"voice.reply", PA_FRAME_VOICE_REPLY}, {"voice.result", PA_FRAME_VOICE_RESULT},
+        {"audio.start", PA_FRAME_AUDIO_START}, {"audio.end", PA_FRAME_AUDIO_END},
     };
     return (pa_frame_t)LOOKUP(k_frames, t, PA_FRAME_NONE);
 }
@@ -447,6 +594,7 @@ pa_rx_result_t pa_proto_handle(pa_model_t *m, const char *json, size_t len, uint
         pa_model_sync_clock(m, jint(root, "now", 0, 0, EPOCH_MAX), uptime_ms);
         apply_offset(m, root);
         apply_envs(m, root);
+        apply_voice_caps(m, root);
         break;
     case PA_FRAME_STATE:
         m->seq = (uint32_t)jint(root, "seq", m->seq, 0, UINT32_MAX);
@@ -494,6 +642,19 @@ pa_rx_result_t pa_proto_handle(pa_model_t *m, const char *json, size_t len, uint
             res = PA_RX_BAD_FRAME;
         }
         break;
+    case PA_FRAME_VOICE_TRANSCRIPT:
+    case PA_FRAME_VOICE_REPLY:
+    case PA_FRAME_VOICE_RESULT:
+        if (jstr(root, "id")) {
+            handle_voice(m, root, f);
+        } else {
+            res = PA_RX_BAD_FRAME;
+        }
+        break;
+    case PA_FRAME_AUDIO_START:
+    case PA_FRAME_AUDIO_END:
+        handle_audio(m, root, f == PA_FRAME_AUDIO_START);
+        break;
     case PA_FRAME_OTA:  /* reserved: handled by firmware/main later */
     case PA_FRAME_NONE:
     default:
@@ -517,17 +678,34 @@ static size_t finish(int r, size_t n)
     return (r > 0 && (size_t)r < n) ? (size_t)r : 0;
 }
 
-size_t pa_proto_fmt_hello(char *buf, size_t n, const pebble_board_info_t *info, const char *device_id)
+static bool is_hex32(const char *s)
 {
-    char dev[48], board[48], fw[48];
+    if (!s || strlen(s) != 32) {
+        return false;
+    }
+    for (; *s; s++) {
+        if (!((*s >= '0' && *s <= '9') || (*s >= 'a' && *s <= 'f'))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+size_t pa_proto_fmt_hello(char *buf, size_t n, const pebble_board_info_t *info, const char *device_id,
+                          const char *uid, uint32_t gen)
+{
+    char dev[48], board[48], fw[48], v2[96] = "";
     pa_json_escape(dev, sizeof(dev), device_id ? device_id : "pebble");
     pa_json_escape(board, sizeof(board), info->board_id ? info->board_id : "unknown");
     pa_json_escape(fw, sizeof(fw), info->fw_version ? info->fw_version : "0.0.0");
+    if (is_hex32(uid)) {
+        snprintf(v2, sizeof(v2), ",\"device_id\":\"%s\",\"gen\":%" PRIu32 ",\"tv\":2", uid, gen);
+    }
     int r = snprintf(buf, n,
                      "{\"t\":\"hello\",\"v\":%d,\"device\":\"%s\",\"board\":\"%s\",\"fw\":\"%s\","
-                     "\"w\":%u,\"h\":%u,\"shape\":\"%s\"}",
+                     "\"w\":%u,\"h\":%u,\"shape\":\"%s\"%s}",
                      PA_PROTO_VERSION, dev, board, fw, (unsigned)info->width, (unsigned)info->height,
-                     info->shape == PEBBLE_SHAPE_ROUND ? "round" : "rect");
+                     info->shape == PEBBLE_SHAPE_ROUND ? "round" : "rect", v2);
     return finish(r, n);
 }
 
@@ -553,16 +731,19 @@ size_t pa_proto_fmt_focus(char *buf, size_t n, const char *task_id_or_null)
     return finish(snprintf(buf, n, "{\"t\":\"focus\",\"task\":\"%s\"}", id), n);
 }
 
-size_t pa_proto_fmt_respond(char *buf, size_t n, const char *task_id, const char *request_id, const char *option_id)
+size_t pa_proto_fmt_respond(char *buf, size_t n, const char *task_id, const char *request_id, const char *option_id,
+                            const char *offer)
 {
     char t[PA_ID_SZ * 6], r[PA_ID_SZ * 6], o[PA_OPT_ID_SZ * 6];
-    if (!task_id || !request_id || !option_id || !request_id[0] || !option_id[0]) {
+    if (!task_id || !request_id || !option_id || !request_id[0] || !option_id[0] || !is_hex32(offer)) {
         return 0;
     }
     pa_json_escape(t, sizeof(t), task_id);
     pa_json_escape(r, sizeof(r), request_id);
     pa_json_escape(o, sizeof(o), option_id);
-    return finish(snprintf(buf, n, "{\"t\":\"respond\",\"task\":\"%s\",\"request\":\"%s\",\"option\":\"%s\"}", t, r, o),
+    return finish(snprintf(buf, n,
+                           "{\"t\":\"respond\",\"task\":\"%s\",\"request\":\"%s\",\"option\":\"%s\",\"offer\":\"%s\"}",
+                           t, r, o, offer),
                   n);
 }
 
@@ -576,4 +757,51 @@ size_t pa_proto_fmt_status(char *buf, size_t n, int batt, bool charging, int rss
         r = snprintf(buf, n, "{\"t\":\"status\",\"rssi\":%d,\"uptime\":%" PRIu32 "}", rssi, uptime_s);
     }
     return finish(r, n);
+}
+
+size_t pa_proto_fmt_voice_start(char *buf, size_t n, const char *id, pa_vintent_t mode, const char *task)
+{
+    char i[PA_ID_SZ * 6], t[PA_ID_SZ * 6];
+    if (!id || !id[0]) {
+        return 0;
+    }
+    pa_json_escape(i, sizeof(i), id);
+    if (task && task[0]) {
+        pa_json_escape(t, sizeof(t), task);
+        return finish(snprintf(buf, n, "{\"t\":\"voice.start\",\"id\":\"%s\",\"mode\":\"%s\",\"task\":\"%s\"}", i,
+                               pa_proto_vintent_name(mode), t),
+                      n);
+    }
+    return finish(
+        snprintf(buf, n, "{\"t\":\"voice.start\",\"id\":\"%s\",\"mode\":\"%s\"}", i, pa_proto_vintent_name(mode)), n);
+}
+
+size_t pa_proto_fmt_voice_end(char *buf, size_t n, const char *id, bool cancel)
+{
+    char i[PA_ID_SZ * 6];
+    if (!id || !id[0]) {
+        return 0;
+    }
+    pa_json_escape(i, sizeof(i), id);
+    return finish(snprintf(buf, n, "{\"t\":\"voice.%s\",\"id\":\"%s\"}", cancel ? "cancel" : "end", i), n);
+}
+
+size_t pa_proto_fmt_voice_confirm(char *buf, size_t n, const char *id, const char *action, const char *project,
+                                  const char *offer)
+{
+    char i[PA_ID_SZ * 6], a[PA_OPT_ID_SZ * 6], p[PA_ID_SZ * 6 + 16] = "", of[48] = "";
+    if (!id || !id[0] || !action || !action[0]) {
+        return 0;
+    }
+    pa_json_escape(i, sizeof(i), id);
+    pa_json_escape(a, sizeof(a), action);
+    if (project && project[0]) {
+        char e[PA_ID_SZ * 6];
+        pa_json_escape(e, sizeof(e), project);
+        snprintf(p, sizeof(p), ",\"project\":\"%s\"", e);
+    }
+    if (is_hex32(offer)) {
+        snprintf(of, sizeof(of), ",\"offer\":\"%s\"", offer);
+    }
+    return finish(snprintf(buf, n, "{\"t\":\"voice.confirm\",\"id\":\"%s\",\"action\":\"%s\"%s%s}", i, a, p, of), n);
 }

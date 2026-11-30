@@ -276,10 +276,18 @@ void pa_home_create(lv_obj_t *tile)
     H.top = text_label(tile, L->f_small, PA_C_TEXT3, L->top_y);
     if (L->round) {
         /* Local time: small and quiet at 12 o'clock, inside the quota rings. */
-        H.clock = pa_label(tile, L->f_mid, PA_C_TEXT2);
+        /* One centred row: [moon] clock [battery]; hidden parts take no room. */
+        H.clock_row = pa_box(tile);
+        lv_obj_set_size(H.clock_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(H.clock_row, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(H.clock_row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(H.clock_row, 8, 0);
+        lv_obj_align(H.clock_row, LV_ALIGN_TOP_MID, 0, L->h * 36 / 466);
+        pa_moon_create(&H.moon, H.clock_row, L->h * 15 / 466, PA_C_TEXT2);
+        H.clock = pa_label(H.clock_row, L->f_mid, PA_C_TEXT2);
         lv_obj_set_style_text_letter_space(H.clock, 1, 0);
-        lv_obj_align(H.clock, LV_ALIGN_TOP_MID, 0, L->h * 36 / 466);
-        pa_moon_create(&H.moon, tile, L->h * 15 / 466, PA_C_TEXT2);
+        pa_batt_create(&H.batt, H.clock_row, PA_BATT_NORMAL);
+        lv_obj_set_style_margin_left(H.batt.root, 4, 0);
     } else {
         lv_obj_add_flag(H.top, LV_OBJ_FLAG_HIDDEN); /* the header shows hosts and the clock */
     }
@@ -721,10 +729,6 @@ void pa_home_refresh(uint32_t changes, const pa_transitions_t *tr)
         pa_clock_text(clk, sizeof(clk));
         pa_label_set(H.clock, clk);
         pa_show(H.moon.root, g_pa.quiet && clk[0]);
-        if (g_pa.quiet && clk[0]) {
-            lv_obj_update_layout(H.clock);
-            lv_obj_align_to(H.moon.root, H.clock, LV_ALIGN_OUT_LEFT_MID, -8, 0);
-        }
     }
 
     set_headline(num, word, num_col);
@@ -915,5 +919,12 @@ void pa_home_anim(uint32_t ms)
 
     if (!lv_obj_has_flag(H.scan, LV_OBJ_FLAG_HIDDEN)) {
         lv_arc_set_rotation(H.scan, (ms / 6u) % 360u);
+    }
+}
+
+void pa_home_battery(const pebble_power_t *p, bool known)
+{
+    if (g_pa.L.round) {
+        pa_batt_bind(&H.batt, p, known);
     }
 }

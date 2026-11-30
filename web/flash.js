@@ -11,9 +11,9 @@ try {
   const release = await response.json();
   releaseLink.href = release.release_url;
 
-  const canInstall = window.isSecureContext && "serial" in navigator;
+  const canInstall = window.isSecureContext && navigator.serial?.requestPort;
   if (canInstall) {
-    await import("https://unpkg.com/esp-web-tools@10.1.1/dist/web/install-button.js?module");
+    await import("./vendor/install-button.js");
   }
 
   function selectBoard() {

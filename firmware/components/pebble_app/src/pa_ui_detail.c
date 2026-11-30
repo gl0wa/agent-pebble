@@ -243,7 +243,15 @@ void pa_detail_create(lv_obj_t *parent)
     lv_obj_set_style_text_align(D.req_lbl, L->round ? LV_TEXT_ALIGN_CENTER : LV_TEXT_ALIGN_LEFT, 0);
     lv_label_set_long_mode(D.req_lbl, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_set_style_max_height(D.req_lbl, lv_font_get_line_height(L->f_small) * 3, 0);
-    lv_obj_center(D.req_lbl);
+    lv_obj_set_flex_flow(D.req_box, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(D.req_box, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(D.req_box, 3, 0);
+    /* v2 request.detail: the redacted context behind the summary (the body scrolls for the rest). */
+    D.req_det = pa_label(D.req_box, L->f_tiny, PA_C_TEXT2);
+    lv_obj_set_width(D.req_det, tw - (L->round ? 20 : 12));
+    lv_obj_set_style_text_align(D.req_det, L->round ? LV_TEXT_ALIGN_CENTER : LV_TEXT_ALIGN_LEFT, 0);
+    lv_label_set_long_mode(D.req_det, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_style_max_height(D.req_det, lv_font_get_line_height(L->f_tiny) * 6, 0);
 
     D.ro_hint = pa_label(D.body, L->f_tiny, PA_C_TEXT3);
     pa_label_set(D.ro_hint, "Respond on your computer");
@@ -546,8 +554,11 @@ void pa_detail_refresh(void)
         pa_bg_color(D.comet[i], pc, 0);
     }
 
-    pa_show(D.req_box, t->req_kind != PA_REQ_NONE && t->req_summary[0]);
+    pa_show(D.req_box, t->req_kind != PA_REQ_NONE && (t->req_summary[0] || t->req_detail[0]));
+    pa_show(D.req_lbl, t->req_summary[0] != 0);
     pa_label_set(D.req_lbl, t->req_summary);
+    pa_show(D.req_det, t->req_detail[0] != 0);
+    pa_label_set(D.req_det, t->req_detail);
     pa_show(D.ro_hint, t->req_kind != PA_REQ_NONE && !options && !resp_shown);
 
     refresh_kids(t, now);

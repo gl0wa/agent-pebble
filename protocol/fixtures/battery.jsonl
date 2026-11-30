@@ -1,0 +1,8 @@
+{"after_ms":0,"frame":{"t":"hello","v":1,"bridge":"0.1.0","now":1764400000,"utc_offset":60,"envs":[{"id":"mac","name":"Studio Mac","kind":"t3","online":true},{"id":"box","name":"devbox","kind":"t3","online":true}]}}
+{"after_ms":50,"frame":{"t":"state","seq":1,"tasks":[{"id":"t_a11","env":"mac","project":"pebble-ui","title":"Add page dots to the tile view","phase":"completed","provider":"claude","model":"Opus 5.5","started":1764396400,"ended":1764398500},{"id":"t_a12","env":"box","project":"pebble-bridge","title":"Tidy the fixture loader","phase":"completed","provider":"codex","model":"GPT-6","started":1764392800,"ended":1764394600},{"id":"t_a13","env":"mac","project":"garden-notes","title":"Draft release notes","phase":"idle","provider":"opencode","model":"Muse","started":1764314000,"ended":1764320000}],"quotas":[{"provider":"claude","label":"Claude","status":"ok","checked":1764399880,"windows":[{"kind":"session","label":"5h","used":62,"resets":1764408040},{"kind":"weekly","label":"Week","used":31,"resets":1764666400}]},{"provider":"codex","label":"Codex","status":"ok","checked":1764399880,"windows":[{"kind":"session","label":"5h","used":24,"resets":1764403300},{"kind":"weekly","label":"Week","used":48,"resets":1764832000}]}],"envs":[{"id":"mac","name":"Studio Mac","kind":"t3","online":true},{"id":"box","name":"devbox","kind":"t3","online":true}]}}
+{"after_ms":1000,"sim":{"power":{"percent":15,"charging":false,"usb":false}}}
+{"after_ms":1000,"sim":{"power":{"percent":7}}}
+{"after_ms":1000,"sim":{"power":{"percent":8,"charging":true,"usb":true}}}
+{"after_ms":1000,"sim":{"power":{"percent":100,"usb":true}}}
+{"after_ms":1000,"sim":{"power":{"percent":-1}}}
+{"after_ms":1000,"sim":{"power":{"battery":false}}}

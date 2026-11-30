@@ -66,3 +66,40 @@ rect_prov_screen     rect320x240  provisioning     4000
 rect_no_wifi         rect320x240  no_wifi          1000
 rect_prov_sheet      rect320x240  no_wifi          4600   act=1000 press=160,140:3500
 rect_prov_started    rect320x240  no_wifi          7200   act=1000 press=160,140:3500 hold=0:1400@4800
+# Voice (v1.2): mic buttons, push-to-talk, transcript card, confirm, reply
+voice_home_mic       round466     voice_status     1000
+voice_detail_mic     round466     voice_reply      1000   detail=t_v01
+voice_question_mic   round466     voice_reply      1000   detail=t_v02
+voice_recording      round466     voice_reply      2300   detail=t_v01 act=1000 mic=1:2000
+voice_thinking       round466     voice_reply      2900   detail=t_v01 act=1000 mic=1:1500
+voice_card_reply     round466     voice_reply      3600   detail=t_v01 act=1000 mic=1:1500
+voice_confirm_hold   round466     voice_reply      4300   detail=t_v01 act=1000 mic=1:1500 hold=0:3000@3700
+voice_sending        round466     voice_reply      5300   detail=t_v01 act=1000 mic=1:1500 hold=0:1400@3700
+voice_sent           round466     voice_reply      5900   detail=t_v01 act=1000 mic=1:1500 hold=0:1400@3700
+voice_status_wait    round466     voice_status     3200   act=1000 mic=0:1500
+voice_status_reply   round466     voice_status     4000   act=1000 mic=0:1500
+voice_new_card       round466     voice_new        3600   act=1000 mic=0:1500
+voice_new_error      round466     voice_new        6400   act=1000 mic=0:1500 hold=0:1400@3700
+rect_voice_home_mic  rect320x240  voice_status     1000
+rect_voice_detail    rect320x240  voice_reply      1000   detail=t_v02
+rect_voice_recording rect320x240  voice_reply      2300   detail=t_v01 act=1000 mic=1:2000
+rect_voice_card      rect320x240  voice_reply      3600   detail=t_v01 act=1000 mic=1:1500
+rect_voice_new_card  rect320x240  voice_new        3600   act=1000 mic=0:1500
+rect_voice_reply     rect320x240  voice_status     4000   act=1000 mic=0:1500
+# Battery indicator (batt=: percent, c = charging, u = on USB, none = no battery)
+batt_85              round466     busy             4000   batt=85
+batt_low             round466     busy             4000   batt=15
+batt_critical        round466     busy             4000   batt=7
+batt_charging        round466     busy             4000   batt=42c
+batt_full            round466     idle             3000   batt=100u
+batt_none            round466     busy             4000   batt=none
+batt_quiet           round466     quiet_hours      4500   dismiss batt=15
+ambient_batt_low     round466     ambient          8000   batt=9
+rect_batt_85         rect320x240  busy             4000   batt=85
+rect_batt_low        rect320x240  busy             4000   batt=15
+rect_batt_critical   rect320x240  busy             4000   batt=7
+rect_batt_charging   rect320x240  busy             4000   batt=42c
+rect_batt_none       rect320x240  busy             4000   batt=none
+rect_batt_tasks      rect320x240  busy             4000   page=1 batt=85
+batt_fixture_low     round466     battery          2500
+batt_fixture_full    round466     battery          4500

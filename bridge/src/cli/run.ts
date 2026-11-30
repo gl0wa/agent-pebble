@@ -1,18 +1,25 @@
 import { watch } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { CODEX_QUOTA_SOURCE, codexCommands, CodexQuotaSource } from "../adapters/codex-quota.js";
 import { ReplayAdapter } from "../adapters/replay.js";
 import { StandaloneHooks } from "../adapters/standalone/index.js";
 import { T3Adapter } from "../adapters/t3/index.js";
-import { CliError, prepareConfig, readT3Token, t3TokenPath } from "../config.js";
+import { credentialReader } from "../adapters/t3/auth.js";
+import { CliError, prepareConfig, readPrivateTokenFile, t3TokenPath } from "../config.js";
 import { readConfig, settingsForDevice } from "../core/config.js";
 import type { EnvironmentConfig } from "../core/config.js";
+import { truncate } from "../core/limits.js";
 import { DEVICE_PORT } from "../core/protocol.js";
 import { StateStore } from "../core/state.js";
+import { notifyDeviceAction } from "../device/action-notification.js";
 import { LocalControl } from "../device/control.js";
 import { storeCrash } from "../device/crashes.js";
-import type { DeviceRegistry } from "../device/registry.js";
+import { LEGACY_ID, type DeviceRegistry } from "../device/registry.js";
 import { DeviceServer } from "../device/server.js";
+import { LocalSpeech } from "../voice/audio.js";
+import { VoiceSessions } from "../voice/session.js";
+import { Whisper } from "../voice/whisper.js";
 
 export function onSignals(controller: AbortController): () => void {
   const stop = () => controller.abort();
@@ -28,15 +35,25 @@ interface RunningEnvironment {
   config: EnvironmentConfig;
   adapter: T3Adapter;
   stop: AbortController;
+  operateFile?: string;
 }
 
 export async function run(dir: string, registry: DeviceRegistry, args: string[], warn: (message: string) => void): Promise<void> {
   const { values } = parseArgs({ args, options: {
     mock: { type: "string" }, loop: { type: "boolean" }, "t3-url": { type: "string" },
     listen: { type: "string" }, port: { type: "string" }, "no-mdns": { type: "boolean" },
+    "legacy-v1": { type: "boolean" }, "legacy-device": { type: "string", multiple: true },
   } });
   if ((values.loop && !values.mock) || (values.mock && values["t3-url"])) {
     throw new CliError("Use --loop with --mock, or run with --t3-url for a T3 environment");
+  }
+  const legacy = new Set(values["legacy-device"]);
+  if (Boolean(values["legacy-v1"]) !== Boolean(legacy.size) || [...legacy].some((id) => !LEGACY_ID.test(id))) {
+    throw new CliError("Use --legacy-v1 with an explicit --legacy-device pebble-xxxx allowlist");
+  }
+  for (const id of legacy) {
+    const entry = registry.read().get(id);
+    if (!entry || !("legacy" in entry)) throw new CliError("The legacy allowlist requires registered v1 devices");
   }
   const port = values.port === undefined ? DEVICE_PORT : Number(values.port);
   if ((values.port !== undefined && !/^\d+$/u.test(values.port)) || !Number.isInteger(port) || port > 65535) {
@@ -52,25 +69,68 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
   const controller = new AbortController();
   const removeSignalHandlers = onSignals(controller);
   const localOperatePath = join(dir, "t3-operate-token");
-  const enabled = () => configValid && config.respond.enabled;
-  const stillEnabled = (environment: EnvironmentConfig) => {
+  const enabled = (feature: "respond" | "voice") => configValid && config[feature].enabled;
+  const stillEnabled = (environment: EnvironmentConfig, ...features: ("respond" | "voice")[]) => {
     try {
       const latest = readConfig(dir);
-      return latest.respond.enabled && latest.environments.some((entry) => JSON.stringify(entry) === JSON.stringify(environment));
+      return features.some((feature) => latest[feature].enabled) &&
+        latest.environments.some((entry) => JSON.stringify(entry) === JSON.stringify(environment));
     } catch {
       return false;
     }
   };
+  const task = (id: string) => state.task(id);
+  const taskEnvironment = (id: string) => active.get(task(id)?.env ?? "");
+  const voice = new VoiceSessions({
+    task,
+    prepareTask: (id, signal) => taskEnvironment(id)?.adapter.prepareVoiceTask(id, signal) ?? Promise.resolve(true),
+    question: (id) => taskEnvironment(id)?.adapter.voiceQuestion(id),
+    canAct: (id) => taskEnvironment(id)?.adapter.canVoiceAct(id) === true,
+    projects: (id) => {
+      const focused = id ? taskEnvironment(id) : undefined;
+      const environments = [...active.values()].filter((env) => env !== focused);
+      if (focused) environments.unshift(focused);
+      const groups = environments.map(({ adapter, config }) => ({
+        env: config.id, projects: adapter.voiceProjects(id),
+      })).filter(({ projects }) => projects.length);
+      return Array.from({ length: 6 }, (_, index) => groups.flatMap(({ env, projects }) => {
+        const project = projects[index];
+        if (!project) return [];
+        if (groups.length === 1) return [project];
+        return [{ ...project, name: truncate(`${env}: ${project.name}`, 32) }];
+      })).flat().slice(0, 6);
+    },
+    status: () => ({ tasks: state.observedTasks(), quotas: state.current.quotas }),
+    dispatch: (action, text, canSend, signal) => {
+      const target = action.intent === "new"
+        ? [...active.values()].find(({ adapter }) => adapter.hasVoiceProject(action.project))
+        : taskEnvironment(action.task);
+      if (!target) return Promise.resolve({ error: action.intent === "new" ? "project expired" : "task unavailable" });
+      const allowed = () => enabled("voice") && stillEnabled(target.config, "voice") && canSend();
+      return allowed() ? target.adapter.dispatchVoice(action, text, allowed, signal)
+        : Promise.resolve({ error: "disabled" });
+    },
+  }, new LocalSpeech(), warn, notifyDeviceAction);
+  let voiceKey: string | undefined;
+  const configureVoice = () => {
+    const key = enabled("voice") ? JSON.stringify(config.voice) : undefined;
+    if (voiceKey === key) return;
+    voiceKey = key;
+    voice.configure(key ? new Whisper(dir, config.voice.model, config.voice.language) : undefined);
+  };
+  configureVoice();
   const server = new DeviceServer(registry, state, warn, {
+    legacy,
     settings: settingsForDevice(config.device),
     notifications: config.notifications,
     crash: (device, frame) => storeCrash(dir, device, frame),
+    voice,
     respond: async (input, canSend) => {
-      if (!enabled()) return "disabled";
+      if (!enabled("respond")) return "disabled";
       const env = state.current.tasks.find(({ id }) => id === input.task)?.env;
       const target = env && active.get(env);
-      if (!target || !stillEnabled(target.config)) return "disabled";
-      return target.adapter.respond(input, () => enabled() && stillEnabled(target.config) && canSend());
+      if (!target || !stillEnabled(target.config, "respond")) return "disabled";
+      return target.adapter.respond(input, () => enabled("respond") && stillEnabled(target.config, "respond") && canSend());
     },
   });
   const control = new LocalControl(dir, state, server);
@@ -90,6 +150,31 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
     void job.then(() => jobs.delete(job), () => jobs.delete(job));
   };
 
+  let codexStop: AbortController | undefined;
+  const refreshCodexQuota = () => {
+    if (values.mock || controller.signal.aborted) return;
+    if (config.quotas.codexAppServer === false) {
+      codexStop?.abort();
+      server.publish(state.remove(CODEX_QUOTA_SOURCE));
+      return;
+    }
+    if (codexStop) return;
+    const commands = codexCommands();
+    if (!commands.length) {
+      if (config.quotas.codexAppServer) warn("No Codex executable found for quotas");
+      return;
+    }
+    const stop = new AbortController();
+    codexStop = stop;
+    const source = new CodexQuotaSource({ commands });
+    addJob(source.run((quota) => publish(CODEX_QUOTA_SOURCE, { kind: "patch", quotas: [quota] }), stop.signal).catch(() => {
+      if (!stop.signal.aborted) warn("Codex quota source stopped unexpectedly");
+    }).finally(() => {
+      codexStop = undefined;
+      if (stop.signal.aborted && config.quotas.codexAppServer !== false) refreshCodexQuota();
+    }));
+  };
+
   const reconcile = () => {
     if (values.mock) return;
     const legacyUrl = values["t3-url"];
@@ -107,24 +192,36 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
       if (active.has(entry.id)) continue;
       const stop = new AbortController();
       const readPath = entry.tokenFile ?? (entry.url && !legacyUrl ? join(dir, `${entry.id}-token`) : t3TokenPath());
-      const readOperate = () => readT3Token(localOperatePath).catch(() => undefined);
+      const operateFile = legacyUrl ? undefined : `${entry.url ? entry.id : "t3"}-operate-token`;
+      const operatePath = operateFile && join(dir, operateFile);
+      const read = credentialReader(readPath, "orchestration:read");
+      const readOperate = operatePath ? credentialReader(operatePath, "orchestration:operate") : undefined;
       const adapter = new T3Adapter({
         ...entry, warn,
-        token: async () => {
-          const token = await readT3Token(readPath);
-          if (readPath === localOperatePath || token === await readOperate()) {
+        token: async (base, signal) => {
+          if ([localOperatePath, operatePath].some((path) => path && resolve(path) === resolve(readPath))) {
             throw new CliError("Subscriptions need a separate read-only T3 credential");
           }
-          return token;
+          const credential = await read(base, signal);
+          if (typeof credential === "string" && credential === await readPrivateTokenFile(localOperatePath).catch(() => undefined)) {
+            throw new CliError("Subscriptions need a separate read-only T3 credential");
+          }
+          return credential;
         },
-        operateToken: entry.url ? undefined : () => enabled() && stillEnabled(entry) ? readOperate() : Promise.resolve(undefined),
+        operateToken: readOperate && (async (base, signal) => {
+          if (!configValid || !stillEnabled(entry, "respond", "voice")) return undefined;
+          const credential = await readOperate(base, signal).catch(() => undefined);
+          // Explicit URLs use credentials bound to their origin by env pair.
+          return entry.url && typeof credential === "string" ? undefined : credential;
+        }),
+        respondEnabled: () => enabled("respond"),
         delegatedNamespace: (identity) => {
           const matches = [...active.values()].filter(({ adapter }) => adapter.identity === identity);
           return matches.length === 1 ? matches[0]?.adapter.namespace : undefined;
         },
         onIdentity: refreshLineage,
       });
-      active.set(entry.id, { config: entry, adapter, stop });
+      active.set(entry.id, { config: entry, adapter, stop, operateFile });
       addJob(adapter.run((event) => {
         if (!stop.signal.aborted) publish(entry.id, event);
       }, stop.signal).catch(() => {
@@ -142,14 +239,18 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
     } catch (error) {
       if (configValid) warn(error instanceof CliError ? error.message : "Could not reload config.json");
       configValid = false;
+      configureVoice();
       active.forEach(({ adapter }) => adapter.invalidateOperate());
       return;
     }
     configValid = true;
-    if (!enabled()) active.forEach(({ adapter }) => adapter.invalidateOperate());
+    configureVoice();
+    if (!enabled("respond") && !enabled("voice")) active.forEach(({ adapter }) => adapter.invalidateOperate());
     server.configure(settingsForDevice(config.device), config.notifications);
     reconcile();
     refreshStandalone();
+    refreshCodexQuota();
+    refreshLineage();
     refreshCredentials();
   };
   let watcher: ReturnType<typeof watch> | undefined;
@@ -161,10 +262,13 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
     const stopped = controller.signal.aborted ? Promise.resolve() : new Promise<void>((resolve) =>
       controller.signal.addEventListener("abort", () => resolve(), { once: true }));
     watcher = watch(dir, (_event, name) => {
-      if (name === "t3-operate-token") {
-        active.forEach(({ adapter }) => adapter.invalidateOperate());
-        refreshCredentials();
-      }
+      if (name === null || name === "devices.json") server.registryChanged();
+      active.forEach(({ adapter, operateFile }) => {
+        if (operateFile && name === operateFile) {
+          adapter.invalidateOperate();
+          adapter.refreshOperate();
+        }
+      });
       if (name !== null && name !== "config.json") return;
       clearTimeout(reloadTimer);
       reloadTimer = setTimeout(reload, 50);
@@ -175,6 +279,7 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
     await standaloneUpdate;
     process.stdout.write(`AgentPebble bridge listening on port ${bound}\n`);
     reconcile();
+    refreshCodexQuota();
     if (values.mock) {
       const replay = new ReplayAdapter(values.mock, values.loop);
       await Promise.race([stopped, replay.run((event) => publish(replay.id, event), controller.signal).then(() => stopped)]);
@@ -186,6 +291,7 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
     clearTimeout(timer);
     clearTimeout(reloadTimer);
     controller.abort();
+    codexStop?.abort();
     active.forEach(({ stop }) => stop.abort());
     await Promise.allSettled([standaloneUpdate.then(() => standalone.close()), control.close(), server.close(), ...jobs]);
     removeSignalHandlers();
