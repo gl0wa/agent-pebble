@@ -55,6 +55,7 @@ static bool s_pmu_ok;
 static volatile bool s_touch_irq;
 static SemaphoreHandle_t s_flush_done;
 static void (*s_button_cb)(void);
+static void (*s_ptt_cb)(bool pressed);
 static const pebble_hal_t *s_hal;
 static bool s_audio_ok, s_imu_ok;
 static bool s_pickup_wake = true;
@@ -204,6 +205,37 @@ static void power_poll(void)
     taskEXIT_CRITICAL(&s_power_lock);
 }
 
+/* BOOT key (GPIO0, active low, external pull-up): hold-to-speak. Two equal samples debounce it.
+ * GPIO0 is a strapping pin, which only matters at reset (held low = download mode). */
+#define BOOT_KEY_GPIO    GPIO_NUM_0
+#define BOOT_KEY_POLL_MS 20
+
+static void boot_key_timer_cb(lv_timer_t *t)
+{
+    static bool down, last;
+    bool now = gpio_get_level(BOOT_KEY_GPIO) == 0;
+    if (now == last && now != down) {
+        down = now;
+        ESP_LOGI(TAG, "BOOT key %s", down ? "down" : "up");
+        if (s_ptt_cb) {
+            s_ptt_cb(down);
+        }
+    }
+    last = now;
+}
+
+static void boot_key_init(void)
+{
+    const gpio_config_t io = {
+        .pin_bit_mask = 1ULL << BOOT_KEY_GPIO,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+    };
+    if (gpio_config(&io) == ESP_OK) {
+        lv_timer_create(boot_key_timer_cb, BOOT_KEY_POLL_MS, NULL);
+    }
+}
+
 static void pmu_timer_cb(lv_timer_t *t)
 {
     static uint32_t elapsed;
@@ -300,6 +332,7 @@ lv_display_t *pebble_board_lvgl_init(void)
 
     power_poll();
     lv_timer_create(pmu_timer_cb, BUTTON_POLL_MS, NULL);
+    boot_key_init();
     if (s_imu_ok) {
         lv_timer_create(imu_timer_cb, IMU_POLL_MS, NULL);
     }
@@ -385,6 +418,11 @@ void pebble_board_audio_rx(const uint8_t *data, size_t len)
 void pebble_board_set_mic_sink(bool (*sink)(const void *pcm, size_t len))
 {
     board_audio_set_sink(sink);
+}
+
+void pebble_board_set_ptt_cb(void (*cb)(bool pressed))
+{
+    s_ptt_cb = cb;
 }
 
 void pebble_board_set_button_cb(void (*cb)(void))

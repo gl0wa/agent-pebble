@@ -44,6 +44,10 @@ void pebble_board_audio_rx(const uint8_t *data, size_t len);
  * frames). The sink copies the data and returns false if it had to drop it. */
 void pebble_board_set_mic_sink(bool (*sink)(const void *pcm, size_t len));
 
+/* Optional, voice: a hardware push-to-talk key. Called from the LVGL task (lock held) with
+ * pressed=true on press and false on release. main/ provides a weak no-op for boards without one. */
+void pebble_board_set_ptt_cb(void (*cb)(bool pressed));
+
 #ifdef __cplusplus
 }
 #endif
