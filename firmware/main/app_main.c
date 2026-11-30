@@ -62,6 +62,11 @@ __attribute__((weak)) void pebble_board_set_mic_sink(bool (*sink)(const void *pc
 {
 }
 
+/* Boards without a push-to-talk key never call it. */
+__attribute__((weak)) void pebble_board_set_ptt_cb(void (*cb)(bool pressed))
+{
+}
+
 const pebble_hal_t *pebble_hal(void)
 {
     return &s_hal;

@@ -47,6 +47,9 @@ speech synthesis on the bridge host. The bridge can describe its own state witho
 reply, a free-text answer or a new thread, the device shows the transcript for hold-to-confirm and
 the bridge checks the device grant and target before dispatching with that environment's T3 operate session.
 
+On the Waveshare board, holding the **BOOT** key works like holding the on-screen mic: it wakes the
+screen, records while held and sends on release. It does nothing while voice is unavailable.
+
 Voice is off by default. Run `pebble voice setup` to download and verify the speech model, then
 enable it with `pebble config set voice.enabled true`. Reconnect the device to pick up the capability.
 Audio processing uses private temporary files, and the bridge audit records only the action, time,

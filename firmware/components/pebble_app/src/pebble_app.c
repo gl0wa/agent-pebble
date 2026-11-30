@@ -190,6 +190,13 @@ void pebble_app_on_wake(pebble_wake_t reason)
 
 bool pebble_app_on_ptt(bool pressed)
 {
+    if (pressed) {
+        /* A hardware key works from a dim or dark screen too: wake, then start listening. */
+        if (g_pa.pwr != PA_PWR_ACTIVE) {
+            pa_ui_wake();
+        }
+        lv_display_trigger_activity(g_pa.disp);
+    }
     return pa_voice_ptt(pressed);
 }
 
