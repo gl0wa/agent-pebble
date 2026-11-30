@@ -273,7 +273,10 @@ pebble.enroll {"v":2,"gen":3,"bridge_id":"…","device_id":"…","k_link":"…",
 
 ### Approvals with context and single-use offers (R8/R9, M1)
 - `request` gains:
-  - `offer`: 32 hex characters, single-use, bound to (device, session, environment, request id, options snapshot), expiring after 120 s;
+  - `offer`: 32 hex characters, single-use, bound to (device, session, environment, request id, options snapshot), expiring after 120 s. While the request stays pending,
+    the bridge resends the task with a fresh `offer` once the current one is 60 s old, and the previous token stays valid
+    until its own expiry. Consuming either token retires both. A `respond` with a stale token gets `expired` and the task
+    is resent with a fresh offer;
   - `summary`: the redacted kind and target, ≤ 96 bytes, e.g. `Run: npm test`, `Edit: src/app.ts`;
   - `detail`: ≤ 280 bytes, redacted. Secrets, home paths, tokens and URLs with credentials are masked before projection.
 - `options` is present only when the device has the `respond` grant **and** the context is complete. Otherwise the

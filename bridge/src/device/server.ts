@@ -386,11 +386,11 @@ export class DeviceServer {
     }
     this.responseRates.set(session.id, rate);
     const attempt = ++rate.count;
-    const current = session.offers.get(input.task);
+    const current = session.offers.get(input.task, input.offer);
     let error: RespondError | undefined;
     if (attempt > 5) error = "rate limited";
     else if (!this.hasGrant(session, "respond") || !this.options.respond) error = "disabled";
-    else if (!current || !V2_ID.test(input.offer ?? "") || current.token !== input.offer ||
+    else if (!current || !V2_ID.test(input.offer ?? "") ||
         current.snapshot.request.id !== input.request || !this.matchesLive(input.task, current.snapshot)) error = "expired";
     else {
       const key = this.claimKey(current.snapshot.env, input.request);
@@ -429,6 +429,11 @@ export class DeviceServer {
     send(socket, error
       ? { t: "respond.result", request: input.request, ok: false, error }
       : { t: "respond.result", request: input.request, ok: true });
+    // A stale token must not strand a still-pending request: resend it with a fresh offer.
+    if (error === "expired") {
+      const task = this.state.task(input.task);
+      if (task?.request) this.sendTo(socket, session, { t: "task", seq: this.state.current.seq, task });
+    }
   }
 
   private log(session: DeviceSession, frame: Record<string, unknown>): void {
@@ -457,7 +462,19 @@ export class DeviceServer {
     const frame = { t: "ping", ...clockFields() } as const;
     for (const [socket, session] of this.sessions) {
       if (Date.now() - session.lastSeen >= 45_000) this.disconnect(socket, session);
-      else if (session.hello) send(socket, frame);
+      else if (session.hello) {
+        send(socket, frame);
+        this.renewOffers(socket, session);
+      }
+    }
+  }
+
+  /** Keep a long-pending request answerable: resend tasks whose offer is past half-life. */
+  private renewOffers(socket: WebSocket, session: DeviceSession): void {
+    for (const id of session.offers.keys()) {
+      if (!session.offers.renewable(id)) continue;
+      const task = this.state.task(id);
+      if (task?.request) this.sendTo(socket, session, { t: "task", seq: this.state.current.seq, task });
     }
   }
 }
