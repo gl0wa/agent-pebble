@@ -333,6 +333,13 @@ static void close_ui(bool user)
     pa_ui_refresh_chrome();
 }
 
+void pa_voice_cancel(void)
+{
+    if (V.state != PA_V_IDLE) {
+        close_ui(true);
+    }
+}
+
 /* The detail task the mic is for, or NULL on Home. */
 static const pa_task_t *detail_task(void)
 {

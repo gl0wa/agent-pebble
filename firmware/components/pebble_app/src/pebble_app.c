@@ -166,18 +166,7 @@ void pebble_app_on_ota_progress(uint8_t percent)
 
 void pebble_app_on_button(void)
 {
-    if (g_pa.pwr != PA_PWR_ACTIVE) {
-        pa_ui_wake();
-        return;
-    }
-    lv_display_trigger_activity(g_pa.disp);
-    if (g_pa.ov.shown) {
-        pa_overlay_dismiss(true);
-    } else if (g_pa.detail.open) {
-        pa_detail_back();
-    } else {
-        pa_ui_show_page(g_pa.page == PA_PAGE_HOME ? PA_PAGE_TASKS : PA_PAGE_HOME, true);
-    }
+    pa_ui_lock_screen(g_pa.pwr != PA_PWR_OFF);
 }
 
 void pebble_app_on_wake(pebble_wake_t reason)
@@ -190,6 +179,15 @@ void pebble_app_on_wake(pebble_wake_t reason)
 
 bool pebble_app_on_ptt(bool pressed)
 {
+    if (pressed) {
+        /* A hardware key works from a dim or dark screen too: wake, then start listening. */
+        if (g_pa.screen_locked) {
+            pa_ui_lock_screen(false);
+        } else if (g_pa.pwr != PA_PWR_ACTIVE) {
+            pa_ui_wake();
+        }
+        lv_display_trigger_activity(g_pa.disp);
+    }
     return pa_voice_ptt(pressed);
 }
 

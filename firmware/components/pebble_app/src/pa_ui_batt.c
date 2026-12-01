@@ -146,7 +146,11 @@ void pa_power_poll(bool force)
         p.usb_powered == g_pa.power.usb_powered) {
         return; /* unchanged: no redraw */
     }
+    bool was_on_battery = pa_ui_on_battery();
     g_pa.power = p;
     g_pa.power_known = known;
+    if (was_on_battery != pa_ui_on_battery()) {
+        pa_ui_apply_brightness();
+    }
     refresh_all();
 }

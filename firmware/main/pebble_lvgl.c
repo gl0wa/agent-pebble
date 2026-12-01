@@ -81,6 +81,11 @@ static void on_button(void)
     pebble_app_on_button();
 }
 
+static void on_ptt(bool pressed)
+{
+    pebble_app_on_ptt(pressed);
+}
+
 /* LVGL, the board display glue and the app core are all initialised on the LVGL task, so the
  * UI build-up runs on its (large) stack and every LVGL call stays on one thread. */
 static void lvgl_task(void *arg)
@@ -91,6 +96,7 @@ static void lvgl_task(void *arg)
     lv_lock();
     lv_display_t *disp = pebble_board_lvgl_init();
     pebble_board_set_button_cb(on_button);
+    pebble_board_set_ptt_cb(on_ptt);
     pebble_app_init(disp, pebble_hal());
     pebble_app_on_connection(s_conn, NULL);
     lv_timer_create(ota_progress_timer_cb, 200, NULL);

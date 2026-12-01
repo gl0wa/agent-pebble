@@ -296,9 +296,18 @@ Measured on the board (fw 0.2.x + voice, against a test bridge on the LAN):
 direction only adapts while the device is still, which ignores taps, typing and desk vibrations. Wakes are at
 most one per 3 s and call `pebble_app_on_wake(PEBBLE_WAKE_PICKUP)` on the LVGL thread.
 
-**PWR key.** A short press is latched by the AXP2101 and polled every 100 ms. It calls `pebble_app_on_button()`
-and sends a `log` frame with tag `button` to the bridge. A long press (6 s, the AXP2101 OTP default; the
-firmware never writes these registers) powers the device off, as on the factory firmware.
+**Waveshare power controls**
+- Press PWR while the screen is lit to lock it immediately. Touch, pickup and incoming alerts leave
+  the screen dark. The bridge stays connected and sound follows your usual notification settings.
+- Press PWR with the screen off to wake it. Holding BOOT also unlocks it for push-to-talk.
+- Hold PWR for about six seconds for hardware power-off. The bridge disconnects. Use PWR to start
+  the board again. The AXP2101 handles the long hold even when the screen is locked.
+
+**Battery profile.** When running on a detected battery, brightness is capped at 35%, and enabled
+idle dim and screen-off timers are capped at 20 and 60 seconds respectively. Shorter timers, lower
+brightness, quiet hours and disabled timers are respected. Plugging in restores the configured
+settings after the next power reading. An unattended approval can still keep the display dimmed
+until you explicitly lock it.
 
 **Panel power.** Brightness 0 sends DISPOFF and SLPIN to the CO5300; waking sends SLPOUT and DISPON and redraws
 the screen (about 10 ms). The driver's `disp_sleep()` is not used, because it enters deep standby, which needs a
