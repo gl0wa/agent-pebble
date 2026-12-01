@@ -12,6 +12,8 @@ shows what your agents are doing at a glance:
 - who needs your attention (approvals, questions, failures);
 - how much of your Claude, Codex and other subscription quotas is left, and when each resets.
 
+**[Illustrated device guide](docs/device-guide.md)** · Setup, screens, approvals, voice, power controls, and bridge settings.
+
 > **Status: early prototype.** See [docs/roadmap.md](docs/roadmap.md).
 
 ## How it works
