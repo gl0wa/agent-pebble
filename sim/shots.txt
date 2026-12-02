@@ -73,7 +73,7 @@ voice_question_mic   round466     voice_reply      1000   detail=t_v02
 voice_recording      round466     voice_reply      2300   detail=t_v01 act=1000 mic=1:2000
 voice_thinking       round466     voice_reply      2900   detail=t_v01 act=1000 mic=1:1500
 voice_card_reply     round466     voice_reply      3600   detail=t_v01 act=1000 mic=1:1500
-voice_confirm_hold   round466     voice_reply      4300   detail=t_v01 act=1000 mic=1:1500 hold=0:3000@3700
+voice_confirm_hold   round466     voice_reply      4300   detail=t_v01 act=1000 mic=1:1500 hold=0:3000@4000
 voice_sending        round466     voice_reply      5300   detail=t_v01 act=1000 mic=1:1500 hold=0:1400@3700
 voice_sent           round466     voice_reply      5900   detail=t_v01 act=1000 mic=1:1500 hold=0:1400@3700
 voice_status_wait    round466     voice_status     3200   act=1000 mic=0:1500

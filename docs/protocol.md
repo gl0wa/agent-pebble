@@ -197,7 +197,8 @@ The transcript's `actions` contains the choices available for that session.
 | `{"t":"audio.start","id":"a_1","rate":16000}` … binary … `{"t":"audio.end","id":"a_1"}` | TTS playback, at most 20 s. |
 
 The bridge offers `send` for reply, `answer` for a free-text answer, and `start` for a new thread. The device
-uses the offered id in `voice.confirm` and requires a hold of at least 1 s after showing the transcript.
+uses the offered id in `voice.confirm` and requires a hold of at least 0.5 s after showing the transcript
+(the firmware uses 0.6 s; approvals keep their longer hold because the user did not just speak the request).
 In transport v2 the transcript carries a single-use `offer` when it offers a mutation. Only the connection
 that recorded the audio may confirm it, once, within 120 s of the transcript. A session ID
 may be used once per connection, so a reboot can start again at `v_1`. The bridge uses the transcript and target
