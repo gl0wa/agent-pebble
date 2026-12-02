@@ -33,6 +33,7 @@ We identified the hardware and researched four areas: T3 Code integration, quota
   - [ ] Enable it for the user: needs the user's decision to issue an operate token.
 - [ ] Voice: push-to-talk using the ES7210 mic array and the ES8311 speaker.
   - [x] Bridge pipeline for local transcription, status, confirmed replies and answers, and new T3 threads.
+- [ ] Conversation modes (Brief, Debrief, Check-in, Catch-up, Plan, Chat) with a read-only companion: `docs/conversation-modes.md`.
 - [x] Draft the upstream T3 Code proposals: `docs/upstream/t3code-proposals.md`.
   - [ ] File the proposals upstream.
 
