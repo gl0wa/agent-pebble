@@ -674,6 +674,7 @@ static void create_card(void)
 
     pa_resp_ui_create(&V.resp, col, tw, true);
     V.resp.on_fire = on_confirm;
+    V.resp.hold_ms = PEBBLE_CFG_VOICE_HOLD_MS;
 
     V.close = pa_label(col, L->f_small, PA_C_TEXT2);
     lv_obj_set_style_pad_all(V.close, L->round ? 8 : 4, 0); /* a bigger tap target */

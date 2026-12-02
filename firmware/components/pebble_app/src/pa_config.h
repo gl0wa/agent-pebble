@@ -49,6 +49,9 @@
 #ifndef PEBBLE_CFG_HOLD_MS
 #define PEBBLE_CFG_HOLD_MS 1200 /* hold-to-confirm for `respond` (protocol minimum: 1000) */
 #endif
+#ifndef PEBBLE_CFG_VOICE_HOLD_MS
+#define PEBBLE_CFG_VOICE_HOLD_MS 600 /* hold-to-confirm for a voice transcript (the user just spoke it) */
+#endif
 #ifndef PEBBLE_CFG_RESPOND_TIMEOUT_MS
 #define PEBBLE_CFG_RESPOND_TIMEOUT_MS 15000 /* no respond.result by then: show an error */
 #endif

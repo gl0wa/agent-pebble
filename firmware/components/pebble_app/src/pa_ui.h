@@ -35,6 +35,7 @@ typedef struct {
     int8_t hold;      /* button being held, -1 = none */
     bool fired;
     uint32_t hold_t0;
+    uint32_t hold_ms; /* hold-to-confirm duration (PEBBLE_CFG_HOLD_MS unless a screen overrides it) */
     int32_t bd;       /* button disc diameter (current) */
     int32_t bd_full, cell, w;
     bool no_hint;     /* the host screen shows "hold to confirm" itself (rect detail: in the header) */

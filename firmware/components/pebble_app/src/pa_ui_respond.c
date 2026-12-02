@@ -4,7 +4,7 @@
  * both render the single global respond state (g_pa.resp).
  *
  * Safety: a tap never responds. A press starts filling the button's ring; only after
- * PEBBLE_CFG_HOLD_MS of continuous pressing is `respond` sent. Releasing or sliding off cancels.
+ * r->hold_ms (PEBBLE_CFG_HOLD_MS by default) of continuous pressing is `respond` sent. Releasing or sliding off cancels.
  * Buttons do not chain scrolls or gestures, so a hold cannot turn into a swipe or a scroll.
  *
  * SPDX-License-Identifier: MIT
@@ -177,9 +177,9 @@ static void btn_event(lv_event_t *e)
             return;
         }
         uint32_t dt = now - r->hold_t0;
-        ring_set(r, i, (int32_t)LV_MIN(1000u, dt * 1000u / PEBBLE_CFG_HOLD_MS));
+        ring_set(r, i, (int32_t)LV_MIN(1000u, dt * 1000u / r->hold_ms));
         lv_display_trigger_activity(g_pa.disp);
-        if (dt >= PEBBLE_CFG_HOLD_MS) {
+        if (dt >= r->hold_ms) {
             r->fired = true;
             fire(r, i);
         }
@@ -198,6 +198,7 @@ void pa_resp_ui_create(pa_resp_ui_t *r, lv_obj_t *parent, int32_t w, bool compac
     const pa_layout_t *L = &g_pa.L;
     memset(r, 0, sizeof(*r));
     r->hold = -1;
+    r->hold_ms = PEBBLE_CFG_HOLD_MS;
     r->root = pa_box(parent);
     lv_obj_set_size(r->root, w, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(r->root, LV_FLEX_FLOW_COLUMN);

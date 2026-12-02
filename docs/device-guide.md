@@ -73,8 +73,8 @@ Enable **Local voice** on the bridge, install its speech model, and reconnect th
 | What you want to do | Where to start | What happens on release |
 |---|---|---|
 | Ask “What needs me?” or “How much Claude quota is left?” | Hold the Home mic or the Waveshare **BOOT** key on Home. | The bridge answers from its status data. The reply appears on screen and can be spoken aloud. |
-| Reply to a thread or answer a pending free-text question | Open the target task, then hold its mic or **BOOT**. | Read the transcript and target. Hold the action to send it, or cancel. |
-| Start a new thread | From Home, say “New task” followed by the prompt. | Review the transcript, select the project, and hold to confirm. |
+| Reply to a thread or answer a pending free-text question | Open the target task, then hold its mic or **BOOT**. | Read the transcript and target. Hold the action for about 0.6 seconds to send it, or cancel. |
+| Start a new thread | From Home, say “New task” followed by the prompt. | Review the transcript, select the project, and hold for about 0.6 seconds to confirm. |
 
 | Hold while speaking | Review before sending | Choose the project |
 |---|---|---|
