@@ -253,6 +253,23 @@ static void quote_lines(int lines)
     lv_obj_set_style_max_height(V.quote_lbl, lv_font_get_line_height(f) * lines, 0);
 }
 
+/* "debrief" -> "DEBRIEF", "checkin" -> "CHECK-IN"; with a draft kind: "DEBRIEF · REPLY". */
+static void mode_label(char *buf, size_t n, const char *mode, const char *kind)
+{
+    char up[12];
+    size_t i = 0;
+    for (; mode[i] && i < sizeof(up) - 1; i++) {
+        up[i] = (char)(mode[i] >= 'a' && mode[i] <= 'z' ? mode[i] - 32 : mode[i]);
+    }
+    up[i] = 0;
+    const char *shown = strcmp(up, "CHECKIN") == 0 ? "CHECK-IN" : strcmp(up, "CATCHUP") == 0 ? "CATCH-UP" : up;
+    if (kind) {
+        snprintf(buf, n, "%s" PA_SEP "%s", shown, kind);
+    } else {
+        snprintf(buf, n, "%s", shown);
+    }
+}
+
 static void show_transcript(void)
 {
     const pa_voice_rx_t *v = &g_pa.model.voice;
@@ -262,7 +279,13 @@ static void show_transcript(void)
     static const char *const names[] = {"YOU SAID", "REPLY", "ANSWER", "STATUS", "NEW TASK"};
     static const uint32_t cols[] = {PA_C_TEXT2, PA_C_RUN, PA_C_ATT, 0x2DD4BF, PA_C_OK};
     unsigned ii = (unsigned)V.intent < 5 ? (unsigned)V.intent : 0;
-    chip(names[ii], cols[ii]);
+    char mchip[24];
+    if (v->mode[0]) { /* PoC conversation: the mode, with the draft's kind for confirm cards */
+        mode_label(mchip, sizeof(mchip), v->mode, V.intent == PA_VI_STATUS ? NULL : names[ii]);
+        chip(mchip, cols[ii]);
+    } else {
+        chip(names[ii], cols[ii]);
+    }
     set_long(V.quote_lbl, "\"", v->text[0] ? v->text : "...", "\"");
     bool picks = V.intent == PA_VI_NEW && v->n_projects > 1;
     quote_lines(picks ? (g_pa.L.round ? 2 : 1) : V.intent == PA_VI_STATUS ? 2 : g_pa.L.round ? 4 : 3);
@@ -285,7 +308,8 @@ static void show_transcript(void)
     for (int i = 0; i < v->n_actions; i++) {
         const pa_option_t *a = &v->actions_v[i];
         labels[i] = a->label;
-        bool no = strstr(a->id, "cancel") || strstr(a->id, "discard");
+        bool no = strstr(a->id, "cancel") || strstr(a->id, "discard") || strstr(a->id, "decline") ||
+                  strstr(a->id, "deny") || strstr(a->id, "reject");
         icons[i] = no ? LV_SYMBOL_CLOSE : i == 0 ? LV_SYMBOL_OK : nums[i];
         colors[i] = no ? PA_C_ERR : i == 0 ? PA_C_OK : PA_C_RUN;
     }
@@ -301,7 +325,10 @@ static void show_reply(void)
     pa_show(V.resp.root, false);
     pa_show(V.projs, false);
     pa_show(V.target, false);
-    chip(V.audio_on ? LV_SYMBOL_VOLUME_MAX "  STATUS" : "STATUS", 0x2DD4BF);
+    char mchip[24], label[32];
+    mode_label(mchip, sizeof(mchip), v->mode[0] ? v->mode : "status", NULL);
+    snprintf(label, sizeof(label), "%s%s", V.audio_on ? LV_SYMBOL_VOLUME_MAX "  " : "", mchip);
+    chip(label, 0x2DD4BF);
     set_long(V.reply, "", v->text, "");
     pa_show(V.reply, true);
     close_label(false);

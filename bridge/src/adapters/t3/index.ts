@@ -13,6 +13,7 @@ import type { ProviderUsage, Subagent, ThreadShell } from "./normalise.js";
 import { allowsCredentials, type T3Credential } from "./auth.js";
 import { describeT3, operateRpc, resolveT3Url, sessionScopes, subscribeT3, T3ConnectionError, ticketUrl } from "./rpc.js";
 import type { ModelSelection, OperateRequest, RespondCommand } from "./rpc.js";
+import { ThreadActivity } from "./activity.js";
 import { ThreadRequests } from "./requests.js";
 import { modelSelection, providerVoiceDefault, voiceDefaults } from "./voice.js";
 
@@ -56,6 +57,7 @@ export class T3Adapter implements OrchestratorAdapter {
   private watched = new Set<string>();
   private readonly providers = new Map<string, ProviderUsage>();
   private readonly requests = new Map<string, ThreadRequests>();
+  private readonly activity = new Map<string, ThreadActivity>();
   private readonly targets = new Map<string, ThreadShell>();
   private readonly responding = new Set<string>();
   private readonly answered = new Set<string>();
@@ -123,6 +125,35 @@ export class T3Adapter implements OrchestratorAdapter {
       this.detailWaiters.add(check);
       signal.addEventListener("abort", stop, { once: true });
     });
+  }
+
+  /** PoC companion: watch the task's thread while the signal lives and return a digest of its recent items. */
+  async voiceContext(task: string, signal: AbortSignal, waitMs = 2500): Promise<string | undefined> {
+    const thread = this.targets.get(task);
+    if (!thread || signal.aborted) return;
+    if (!this.voiceFocus.has(signal)) {
+      this.voiceFocus.set(signal, task);
+      this.updateWatched();
+      this.refreshDetails?.();
+      signal.addEventListener("abort", () => {
+        this.voiceFocus.delete(signal);
+        this.updateWatched();
+        this.refreshDetails?.();
+      }, { once: true });
+    }
+    const ready = () => this.activity.get(thread.id)?.ready === true;
+    if (!ready()) {
+      await new Promise<void>((resolve) => {
+        const finish = () => { clearTimeout(timer); this.detailWaiters.delete(check); resolve(); };
+        const check = () => { if (ready()) finish(); };
+        const timer = setTimeout(finish, waitMs);
+        this.detailWaiters.add(check);
+        signal.addEventListener("abort", finish, { once: true });
+      });
+    }
+    const activity = this.activity.get(thread.id);
+    if (activity && process.env.PEBBLE_COMPANION_SHAPES) this.options.warn?.(`companion shapes: ${[...activity.shapes].join(" | ")}`);
+    return activity?.digest() || undefined;
   }
 
   canVoiceAct(task: string): boolean {
@@ -373,8 +404,14 @@ export class T3Adapter implements OrchestratorAdapter {
               const requests = this.requests.get(threadId) ?? new ThreadRequests();
               requests.update(values);
               this.requests.set(threadId, requests);
+              const activity = this.activity.get(threadId) ?? new ThreadActivity();
+              activity.update(values);
+              this.activity.set(threadId, activity);
               this.detailWaiters.forEach((check) => check());
-            } else this.requests.delete(threadId);
+            } else {
+              this.requests.delete(threadId);
+              this.activity.delete(threadId);
+            }
             if (changed || this.options.operateToken) this.publish(emit, identity, false, false);
           },
           chunk: (channel, values) => {
@@ -460,6 +497,7 @@ export class T3Adapter implements OrchestratorAdapter {
     const preferred = new Set([...this.voiceFocus.values()].flatMap((task) => this.targets.get(task)?.id ?? []));
     this.watched = new Set(activeThreadIds(this.threads, this.watched, preferred));
     for (const id of this.requests.keys()) if (!this.watched.has(id)) this.requests.delete(id);
+    for (const id of this.activity.keys()) if (!this.watched.has(id)) this.activity.delete(id);
   }
 
   private putProject(project: Record<string, unknown>) {

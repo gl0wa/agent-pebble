@@ -88,8 +88,8 @@ export interface VoiceCapabilities { stt: true; tts: boolean; actions: readonly 
 export interface VoiceProject { id: string; name: string }
 export type VoiceFrame =
   | { t: "voice.transcript"; id: string; text: string; intent: VoiceIntent;
-      target?: { task: string; title: string }; offer?: string; actions: RequestOption[]; projects?: VoiceProject[] }
-  | { t: "voice.reply"; id: string; text: string }
+      target?: { task: string; title: string }; offer?: string; actions: RequestOption[]; projects?: VoiceProject[]; mode?: string }
+  | { t: "voice.reply"; id: string; text: string; mode?: string }
   | { t: "voice.result"; id: string; ok: true; text: string }
   | { t: "voice.result"; id: string; ok: false; error: string }
   | { t: "audio.start"; id: string; rate: 16000 }

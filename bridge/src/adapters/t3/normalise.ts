@@ -218,7 +218,8 @@ export function activeThreadIds(
   return [...threads.values()].flatMap((thread) => {
     const phase = resolvePhase(thread, requests.get(thread.id));
     const waiting = phase === "waiting_approval" || phase === "waiting_input";
-    return waiting || phase === "starting" || phase === "running" ? [{ thread, waiting }] : [];
+    const focused = voiceFocus?.has(thread.id) ?? false; // PoC companion: settled threads too while talked about
+    return focused || waiting || phase === "starting" || phase === "running" ? [{ thread, waiting }] : [];
   }).sort((a, b) =>
     Number(voiceFocus?.has(b.thread.id) ?? false) - Number(voiceFocus?.has(a.thread.id) ?? false) ||
     Number(b.waiting) - Number(a.waiting) || Number(a.thread.child) - Number(b.thread.child) ||

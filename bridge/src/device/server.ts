@@ -215,6 +215,7 @@ export class DeviceServer {
         authenticated: () => socket.readyState === WebSocket.OPEN &&
           this.voicePeers.get(session.id) === session.voice && this.authenticated(session),
         canMutate: () => this.hasGrant(session, "voice"),
+        canRespond: () => Boolean(this.options.respond) && this.hasGrant(session, "respond"),
         canPlay: () => this.soundAllowed(),
         send: (frame) => send(socket, frame),
       };

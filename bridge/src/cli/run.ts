@@ -18,6 +18,7 @@ import { storeCrash } from "../device/crashes.js";
 import { LEGACY_ID, type DeviceRegistry } from "../device/registry.js";
 import { DeviceServer } from "../device/server.js";
 import { LocalSpeech } from "../voice/audio.js";
+import { Companion, readCompanionConfig } from "../voice/companion.js";
 import { VoiceSessions } from "../voice/session.js";
 import { Whisper } from "../voice/whisper.js";
 
@@ -81,6 +82,7 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
   };
   const task = (id: string) => state.task(id);
   const taskEnvironment = (id: string) => active.get(task(id)?.env ?? "");
+  const companion = new Companion(() => readCompanionConfig(dir), dir, warn);
   const voice = new VoiceSessions({
     task,
     prepareTask: (id, signal) => taskEnvironment(id)?.adapter.prepareVoiceTask(id, signal) ?? Promise.resolve(true),
@@ -110,7 +112,28 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
       return allowed() ? target.adapter.dispatchVoice(action, text, allowed, signal)
         : Promise.resolve({ error: "disabled" });
     },
-  }, new LocalSpeech(), warn, notifyDeviceAction);
+    context: (id, signal) => taskEnvironment(id)?.adapter.voiceContext(id, signal) ?? Promise.resolve(undefined),
+    respond: async (input, canSend) => {
+      const target = taskEnvironment(input.task);
+      if (!target || !enabled("respond") || !stillEnabled(target.config, "respond")) return { error: "disabled" };
+      const error = await target.adapter.respond(input, () => enabled("respond") && stillEnabled(target.config, "respond") && canSend());
+      return error ? { error } : { text: "Sent" };
+    },
+  }, new LocalSpeech(), warn, notifyDeviceAction, companion);
+  // PoC: brief prefetch for attention cards.
+  const briefTimer = setInterval(() => {
+    if (!companion.enabled()) return;
+    for (const task of state.observedTasks()) {
+      const env = taskEnvironment(task.id);
+      if (!env) continue;
+      companion.prefetch(task, async () => {
+        const controller = new AbortController();
+        setTimeout(() => controller.abort(), 4000).unref();
+        return env.adapter.voiceContext(task.id, controller.signal, 3500);
+      }, { tasks: state.observedTasks(), quotas: state.current.quotas });
+    }
+  }, 5000);
+  briefTimer.unref();
   let voiceKey: string | undefined;
   const configureVoice = () => {
     const key = enabled("voice") ? JSON.stringify(config.voice) : undefined;

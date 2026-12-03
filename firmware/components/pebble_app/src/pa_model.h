@@ -244,6 +244,7 @@ typedef struct {
     pa_vframe_t last;
     char id[PA_ID_SZ];
     char text[PA_VTEXT_SZ];
+    char mode[12]; /* PoC conversation mode (brief, debrief, checkin, catchup, plan, chat); "" = classic voice */
     pa_vintent_t intent;
     char target_task[PA_ID_SZ];
     char target_title[PA_TITLE_SZ];

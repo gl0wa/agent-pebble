@@ -460,6 +460,9 @@ static void handle_voice(pa_model_t *m, const cJSON *root, pa_frame_t f)
     pa_voice_rx_t *v = &m->voice;
     COPY(v->id, root, "id");
     COPY(v->text, root, "text");
+    if (f == PA_FRAME_VOICE_TRANSCRIPT || f == PA_FRAME_VOICE_REPLY) {
+        COPY(v->mode, root, "mode");
+    }
     if (f == PA_FRAME_VOICE_TRANSCRIPT) {
         v->last = PA_VF_TRANSCRIPT;
         v->intent = pa_proto_vintent(jstr(root, "intent"));
