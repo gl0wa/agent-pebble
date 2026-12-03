@@ -29,7 +29,7 @@ export function readCompanionConfig(dir: string): CompanionConfig {
   }
 }
 
-const SAY_BYTES = 270;
+const SAY_CHARS = 259; // spoken replies stay under 260 characters
 const DRAFT_BYTES = 270;
 const CONTEXT_BYTES = 6000;
 const CONVERSATION_MS = 90_000;
@@ -52,8 +52,13 @@ const MODE_GUIDE: Record<ConvMode, string> = {
 };
 
 const SYSTEM = `You are the voice companion of AgentPebble, a small round desk gadget that shows the user's AI coding agents.
-You talk with the user about their agents' work. Replies are SPOKEN aloud by a speech synthesizer and shown on a 466 px round screen:
-- 1 to 3 short sentences, under 260 characters, plain words, no markdown, no lists, no code, no file paths unless essential.
+You talk with the user about their agents' work. "say" is SPOKEN aloud by a speech synthesizer and shown on a 466 px round screen,
+so write it the way a helpful colleague would say it out loud:
+- Under 260 characters. One to three short sentences, about 15 words each at most.
+- Plain, everyday words and contractions: "it's", "didn't", "you'll", "there's". No jargon when a simple word works.
+- Lead with the answer. No filler like "Great question" or "Certainly", and don't repeat the question back.
+- Plain prose only: no markdown, bullets, lists, headings, emoji, code, URLs or file paths. Spell out symbols ("200 milliseconds", "85 percent").
+- Name at most one or two specifics; round numbers and drop IDs, hashes and long names that are hard to hear.
 - You are NOT the coding agent. Refer to it as "it" or by provider ("Claude", "Codex"), never "I" for its work.
   Transcript lines are the agent speaking in first person: always rephrase "I added X" as "It added X".
 - Never claim you did something. You cannot act. You may only PROPOSE one draft that the user confirms with a hold on the device.
@@ -169,14 +174,37 @@ function buildPrompt(input: Omit<CompanionInput, "device"> & { mode: ConvMode; h
   return lines.join("\n");
 }
 
+/** Plain text that reads well aloud: no markdown, under 260 characters, cut at a sentence end when possible. */
+export function spoken(raw: string): string {
+  let text = raw
+    .replace(/```[\s\S]*?```/gu, " ")
+    .replace(/`([^`]*)`/gu, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
+    .replace(/^\s*(?:#{1,6}|[-*•]|\d+[.)])\s+/gmu, "")
+    .replace(/[*_~#]+/gu, "")
+    .split(/\n+/u)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line, i, all) => i < all.length - 1 && !/[.!?:;,]$/u.test(line) ? `${line}.` : line) // list items become sentences
+    .join(" ")
+    .replace(/\s+/gu, " ")
+    .trim();
+  if ([...text].length <= SAY_CHARS) return text;
+  text = [...text].slice(0, SAY_CHARS).join("");
+  const end = Math.max(text.lastIndexOf(". "), text.lastIndexOf("? "), text.lastIndexOf("! "));
+  if (end >= 60) return text.slice(0, end + 1);
+  const space = text.lastIndexOf(" ");
+  return `${(space > 0 ? text.slice(0, space) : text).replace(/[,;:\s]+$/u, "")}.`;
+}
+
 function parseTurn(raw: string, mode: ConvMode): CompanionTurn | undefined {
   const match = raw.match(/\{[\s\S]*\}/u);
-  if (!match) return { mode, say: truncate(raw.replace(/\s+/gu, " ").trim(), SAY_BYTES) };
+  if (!match) return { mode, say: spoken(raw) };
   try {
     const value = JSON.parse(match[0]) as { mode?: string; say?: unknown; draft?: { kind?: unknown; text?: unknown } | null };
     const modes: ConvMode[] = ["brief", "debrief", "checkin", "catchup", "plan", "chat"];
     const kinds: DraftKind[] = ["send", "approve", "deny", "answer", "start"];
-    const say = typeof value.say === "string" ? truncate(value.say.replace(/\s+/gu, " ").trim(), SAY_BYTES) : "";
+    const say = typeof value.say === "string" ? spoken(value.say) : "";
     const draft = value.draft && kinds.includes(value.draft.kind as DraftKind) && typeof value.draft.text === "string" &&
       value.draft.text.trim() ? { kind: value.draft.kind as DraftKind, text: truncate(value.draft.text.trim(), DRAFT_BYTES) } : undefined;
     if (!say && !draft) return undefined;
