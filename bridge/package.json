@@ -22,7 +22,7 @@
     "esbuild": "^0.28.2",
     "tsx": "^4.23.15",
     "typescript": "^6.0.3",
-    "vitest": "^4.1.12"
+    "vitest": "^5.1.2"
   },
   "optionalDependencies": {
     "@stoprocent/noble": "^2.8.0"
