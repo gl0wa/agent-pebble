@@ -120,3 +120,10 @@ it("provisions only Wi-Fi and leaves enrollment untouched", async () => {
   ]);
   expect(registry.read()).toEqual(before);
 });
+
+it("forgets a saved Wi-Fi network", async () => {
+  usb.write.mockImplementation((line) => line === "pebble.info\n" ? ok(initialInfo) : ok({}));
+  await expect(provision({ port: opts.port, forgetSsid: "old-net" })).resolves.toBe(label);
+  expect(usb.write.mock.calls[1]).toEqual([`pebble.provision ${JSON.stringify({ wifi_forget: "old-net" })}\n`]);
+  await expect(provision({ port: opts.port, forgetSsid: "" })).rejects.toThrow("SSID to forget");
+});

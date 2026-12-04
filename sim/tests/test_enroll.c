@@ -1,7 +1,7 @@
 /*
  * Host test for the firmware device record rules (firmware/main/pebble_enroll.c): pebble.enroll
- * validation, generation ordering, idempotent retransmission, device_id generation, and the
- * Wi-Fi-only pebble.provision. SPDX-License-Identifier: MIT
+ * validation, generation ordering, idempotent retransmission, device_id generation, the
+ * Wi-Fi-only pebble.provision, the saved-network list, and the v1 record kept for rollbacks. SPDX-License-Identifier: MIT
  */
 #include <stdio.h>
 #include <string.h>
@@ -45,6 +45,101 @@ static pebble_enroll_res_t enroll(pebble_rec_t *cur, const char *json, const cha
     return r;
 }
 
+static bool provision(pebble_rec_t *rec, const char *json, const char **err)
+{
+    cJSON *o = cJSON_Parse(json);
+    pebble_rec_t out;
+    bool ok = pebble_rec_provision(rec, o, &out, err);
+    if (ok) {
+        *rec = out;
+    }
+    cJSON_Delete(o);
+    return ok;
+}
+
+static bool nets_are(const pebble_rec_t *r, const char *const *ssids, int n)
+{
+    if (pebble_rec_wifi_count(r) != n) {
+        return false;
+    }
+    for (int i = 0; i < n; i++) {
+        if (strcmp(r->wifi[i].ssid, ssids[i]) != 0) {
+            return false;
+        }
+    }
+    for (int i = n; i < PEBBLE_WIFI_MAX; i++) {
+        static const pebble_wifi_t empty;
+        if (memcmp(&r->wifi[i], &empty, sizeof(empty)) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* rec holds "lab" (pw); provisioning adds networks most recent first. */
+static void test_networks(const pebble_rec_t *start)
+{
+    pebble_rec_t r = *start;
+    const char *err = NULL;
+    CHECK(provision(&r, "{\"wifi_ssid\":\"home\",\"wifi_pass\":\"secret\"}", &err));
+    CHECK(nets_are(&r, (const char *[]){"home", "lab"}, 2));
+    CHECK(strcmp(r.wifi[1].pass, "pw") == 0);
+    /* Re-provisioning a saved SSID moves it to the front; a missing password keeps the saved one. */
+    CHECK(provision(&r, "{\"wifi_ssid\":\"lab\"}", &err));
+    CHECK(nets_are(&r, (const char *[]){"lab", "home"}, 2) && strcmp(r.wifi[0].pass, "pw") == 0);
+    /* A new SSID without a password is an open network. */
+    CHECK(provision(&r, "{\"wifi_ssid\":\"cafe\"}", &err) && r.wifi[0].pass[0] == 0);
+    /* wifi_pass alone changes the most recent network; a shorter password leaves no old bytes. */
+    CHECK(provision(&r, "{\"wifi_ssid\":\"home\",\"wifi_pass\":\"x\"}", &err));
+    CHECK(strcmp(r.wifi[0].pass, "x") == 0 && memchr(r.wifi[0].pass + 2, 't', sizeof(r.wifi[0].pass) - 2) == NULL);
+    CHECK(provision(&r, "{\"wifi_pass\":\"new\"}", &err) && strcmp(r.wifi[0].pass, "new") == 0);
+    /* Full: the oldest one is dropped. */
+    CHECK(provision(&r, "{\"wifi_ssid\":\"office\",\"wifi_pass\":\"o\"}", &err));
+    CHECK(nets_are(&r, (const char *[]){"office", "home", "cafe", "lab"}, 4));
+    CHECK(provision(&r, "{\"wifi_ssid\":\"train\"}", &err));
+    CHECK(nets_are(&r, (const char *[]){"train", "office", "home", "cafe"}, 4));
+    /* Forget: idempotent, keeps the order, and combines with adding. */
+    CHECK(provision(&r, "{\"wifi_forget\":\"office\"}", &err));
+    CHECK(nets_are(&r, (const char *[]){"train", "home", "cafe"}, 3));
+    CHECK(provision(&r, "{\"wifi_forget\":\"nowhere\"}", &err));
+    CHECK(provision(&r, "{\"wifi_forget\":\"train\",\"wifi_ssid\":\"lab\",\"wifi_pass\":\"pw\"}", &err));
+    CHECK(nets_are(&r, (const char *[]){"lab", "home", "cafe"}, 3));
+    CHECK(!provision(&r, "{\"wifi_forget\":1}", &err));
+    CHECK(provision(&r, "{\"wifi_forget\":\"lab\"}", &err) && provision(&r, "{\"wifi_forget\":\"home\"}", &err) &&
+          provision(&r, "{\"wifi_forget\":\"cafe\"}", &err) && nets_are(&r, NULL, 0));
+    CHECK(!provision(&r, "{\"wifi_pass\":\"orphan\"}", &err) && strcmp(err, "wifi_pass needs wifi_ssid") == 0);
+    CHECK(pebble_rec_valid(&r));
+}
+
+static void test_v1(const pebble_rec_t *start)
+{
+    pebble_rec_t r = *start, m;
+    const char *err = NULL;
+    CHECK(provision(&r, "{\"wifi_ssid\":\"home\",\"wifi_pass\":\"secret\"}", &err));
+    pebble_rec_v1_t v1;
+    pebble_rec_to_v1(&r, &v1);
+    CHECK(pebble_rec_v1_valid(&v1) && strcmp(v1.ssid, "home") == 0 && v1.gen == r.gen);
+    /* Upgrade from a v1-only store. */
+    pebble_rec_merge(NULL, &v1, &m);
+    CHECK(pebble_rec_valid(&m) && nets_are(&m, (const char *[]){"home"}, 1) && strcmp(m.wifi[0].pass, "secret") == 0 &&
+          m.gen == r.gen && memcmp(m.k_link, r.k_link, 32) == 0);
+    /* Matching copy: the current record wins and keeps every network. */
+    pebble_rec_merge(&r, &v1, &m);
+    CHECK(memcmp(&m, &r, sizeof(m)) == 0);
+    /* An older image (after a rollback) re-enrolled and joined another network. */
+    v1.gen = r.gen + 1;
+    strcpy(v1.ssid, "lab2");
+    strcpy(v1.pass, "p");
+    pebble_rec_merge(&r, &v1, &m);
+    CHECK(m.gen == r.gen + 1 && nets_are(&m, (const char *[]){"lab2", "home", "lab"}, 3));
+    CHECK(pebble_rec_valid(&m));
+    /* No record at all. */
+    pebble_rec_merge(NULL, NULL, &m);
+    CHECK(pebble_rec_valid(&m) && m.gen == 0 && nets_are(&m, NULL, 0));
+    v1.ver = 2;
+    CHECK(!pebble_rec_v1_valid(&v1));
+}
+
 int main(void)
 {
     pebble_rec_t rec;
@@ -56,7 +151,7 @@ int main(void)
     const char *first = "{\"v\":2,\"gen\":1,\"bridge_id\":\"" BID "\",\"k_link\":\"" KL "\",\"k_admin\":\"" KA
                         "\",\"bridge\":\"auto\",\"wifi_ssid\":\"lab\",\"wifi_pass\":\"pw\"}";
     CHECK(enroll(&rec, first, &err) == PEBBLE_ENROLL_NEW);
-    CHECK(rec.gen == 1 && rec.device_id[0] == 0x40 && strcmp(rec.ssid, "lab") == 0);
+    CHECK(rec.gen == 1 && rec.device_id[0] == 0x40 && strcmp(rec.wifi[0].ssid, "lab") == 0);
     uint8_t dev[16];
     memcpy(dev, rec.device_id, 16);
     /* Lost PEBBLE_OK: the same message again is idempotent and keeps the generated id. */
@@ -69,7 +164,7 @@ int main(void)
     CHECK(enroll(&rec, "{\"v\":2,\"gen\":3,\"bridge_id\":\"" BID "\",\"device_id\":\"" DID "\",\"k_link\":\"" KL2
                        "\",\"k_admin\":\"" KA "\",\"bridge\":\"10.0.0.2:8787\"}",
                  &err) == PEBBLE_ENROLL_NEW);
-    CHECK(rec.gen == 3 && rec.device_id[0] == 0x10 && strcmp(rec.ssid, "lab") == 0 &&
+    CHECK(rec.gen == 3 && rec.device_id[0] == 0x10 && strcmp(rec.wifi[0].ssid, "lab") == 0 &&
           strcmp(rec.bridge, "10.0.0.2:8787") == 0);
     /* Lower gen: rejected, record unchanged. */
     CHECK(enroll(&rec, first, &err) == PEBBLE_ENROLL_ERR && rec.gen == 3);
@@ -93,11 +188,14 @@ int main(void)
     pebble_rec_t out;
     cJSON *o = cJSON_Parse("{\"wifi_ssid\":\"home\",\"wifi_pass\":\"secret\"}");
     CHECK(pebble_rec_provision(&rec, o, &out, &err));
-    CHECK(strcmp(out.ssid, "home") == 0 && out.gen == 3 && memcmp(out.k_link, rec.k_link, 32) == 0);
+    CHECK(strcmp(out.wifi[0].ssid, "home") == 0 && out.gen == 3 && memcmp(out.k_link, rec.k_link, 32) == 0);
     cJSON_Delete(o);
     o = cJSON_Parse("{\"token\":\"00\"}");
     CHECK(!pebble_rec_provision(&rec, o, &out, &err) && strcmp(err, "use pebble.enroll") == 0);
     cJSON_Delete(o);
+
+    test_networks(&rec);
+    test_v1(&rec);
 
     printf("enroll: %d checks, %d failed\n", s_checks, s_fail);
     return s_fail ? 1 : 0;

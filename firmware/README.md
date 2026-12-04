@@ -99,7 +99,7 @@ These follow the line protocol in `docs/provisioning.md`. Each reply is one line
 |---|---|
 | `pebble.info` | Label, `device_id` and `gen` (when enrolled), board, firmware, Wi-Fi state, IP, bridge setting |
 | `pebble.enroll {"v":2,"gen":3,"bridge_id":"…","device_id":"…","k_link":"…","k_admin":"…","bridge":"auto","wifi_ssid":"…","wifi_pass":"…"}` | Transport v2 pairing (below) |
-| `pebble.provision {"wifi_ssid":"…","wifi_pass":"…","bridge":"auto"}` | Wi-Fi and the bridge address only. A `token` is refused with `PEBBLE_ERR use pebble.enroll` |
+| `pebble.provision {"wifi_ssid":"…","wifi_pass":"…","bridge":"auto"}` | Adds or updates a saved Wi-Fi network (up to 4, see [Several Wi-Fi networks](../docs/provisioning.md#several-wi-fi-networks)), and the bridge address. `"wifi_forget":"…"` removes one. A `token` is refused with `PEBBLE_ERR use pebble.enroll` |
 | `pebble.confirm` | Confirms a freshly updated image locally (see "Image validity") |
 | `pebble.forget` | Erases Wi-Fi and the enrollment (the OTA version floor survives) |
 | `pebble.reboot` | Restarts the device |
@@ -107,8 +107,9 @@ These follow the line protocol in `docs/provisioning.md`. Each reply is one line
 | `pebble.bench` | Development: full-screen and 120x120 redraw rate |
 | `pebble.selftest` | Development: write/read test of the flash above 16 MB (the `assets` partition) |
 
-**Enrollment.** Wi-Fi, the bridge address and the enrollment (`bridge_id`, `device_id`, `k_link`, `k_admin`,
-`gen`) are one versioned record, stored as a single NVS blob, so `pebble.enroll` commits everything in one
+**Enrollment.** The saved Wi-Fi networks, the bridge address and the enrollment (`bridge_id`, `device_id`, `k_link`,
+`k_admin`, `gen`) are one versioned record, stored as a single NVS blob (plus a single-network v1 copy for
+images reached by an OTA rollback), so `pebble.enroll` commits everything in one
 write and replies `PEBBLE_OK {"device_id":"…","gen":3}` only after that commit. Re-sending the same `gen` with
 the same content is idempotent (a lost acknowledgement is safe to retry); a lower `gen`, or the same `gen` with
 different keys, is refused. Without `device_id` on the first enrollment the device generates one. A successful

@@ -18,9 +18,130 @@ void pebble_rec_init(pebble_rec_t *r)
 
 bool pebble_rec_valid(const pebble_rec_t *r)
 {
-    return r->magic == PEBBLE_REC_MAGIC && r->ver == PEBBLE_REC_VER && r->size == sizeof(*r) &&
-           memchr(r->ssid, 0, sizeof(r->ssid)) && memchr(r->pass, 0, sizeof(r->pass)) &&
-           memchr(r->bridge, 0, sizeof(r->bridge)) && pebble_rec_bridge_ok(r->bridge);
+    if (r->magic != PEBBLE_REC_MAGIC || r->ver != PEBBLE_REC_VER || r->size != sizeof(*r)) {
+        return false;
+    }
+    for (int i = 0; i < PEBBLE_WIFI_MAX; i++) {
+        if (!memchr(r->wifi[i].ssid, 0, sizeof(r->wifi[i].ssid)) || !memchr(r->wifi[i].pass, 0, sizeof(r->wifi[i].pass))) {
+            return false;
+        }
+    }
+    return memchr(r->bridge, 0, sizeof(r->bridge)) && pebble_rec_bridge_ok(r->bridge);
+}
+
+bool pebble_rec_v1_valid(const pebble_rec_v1_t *v1)
+{
+    return v1->magic == PEBBLE_REC_MAGIC && v1->ver == 1 && v1->size == sizeof(*v1) &&
+           memchr(v1->ssid, 0, sizeof(v1->ssid)) && memchr(v1->pass, 0, sizeof(v1->pass)) &&
+           memchr(v1->bridge, 0, sizeof(v1->bridge)) && pebble_rec_bridge_ok(v1->bridge);
+}
+
+void pebble_rec_to_v1(const pebble_rec_t *r, pebble_rec_v1_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->magic = PEBBLE_REC_MAGIC;
+    out->ver = 1;
+    out->size = sizeof(*out);
+    out->gen = r->gen;
+    memcpy(out->bridge_id, r->bridge_id, 16);
+    memcpy(out->device_id, r->device_id, 16);
+    memcpy(out->k_link, r->k_link, 32);
+    memcpy(out->k_admin, r->k_admin, 32);
+    strcpy(out->ssid, r->wifi[0].ssid);
+    strcpy(out->pass, r->wifi[0].pass);
+    strcpy(out->bridge, r->bridge);
+}
+
+static bool v1_same(const pebble_rec_v1_t *a, const pebble_rec_v1_t *b)
+{
+    return a->gen == b->gen && memcmp(a->bridge_id, b->bridge_id, 16) == 0 &&
+           memcmp(a->device_id, b->device_id, 16) == 0 && pebble_ct_eq(a->k_link, b->k_link, 32) &&
+           pebble_ct_eq(a->k_admin, b->k_admin, 32) && strcmp(a->ssid, b->ssid) == 0 &&
+           strcmp(a->pass, b->pass) == 0 && strcmp(a->bridge, b->bridge) == 0;
+}
+
+void pebble_rec_merge(const pebble_rec_t *rec, const pebble_rec_v1_t *v1, pebble_rec_t *out)
+{
+    pebble_rec_init(out);
+    if (rec) {
+        *out = *rec;
+        pebble_rec_v1_t proj;
+        pebble_rec_to_v1(rec, &proj);
+        bool same = !v1 || v1_same(&proj, v1);
+        memset(&proj, 0, sizeof(proj));
+        if (same) {
+            return;
+        }
+    }
+    if (!v1) {
+        return;
+    }
+    out->gen = v1->gen;
+    memcpy(out->bridge_id, v1->bridge_id, 16);
+    memcpy(out->device_id, v1->device_id, 16);
+    memcpy(out->k_link, v1->k_link, 32);
+    memcpy(out->k_admin, v1->k_admin, 32);
+    memset(out->bridge, 0, sizeof(out->bridge));
+    strcpy(out->bridge, v1->bridge);
+    if (v1->ssid[0]) {
+        pebble_rec_wifi_add(out, v1->ssid, v1->pass);
+    } else {
+        memset(out->wifi, 0, sizeof(out->wifi)); /* older firmware dropped the network */
+    }
+}
+
+int pebble_rec_wifi_count(const pebble_rec_t *r)
+{
+    int n = 0;
+    while (n < PEBBLE_WIFI_MAX && r->wifi[n].ssid[0]) {
+        n++;
+    }
+    return n;
+}
+
+static int wifi_find(const pebble_rec_t *r, const char *ssid)
+{
+    for (int i = 0; i < PEBBLE_WIFI_MAX && r->wifi[i].ssid[0]; i++) {
+        if (strcmp(r->wifi[i].ssid, ssid) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* Removes slot i, keeping the used slots contiguous. */
+static void wifi_drop(pebble_rec_t *r, int i)
+{
+    memmove(&r->wifi[i], &r->wifi[i + 1], (PEBBLE_WIFI_MAX - 1 - i) * sizeof(r->wifi[0]));
+    memset(&r->wifi[PEBBLE_WIFI_MAX - 1], 0, sizeof(r->wifi[0]));
+}
+
+void pebble_rec_wifi_add(pebble_rec_t *r, const char *ssid, const char *pass)
+{
+    pebble_wifi_t w = {0};
+    int i = wifi_find(r, ssid);
+    if (i >= 0) {
+        w = r->wifi[i];
+        wifi_drop(r, i);
+    } else {
+        strcpy(w.ssid, ssid);
+    }
+    if (pass) {
+        memset(w.pass, 0, sizeof(w.pass));
+        strcpy(w.pass, pass);
+    }
+    memmove(&r->wifi[1], &r->wifi[0], (PEBBLE_WIFI_MAX - 1) * sizeof(r->wifi[0])); /* drops the oldest */
+    r->wifi[0] = w;
+    memset(&w, 0, sizeof(w));
+}
+
+bool pebble_rec_wifi_remove(pebble_rec_t *r, const char *ssid)
+{
+    int i = wifi_find(r, ssid);
+    if (i >= 0) {
+        wifi_drop(r, i);
+    }
+    return i >= 0;
 }
 
 bool pebble_rec_bridge_ok(const char *b)
@@ -61,6 +182,7 @@ static bool apply_wifi(pebble_rec_t *out, const cJSON *obj, const char **err)
     const char *ssid = opt_str(obj, "wifi_ssid", &bad);
     const char *pass = opt_str(obj, "wifi_pass", &bad);
     const char *bridge = opt_str(obj, "bridge", &bad);
+    const char *forget = opt_str(obj, "wifi_forget", &bad);
     if (bad) {
         *err = "fields must be strings";
         return false;
@@ -77,11 +199,18 @@ static bool apply_wifi(pebble_rec_t *out, const cJSON *obj, const char **err)
         *err = "bridge must be auto or host:port";
         return false;
     }
-    if (ssid) {
-        strcpy(out->ssid, ssid);
+    if (forget) {
+        pebble_rec_wifi_remove(out, forget); /* idempotent: forgetting an unknown network is fine */
     }
-    if (pass) {
-        strcpy(out->pass, pass);
+    if (ssid) {
+        pebble_rec_wifi_add(out, ssid, pass);
+    } else if (pass) {
+        if (!out->wifi[0].ssid[0]) {
+            *err = "wifi_pass needs wifi_ssid";
+            return false;
+        }
+        memset(out->wifi[0].pass, 0, sizeof(out->wifi[0].pass));
+        strcpy(out->wifi[0].pass, pass);
     }
     if (bridge) {
         strcpy(out->bridge, bridge);
@@ -122,10 +251,14 @@ static bool all_zero(const uint8_t *p, size_t n)
 
 static bool rec_equal(const pebble_rec_t *a, const pebble_rec_t *b)
 {
+    for (int i = 0; i < PEBBLE_WIFI_MAX; i++) {
+        if (strcmp(a->wifi[i].ssid, b->wifi[i].ssid) != 0 || strcmp(a->wifi[i].pass, b->wifi[i].pass) != 0) {
+            return false;
+        }
+    }
     return a->gen == b->gen && memcmp(a->bridge_id, b->bridge_id, 16) == 0 &&
            memcmp(a->device_id, b->device_id, 16) == 0 && pebble_ct_eq(a->k_link, b->k_link, 32) &&
-           pebble_ct_eq(a->k_admin, b->k_admin, 32) && strcmp(a->ssid, b->ssid) == 0 &&
-           strcmp(a->pass, b->pass) == 0 && strcmp(a->bridge, b->bridge) == 0;
+           pebble_ct_eq(a->k_admin, b->k_admin, 32) && strcmp(a->bridge, b->bridge) == 0;
 }
 
 static pebble_enroll_res_t fail(pebble_rec_t *out, const char **err, const char *msg)

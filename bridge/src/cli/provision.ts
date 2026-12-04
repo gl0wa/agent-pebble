@@ -111,9 +111,15 @@ export async function wifiFields(options: WifiOptions) {
   return { wifi_ssid, wifi_pass };
 }
 
-export async function provision(options: WifiOptions & { port: string }): Promise<string> {
-  const wifi = await wifiFields(options);
-  if (wifi.wifi_ssid === undefined && wifi.wifi_pass === undefined) {
+export async function provision(options: WifiOptions & { port: string; forgetSsid?: string }): Promise<string> {
+  const { forgetSsid } = options;
+  if (forgetSsid !== undefined && (!forgetSsid || Buffer.byteLength(forgetSsid) > 32 || forgetSsid.includes("\0"))) {
+    throw new CliError("The SSID to forget must have 1 to 32 UTF-8 bytes");
+  }
+  const wifi = { wifi_forget: forgetSsid, ...await wifiFields(options) };
+  // A password from PEBBLE_WIFI_PASS would otherwise change the most recent network's password.
+  if (forgetSsid !== undefined && wifi.wifi_ssid === undefined) wifi.wifi_pass = undefined;
+  if (wifi.wifi_ssid === undefined && wifi.wifi_pass === undefined && forgetSsid === undefined) {
     throw new CliError("Provide Wi-Fi settings to provision over USB");
   }
   return withConsole(options.port, async (send) => {

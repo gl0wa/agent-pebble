@@ -9,7 +9,9 @@ or on an ESP32-S3 already running AgentPebble. Close the flasher dialog or any s
 leave the device plugged in over USB.
 
 1. Select **Connect device** and choose the AgentPebble USB port. Check the board, firmware, and Wi-Fi state.
-2. Enter the SSID and password. Leave the password blank for an open network. The form starts with the
+2. Enter the SSID and password. Leave the password blank for an open network. The device keeps up to four
+   networks (listed under **Saved networks**); a new one is added as the most recent and replaces the oldest
+   when all four are saved. Saving a network that is already listed updates its password. The form starts with the
    device's current bridge address, which defaults to `auto` for mDNS. Enter `host:port` if you need to
    specify the bridge.
 3. Select **Save and connect to Wi-Fi**. The page sends the settings directly to the device over USB,
@@ -20,6 +22,19 @@ leave the device plugged in over USB.
 
 On a Core2 with USB-to-UART or a browser without Web Serial, use `pebble provision` over USB before enrolling,
 or supply the Wi-Fi options to `pebble enroll`. See the [bridge commands](../bridge/README.md#commands).
+
+## Several Wi-Fi networks
+
+The device saves up to **four** networks, so it can move between, for example, home and the office. Every
+provisioning path (web flasher, `pebble provision`, `pebble enroll`, BLE) adds a network instead of replacing
+the stored one. The most recent comes first, and adding a fifth network drops the oldest.
+`pebble provision --port <port> --forget-ssid <ssid>` removes one; `pebble.forget` erases them all.
+
+To connect, the device scans and tries the saved networks in range from the strongest down, then the
+ones it did not see (hidden SSIDs), and moves to the next as soon as one fails. When none works it waits
+1, 2, 4 … up to 30 s and starts again. If an established connection drops, it rescans, so it switches to another
+saved network once it is out of range of the first. Right after a provisioning change it tries the newest
+network first. With a single saved network it connects directly, as before.
 
 ## USB console provisioning
 
@@ -33,8 +48,9 @@ every response line starts with a unique prefix that host tools match on.
 
 | Command | Response | Effect |
 |---|---|---|
-| `pebble.info` | `PEBBLE_OK {"device":"pebble-a1b2","board":"ws_amoled_175c","fw":"0.1.0","wifi":"connected","ip":"192.168.1.23","bridge":"auto","enrolled":false,"tv":2}` | Read-only status. Enrolled devices also report `device_id` and `gen`. |
-| `pebble.provision {"wifi_ssid":"…","wifi_pass":"…","bridge":"auto"}` | `PEBBLE_OK {}` | Stores Wi-Fi settings and the bridge address in NVS and restarts Wi-Fi. Omitted fields keep their current values. |
+| `pebble.info` | `PEBBLE_OK {"device":"pebble-a1b2","board":"ws_amoled_175c","fw":"0.1.0","wifi":"connected","ip":"192.168.1.23","bridge":"auto","ssid":"home","wifi_networks":["home","office"],"enrolled":false,"tv":2}` | Read-only status. Enrolled devices also report `device_id` and `gen`. `wifi_networks` lists the saved SSIDs, most recent first. |
+| `pebble.provision {"wifi_ssid":"…","wifi_pass":"…","bridge":"auto"}` | `PEBBLE_OK {}` | Adds or updates a saved Wi-Fi network and stores the bridge address in NVS, then restarts Wi-Fi. Omitted fields keep their current values. |
+| `pebble.provision {"wifi_forget":"…"}` | `PEBBLE_OK {}` | Removes a saved Wi-Fi network (can be combined with the fields above). |
 | `pebble.enroll` with a [Transport v2 enrollment record](protocol.md#usb-enrollment-pebbleenroll-replaces-pebbleprovision-for-keys) | `PEBBLE_OK {"device_id":"…","gen":1}` | Installs device keys and confirms the running image. The bridge CLI manages the enrollment record. |
 | `pebble.confirm` | `PEBBLE_OK {}` | Confirms the running image over USB without enrolling again. |
 | `pebble.forget` | `PEBBLE_OK {}` | Erases the Wi-Fi settings and enrollment (a factory reset of the config). |
@@ -59,8 +75,8 @@ Wi-Fi can also be set over Bluetooth LE with Espressif's provisioning protocol
 - **Security:** version 1 (X25519 key exchange, AES-CTR) with a **random 6-digit proof of possession (PIN)**,
   new every session. The screen shows it in the provisioning state (`PEBBLE_CONN_PROVISIONING`, detail
   `PROV_pebble-xxxx 123456`). A signed `POST /info` also returns it as `ble.pin` while provisioning runs.
-- **Wi-Fi:** the standard `prov-scan` and `prov-config` endpoints. The device stores the credentials in its own
-  config (NVS namespace `pebble`) only after it has joined the network. Wrong credentials are reported to the
+- **Wi-Fi:** the standard `prov-scan` and `prov-config` endpoints. The device adds the network to its saved
+  networks (NVS namespace `pebble`) only after it has joined it. Wrong credentials are reported to the
   client, which can send new ones. The copy the provisioning manager writes to the Wi-Fi driver's NVS is erased
   when provisioning ends and again at every boot (in case a session crashed), so `pebble.forget` still erases
   everything.

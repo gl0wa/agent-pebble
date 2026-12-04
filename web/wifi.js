@@ -20,6 +20,7 @@ const details = {
   fw: document.querySelector("#device-fw"),
   wifi: document.querySelector("#device-wifi"),
   ip: document.querySelector("#device-ip"),
+  networks: document.querySelector("#device-networks"),
 };
 const wifiStates = { unconfigured: "Not configured", connecting: "Connecting", connected: "Connected" };
 let session;
@@ -35,6 +36,8 @@ function showInfo(info) {
   details.fw.textContent = info.fw;
   details.wifi.textContent = wifiStates[info.wifi];
   details.ip.textContent = typeof info.ip === "string" && info.ip ? info.ip : "—";
+  const networks = Array.isArray(info.wifi_networks) ? info.wifi_networks.filter((n) => typeof n === "string") : [];
+  details.networks.textContent = networks.length ? networks.join(", ") : "—";
   device.hidden = false;
 }
 

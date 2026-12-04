@@ -70,6 +70,7 @@
         <div><dt>Firmware</dt><dd id="device-fw"></dd></div>
         <div><dt>Wi-Fi state</dt><dd id="device-wifi"></dd></div>
         <div><dt>IP address</dt><dd id="device-ip"></dd></div>
+        <div><dt>Saved networks</dt><dd id="device-networks"></dd></div>
       </dl>
       <form id="wifi-form" autocomplete="off" hidden>
         <fieldset class="wifi-fields" id="wifi-fields">
@@ -87,6 +88,7 @@
             <input id="wifi-bridge" type="text" value="auto" spellcheck="false" autocapitalize="none" aria-describedby="wifi-bridge-help">
             <p id="wifi-bridge-help" class="field-help">Use <code>auto</code> for mDNS or enter a <code>host:port</code>.</p>
           </div>
+          <p class="field-help">The device keeps up to four networks and joins the strongest one in range. A new network replaces the oldest when all four are saved.</p>
           <button type="submit">Save and connect to Wi-Fi</button>
         </fieldset>
       </form>

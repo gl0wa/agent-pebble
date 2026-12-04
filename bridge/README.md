@@ -207,8 +207,9 @@ Run these commands from `bridge/`.
 | `bin/pebble devices rename <id> <label>` | Change the bridge label of a v2 device. |
 | `bin/pebble devices revoke <id>` | Remove a device's registration and reject its existing credentials. |
 | `bin/pebble enroll --port <tty>` | Enroll or rotate a v2 device over USB. Optional `--bridge <host>:8787` sets a fixed bridge address. |
-| `bin/pebble provision --port <tty> --ssid <ssid> --wifi-pass-file <path>` | Set Wi-Fi over USB. |
-| `bin/pebble provision --ble --ssid <ssid> --wifi-pass-file <path>` | Set Wi-Fi over Bluetooth LE using the PIN on the device. |
+| `bin/pebble provision --port <tty> --ssid <ssid> --wifi-pass-file <path>` | Add or update a saved Wi-Fi network over USB. |
+| `bin/pebble provision --port <tty> --forget-ssid <ssid>` | Remove a saved Wi-Fi network over USB. |
+| `bin/pebble provision --ble --ssid <ssid> --wifi-pass-file <path>` | Add a saved Wi-Fi network over Bluetooth LE using the PIN on the device. |
 | `bin/pebble ota <device-or-host> [--bin <path>]` | Upload a signed app image and report progress. The default is `firmware/build/agentpebble.bin`. |
 | `bin/pebble info <device-or-host>` | Read authenticated firmware and device status. |
 | `bin/pebble reboot <device-or-host>` | Send an authenticated reboot request. |
@@ -223,6 +224,10 @@ If the acknowledgement is lost, retry with the same port and options. Close any 
 before running the command. For a first enrollment, `--bridge auto` enables mDNS discovery. Passing
 `--bridge <host>:8787` selects a fixed address. If omitted, enrollment uses the existing bridge
 address or automatic discovery when no address is configured.
+
+The device saves up to four Wi-Fi networks and joins the strongest one in range. Provisioning a new
+SSID adds it as the most recent network and drops the oldest when all four slots are full.
+Provisioning a saved SSID updates its password. `pebble info` lists the saved SSIDs.
 
 Enrollment and provisioning accept a Wi-Fi password from `PEBBLE_WIFI_PASS` or
 `--wifi-pass-file`, with the file taking precedence. Omit the Wi-Fi options when enrolling a device

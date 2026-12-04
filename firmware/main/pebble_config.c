@@ -2,10 +2,12 @@
  * Device configuration in NVS (namespace "pebble") plus a small key/value store for the app core
  * (namespace "app", short string values; keys are at most 15 bytes, the NVS limit).
  *
- * Wi-Fi, the bridge address and the transport v2 enrollment live in ONE versioned blob ("rec",
- * pebble_enroll.h), so every change, enrollment included, is a single atomic NVS write. Older
- * firmware kept separate strings (ssid, pass, bridge, token): they are read once as a fallback when no
- * record exists, and the v1 token is erased after the first successful enrollment.
+ * The saved Wi-Fi networks, the bridge address and the transport v2 enrollment live in ONE versioned
+ * blob ("rec2", pebble_enroll.h), so every change, enrollment included, is a single atomic NVS write.
+ * The single-network v1 blob ("rec") is still written after it, for an older image after a rollback;
+ * when it no longer matches, that image changed it and it is merged back in (pebble_rec_merge). Even
+ * older firmware kept separate strings (ssid, pass, bridge, token): they are read once as a fallback
+ * when no record exists, and the v1 token is erased after the first successful enrollment.
  *
  * Secrets (Wi-Fi password, keys) are never logged.
  *
@@ -25,7 +27,8 @@
 static const char *TAG = "config";
 static const char *NS = "pebble";
 static const char *NS_KV = "app";
-static const char *KEY_REC = "rec";
+static const char *KEY_REC = "rec2";
+static const char *KEY_REC_V1 = "rec";
 static const char *KEY_FLOOR = "seq_floor";
 
 static SemaphoreHandle_t s_lock;
@@ -33,15 +36,37 @@ static pebble_rec_t s_rec;
 
 static void load_legacy(nvs_handle_t h)
 {
-    size_t n = sizeof(s_rec.ssid);
-    nvs_get_str(h, "ssid", s_rec.ssid, &n);
-    n = sizeof(s_rec.pass);
-    nvs_get_str(h, "pass", s_rec.pass, &n);
+    char ssid[PEBBLE_SSID_MAX + 1] = {0}, pass[PEBBLE_PASS_MAX + 1] = {0};
+    size_t n = sizeof(ssid);
+    nvs_get_str(h, "ssid", ssid, &n);
+    n = sizeof(pass);
+    nvs_get_str(h, "pass", pass, &n);
+    if (ssid[0]) {
+        pebble_rec_wifi_add(&s_rec, ssid, pass);
+    }
+    memset(pass, 0, sizeof(pass));
     char b[PEBBLE_BRIDGE_MAX + 1];
     n = sizeof(b);
     if (nvs_get_str(h, "bridge", b, &n) == ESP_OK && pebble_rec_bridge_ok(b)) {
         strcpy(s_rec.bridge, b);
     }
+}
+
+static void load(nvs_handle_t h)
+{
+    pebble_rec_t r;
+    pebble_rec_v1_t v1;
+    size_t n = sizeof(r);
+    bool have = nvs_get_blob(h, KEY_REC, &r, &n) == ESP_OK && n == sizeof(r) && pebble_rec_valid(&r);
+    n = sizeof(v1);
+    bool have_v1 = nvs_get_blob(h, KEY_REC_V1, &v1, &n) == ESP_OK && n == sizeof(v1) && pebble_rec_v1_valid(&v1);
+    if (have || have_v1) {
+        pebble_rec_merge(have ? &r : NULL, have_v1 ? &v1 : NULL, &s_rec);
+    } else {
+        load_legacy(h);
+    }
+    memset(&r, 0, sizeof(r));
+    memset(&v1, 0, sizeof(v1));
 }
 
 esp_err_t pebble_config_init(void)
@@ -59,17 +84,11 @@ esp_err_t pebble_config_init(void)
     pebble_rec_init(&s_rec);
     nvs_handle_t h;
     if (nvs_open(NS, NVS_READONLY, &h) == ESP_OK) {
-        pebble_rec_t r;
-        size_t n = sizeof(r);
-        if (nvs_get_blob(h, KEY_REC, &r, &n) == ESP_OK && n == sizeof(r) && pebble_rec_valid(&r)) {
-            s_rec = r;
-        } else {
-            load_legacy(h);
-        }
-        memset(&r, 0, sizeof(r));
+        load(h);
         nvs_close(h);
     }
-    ESP_LOGI(TAG, "wifi=%d enrolled gen %" PRIu32 " bridge=%s", s_rec.ssid[0] != 0, s_rec.gen, s_rec.bridge);
+    ESP_LOGI(TAG, "wifi networks %d, enrolled gen %" PRIu32 " bridge=%s", pebble_rec_wifi_count(&s_rec), s_rec.gen,
+             s_rec.bridge);
     return ESP_OK;
 }
 
@@ -83,6 +102,12 @@ static esp_err_t commit(const pebble_rec_t *r)
     }
     e = nvs_set_blob(h, KEY_REC, r, sizeof(*r));
     if (e == ESP_OK) {
+        pebble_rec_v1_t v1;
+        pebble_rec_to_v1(r, &v1);
+        if (nvs_set_blob(h, KEY_REC_V1, &v1, sizeof(v1)) != ESP_OK) {
+            ESP_LOGW(TAG, "v1 copy not written");
+        }
+        memset(&v1, 0, sizeof(v1));
         e = nvs_commit(h);
     }
     nvs_close(h);
@@ -97,8 +122,7 @@ static esp_err_t commit(const pebble_rec_t *r)
 void pebble_config_get(pebble_cfg_t *out)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    memcpy(out->ssid, s_rec.ssid, sizeof(out->ssid));
-    memcpy(out->pass, s_rec.pass, sizeof(out->pass));
+    memcpy(out->wifi, s_rec.wifi, sizeof(out->wifi));
     memcpy(out->bridge, s_rec.bridge, sizeof(out->bridge));
     xSemaphoreGive(s_lock);
 }
@@ -113,7 +137,7 @@ void pebble_config_record(pebble_rec_t *out)
 bool pebble_config_provisioned(void)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    bool ok = s_rec.ssid[0] != 0;
+    bool ok = s_rec.wifi[0].ssid[0] != 0;
     xSemaphoreGive(s_lock);
     return ok;
 }

@@ -565,7 +565,9 @@ static void bridge_task(void *arg)
         xEventGroupClearBits(s_ev, EV_RESTART);
         pebble_rec_t rec;
         pebble_config_record(&rec);
-        memset(rec.pass, 0, sizeof(rec.pass));
+        for (int i = 0; i < PEBBLE_WIFI_MAX; i++) {
+            memset(rec.wifi[i].pass, 0, sizeof(rec.wifi[i].pass));
+        }
         if (rec.gen != fail_gen) {
             fails = 0;
             fail_gen = rec.gen;
@@ -576,7 +578,7 @@ static void bridge_task(void *arg)
             wait_restart_or(5);
             continue;
         }
-        if (!rec.ssid[0]) {
+        if (!rec.wifi[0].ssid[0]) {
             memset(&rec, 0, sizeof(rec));
             pebble_ui_connection(PEBBLE_CONN_NO_WIFI, "not provisioned");
             wait_restart_or(3600);
@@ -589,7 +591,9 @@ static void bridge_task(void *arg)
             continue;
         }
         if (!pebble_net_has_ip()) {
-            pebble_ui_connection(PEBBLE_CONN_NO_WIFI, rec.ssid);
+            char ssid[PEBBLE_SSID_MAX + 1];
+            pebble_net_ssid(ssid, sizeof(ssid));
+            pebble_ui_connection(PEBBLE_CONN_NO_WIFI, ssid[0] ? ssid : rec.wifi[0].ssid);
             memset(&rec, 0, sizeof(rec));
             pebble_net_wait_ip(1000);
             continue;

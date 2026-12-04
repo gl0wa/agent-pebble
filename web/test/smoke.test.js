@@ -51,6 +51,7 @@ function mockSerial() {
             wifi: connected ? "connected" : state.provisioned ? "connecting" : "unconfigured",
             ip: connected ? "192.0.2.12" : null,
             bridge: "auto",
+            wifi_networks: state.provisioned ? ['Test "network"', "Other network"] : [],
           }) + "\r\n");
         } else if (line.startsWith("pebble.provision ")) {
           const settings = JSON.parse(line.slice("pebble.provision ".length));
@@ -192,6 +193,7 @@ test("headless Chrome Wi-Fi setup using only mocked Web Serial", { timeout: 60_0
       assert.equal(await text("device-board"), "ws_amoled_175c");
       assert.equal(await text("device-fw"), "1.2.3");
       assert.equal(await text("device-wifi"), "Not configured");
+      assert.equal(await text("device-networks"), "—");
       assert.deepEqual(await evaluate("serialMock.filters"), [{ usbVendorId: 0x303a }]);
       assert.equal(await evaluate("serialMock.opened"), 1);
     }
@@ -221,6 +223,7 @@ test("headless Chrome Wi-Fi setup using only mocked Web Serial", { timeout: 60_0
         if (mode === "success") {
           assert.equal(await text("device-wifi"), "Connected");
           assert.equal(await text("device-ip"), "192.0.2.12");
+          assert.equal(await text("device-networks"), 'Test "network", Other network');
           assert.equal(await evaluate("serialMock.polls"), 2);
           assert.match(await text("wifi-next"), /pebble enroll --port <port>/);
         }

@@ -84,10 +84,7 @@ static void release_bt_ram(void)
 
 void pebble_ble_prov_boot(void)
 {
-    pebble_cfg_t cfg;
-    pebble_config_get(&cfg);
-    bool no_wifi = !cfg.ssid[0];
-    memset(&cfg, 0, sizeof(cfg));
+    bool no_wifi = !pebble_config_provisioned();
     bool requested = s_request == PROV_REQUEST_MAGIC;
     s_request = 0;
     s_this_boot = no_wifi || requested;
@@ -116,7 +113,8 @@ void pebble_ble_prov_start_from_app(void)
     pebble_ble_prov_request();
 }
 
-/* Save the credentials in our own config once they work (the phone may retry with others). */
+/* Save the credentials in our own config once they work (the phone may retry with others). They are
+ * added to the saved networks as the most recent one. */
 static void store_pending(void)
 {
     if (!s_have_pending) {
