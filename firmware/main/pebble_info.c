@@ -32,6 +32,15 @@ char *pebble_info_json(bool extended)
     cJSON_AddStringToObject(o, "bridge", cfg.bridge);
     cJSON_AddBoolToObject(o, "bridge_connected", pebble_bridge_connected());
     cJSON_AddBoolToObject(o, "provisioned", provisioned);
+    char ssid[PEBBLE_SSID_MAX + 1];
+    pebble_net_ssid(ssid, sizeof(ssid));
+    if (ssid[0]) {
+        cJSON_AddStringToObject(o, "ssid", ssid); /* joined, or being tried */
+    }
+    cJSON *nets = cJSON_AddArrayToObject(o, "wifi_networks"); /* saved SSIDs, most recent first */
+    for (int i = 0; i < PEBBLE_WIFI_MAX && cfg.wifi[i].ssid[0]; i++) {
+        cJSON_AddItemToArray(nets, cJSON_CreateString(cfg.wifi[i].ssid));
+    }
     memset(&cfg, 0, sizeof(cfg));
     char dev[33];
     pebble_config_ids(dev, NULL);

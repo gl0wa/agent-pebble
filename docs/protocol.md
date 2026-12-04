@@ -250,6 +250,19 @@ pebble.enroll {"v":2,"gen":3,"bridge_id":"…","device_id":"…","k_link":"…",
 - The host promotes the pending registry generation only after it sees `PEBBLE_OK` with the matching `gen`.
 - `device_id` may be omitted on first enrollment, in which case the device generates one and returns it.
 - `pebble.provision` keeps working for Wi-Fi fields only. Its `token` field is rejected with `PEBBLE_ERR use pebble.enroll`.
+- **Saved networks.** The record holds up to 4 Wi-Fi networks, most recently provisioned first. In `pebble.enroll`,
+  `pebble.provision` and BLE provisioning, `wifi_ssid` adds that network (or updates a saved one and moves it to the
+  front); a missing `wifi_pass` keeps a saved network's password and means an open network for a new one. Adding a
+  fifth network drops the oldest. `wifi_pass` without `wifi_ssid` changes the most recent network's password
+  (`PEBBLE_ERR wifi_pass needs wifi_ssid` when none is saved). `pebble.provision` also accepts `"wifi_forget":"<ssid>"`,
+  which removes a saved network before any other field is applied (forgetting an unknown SSID is not an error).
+- `pebble.info` and `POST /info` list the saved SSIDs as `wifi_networks` (never passwords) and, while one is joined or
+  being tried, its SSID as `ssid`.
+- The device joins the strongest saved network in range, falls through the others on failure (hidden networks last),
+  and rescans when the link drops. After a provisioning change it tries the most recent network first.
+- Storage: the record is NVS blob `rec2` (version 2). The device also writes the single-network version 1 blob `rec`
+  (the most recent network) so that an older image keeps working after an OTA rollback. If `rec` no longer matches
+  `rec2` at boot, an older image changed it, and its enrollment, bridge address and network are merged into `rec2`.
 - BLE `pebble-token` is disabled (R3). BLE sets Wi-Fi only.
 
 ### HTTP management (port 80, review #6/#7 exact formats)

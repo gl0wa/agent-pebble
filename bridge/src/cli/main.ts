@@ -34,7 +34,7 @@ const usage = `Usage
   pebble devices [grant|revoke <device-id> voice|respond]
   pebble devices rename <device-id> <label> | revoke <device-id>
   pebble enroll --port <tty> [--bridge auto|host:port] [--ssid <ssid>] [--wifi-pass-file <path>]
-  pebble provision --port <tty> [--ssid <ssid>] [--wifi-pass-file <path>]
+  pebble provision --port <tty> [--ssid <ssid>] [--wifi-pass-file <path>] [--forget-ssid <ssid>]
   pebble provision --ble --ssid <ssid> [--device <pebble-xxxx>] [--pin-file <path>]
                    [--wifi-pass-file <path>]
   pebble ota <device-or-host> [--bin <path>] [--allow-downgrade | --legacy-v1]
@@ -143,12 +143,13 @@ async function main([command, ...args]: string[]): Promise<void> {
       const { values } = parseArgs({ args, options: {
         port: { type: "string" }, ble: { type: "boolean" }, ssid: { type: "string" },
         device: { type: "string" }, "pin-file": { type: "string" },
-        "wifi-pass-file": { type: "string" },
+        "wifi-pass-file": { type: "string" }, "forget-ssid": { type: "string" },
       } });
       const options = { ssid: values.ssid, wifiPassFile: values["wifi-pass-file"] };
       let id: string;
       if (values.ble) {
         if (values.port !== undefined) throw new CliError("Choose either --ble or --port <tty>");
+        if (values["forget-ssid"] !== undefined) throw new CliError("--forget-ssid requires --port <tty>");
         const { provisionBle } = await import("./provision-ble.js");
         id = await provisionBle({ ...options, device: values.device, pinFile: values["pin-file"] });
       } else {
@@ -156,7 +157,7 @@ async function main([command, ...args]: string[]): Promise<void> {
           throw new CliError("--device and --pin-file require --ble");
         }
         if (!values.port) throw new CliError("Provisioning requires --ble or --port <tty>");
-        id = await provision({ ...options, port: values.port });
+        id = await provision({ ...options, port: values.port, forgetSsid: values["forget-ssid"] });
       }
       process.stdout.write(`Provisioned ${id}.\n`);
       return;

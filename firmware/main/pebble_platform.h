@@ -15,15 +15,14 @@
 #include "pebble_enroll.h"
 
 typedef struct {
-    char ssid[PEBBLE_SSID_MAX + 1];
-    char pass[PEBBLE_PASS_MAX + 1];
-    char bridge[PEBBLE_BRIDGE_MAX + 1]; /* "auto" or "host:port" */
+    pebble_wifi_t wifi[PEBBLE_WIFI_MAX]; /* most recent first, unused slots empty */
+    char bridge[PEBBLE_BRIDGE_MAX + 1];  /* "auto" or "host:port" */
 } pebble_cfg_t;
 
 esp_err_t pebble_config_init(void);
 void pebble_config_get(pebble_cfg_t *out);       /* Wi-Fi + address; wipe after use */
 void pebble_config_record(pebble_rec_t *out);    /* everything incl. keys; wipe after use */
-bool pebble_config_provisioned(void);            /* Wi-Fi SSID set */
+bool pebble_config_provisioned(void);            /* at least one Wi-Fi network saved */
 uint32_t pebble_config_gen(void);                /* enrollment generation, 0 = not enrolled */
 void pebble_config_ids(char device_hex[33], char bridge_hex[33]); /* "" when not enrolled; either may be NULL */
 /* pebble.provision / BLE: Wi-Fi and bridge address only. On error, *err is a short message. */
@@ -59,6 +58,7 @@ bool pebble_net_wait_ip(uint32_t timeout_ms);
 bool pebble_net_has_ip(void);
 void pebble_net_ip_str(char *out, size_t len);
 const char *pebble_net_wifi_state(void);  /* unconfigured|connecting|connected */
+void pebble_net_ssid(char *out, size_t len); /* network joined or being tried, "" if none */
 int8_t pebble_net_rssi(void);
 void pebble_net_set_ps(bool power_save);
 void pebble_net_wipe_driver_store(void); /* erase the driver's own NVS copy of credentials */
