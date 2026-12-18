@@ -44,6 +44,7 @@ const usage = `Usage
   pebble keys init|path
   pebble logs <device> [--level <level>] [--tag <tag>] [--since <time>] [--color]
   pebble crashes [--decode --elf <path>]
+  pebble brief [on|off]
   pebble state`;
 
 function warn(message: string): void {
@@ -98,6 +99,13 @@ async function main([command, ...args]: string[]): Promise<void> {
       print(await readCrashes(dir, values.elf));
       return;
     }
+    case "brief":
+      if (args.length) {
+        if (args.length !== 1) throw new CliError("Use pebble brief [on|off]");
+        (await import("../core/brief.js")).setBrief(dir, args[0]!);
+        print({ enabled: args[0] === "on" });
+        return;
+      }
     case "state":
     case "devices": {
       if (command === "devices" && args.length) {

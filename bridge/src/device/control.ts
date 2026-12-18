@@ -4,6 +4,7 @@ import type { Socket } from "node:net";
 import { join } from "node:path";
 import { CliError, prepareConfig } from "../config.js";
 import { integer, record, string } from "../core/protocol.js";
+import { briefEnabled, prepareBrief } from "../core/brief.js";
 import type { StateStore } from "../core/state.js";
 import { DEVICE_ID } from "./registry.js";
 import { LOG_LEVELS } from "./server.js";
@@ -78,6 +79,9 @@ export class LocalControl {
       try {
         const request = record(JSON.parse(input.slice(0, newline)));
         if (request.command === "state") this.reply(socket, { value: this.state.current });
+        else if (request.command === "brief") this.reply(socket, { value: {
+          enabled: briefEnabled(this.dir), ...prepareBrief(this.state, Math.floor(Date.now() / 1000)),
+        } });
         else if (request.command === "devices") this.reply(socket, { value: this.devices.devices() });
         else if (request.command === "logs" && typeof request.device === "string" && DEVICE_ID.test(request.device)) {
           this.followLogs(socket, request.device, request);
