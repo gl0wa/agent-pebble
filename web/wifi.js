@@ -12,6 +12,9 @@ const fields = document.querySelector("#wifi-fields");
 const ssid = document.querySelector("#wifi-ssid");
 const password = document.querySelector("#wifi-password");
 const bridge = document.querySelector("#wifi-bridge");
+const mode = document.querySelector("#wifi-mode");
+const help = document.querySelector("#wifi-mode-help");
+const save = form.querySelector("button");
 const device = document.querySelector("#wifi-device");
 const next = document.querySelector("#wifi-next");
 const details = {
@@ -19,6 +22,7 @@ const details = {
   board: document.querySelector("#device-board"),
   fw: document.querySelector("#device-fw"),
   wifi: document.querySelector("#device-wifi"),
+  bridge: document.querySelector("#device-bridge"),
   ip: document.querySelector("#device-ip"),
 };
 const wifiStates = { unconfigured: "Not configured", connecting: "Connecting", connected: "Connected" };
@@ -35,6 +39,7 @@ function showInfo(info) {
   details.fw.textContent = info.fw;
   details.wifi.textContent = wifiStates[info.wifi];
   details.ip.textContent = typeof info.ip === "string" && info.ip ? info.ip : "—";
+  details.bridge.textContent = info.bridge_connected ? "Connected" : info.enrolled ? "Offline" : "Not paired";
   device.hidden = false;
 }
 
@@ -61,6 +66,18 @@ async function finish(current, message, showEnrollment = false) {
       (showEnrollment ? next.querySelector("a") : connect).focus();
     }
   }
+}
+
+function updateMode() {
+  const remove = mode.value === "remove";
+  const primary = mode.value === "primary";
+  bridge.parentElement.hidden = !primary;
+  password.parentElement.hidden = remove;
+  if (remove) password.value = "";
+  save.textContent = primary ? "Save and connect to Wi-Fi" : remove ? "Remove network" : "Save network";
+  help.textContent = primary ? "The device tries this network first when it starts."
+    : remove ? "Enter the exact name. Removing the last network takes your Pebble offline."
+    : "Save a 2.4 GHz phone hotspot alongside home Wi-Fi. Two networks fit. Reusing a name updates its password.";
 }
 
 async function connectDevice() {
@@ -92,6 +109,9 @@ async function connectDevice() {
     disconnect.hidden = false;
     fields.disabled = false;
     bridge.value = typeof info.bridge === "string" && info.bridge ? info.bridge : "auto";
+    mode.value = "primary";
+    ssid.value = "";
+    updateMode();
     form.hidden = false;
     ssid.focus();
   } catch (error) {
@@ -126,13 +146,15 @@ async function provisionWifi(event) {
 
   let command;
   try {
-    command = buildProvisionCommand(ssid.value, password.value, bridge.value);
+    command = buildProvisionCommand(ssid.value, password.value, bridge.value, mode.value);
+    if (mode.value === "remove" && !window.confirm("Remove this Wi-Fi network from the device?")) return;
   } catch (error) {
     status.textContent = error.message;
     return;
   }
 
   fields.disabled = true;
+  const enrolled = current.info?.enrolled;
   current.info = undefined;
   status.textContent = "Saving Wi-Fi settings over USB…";
   try {
@@ -140,9 +162,14 @@ async function provisionWifi(event) {
     password.value = "";
     await reply.finally(() => command.fill(0));
     current.controller.signal.throwIfAborted();
+    if (mode.value !== "primary") {
+      const result = mode.value === "remove" ? "Network removed." : "Network saved.";
+      await finish(current, result + " Wi-Fi is restarting. Reconnect to check status.");
+      return;
+    }
     status.textContent = "Settings saved. Waiting for the device to join Wi-Fi…";
     await waitForWifi(current);
-    await finish(current, "Wi-Fi connected. The browser released the USB port.", true);
+    await finish(current, "Wi-Fi connected. The browser released the USB port.", !enrolled);
   } catch (error) {
     if (current.controller.signal.aborted) return;
     const message = error instanceof SetupError ? error.message : "USB communication failed. Reconnect the device and try again.";
@@ -164,8 +191,9 @@ if (window.isSecureContext && navigator.serial?.requestPort) {
   connect.addEventListener("click", connectDevice);
   disconnect.addEventListener("click", () => {
     const connected = session.info?.wifi === "connected";
-    void finish(session, connected ? "Wi-Fi is connected. The browser released the USB port." : "USB disconnected.", connected);
+    void finish(session, connected ? "Wi-Fi is connected. The browser released the USB port." : "USB disconnected.", connected && !session.info?.enrolled);
   });
+  mode.addEventListener("change", updateMode);
   form.addEventListener("submit", provisionWifi);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) stopSession();

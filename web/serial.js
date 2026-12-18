@@ -4,7 +4,7 @@ const MAX_LOG_LINE = 8192;
 
 export class SetupError extends Error {}
 
-export function buildProvisionCommand(ssid, password, bridge = "auto") {
+export function buildProvisionCommand(ssid, password, bridge = "auto", mode = "primary") {
   bridge = bridge.trim() || "auto";
   if (!ssid || ssid.includes("\0") || encoder.encode(ssid).length > 32) {
     throw new SetupError("Enter a network name of 1 to 32 UTF-8 bytes.");
@@ -12,15 +12,18 @@ export function buildProvisionCommand(ssid, password, bridge = "auto") {
   if (password.includes("\0") || encoder.encode(password).length > 63) {
     throw new SetupError("Enter a Wi-Fi password of at most 63 UTF-8 bytes.");
   }
-  if (bridge !== "auto") {
+  if (mode === "primary" && bridge !== "auto") {
     const port = Number(bridge.slice(bridge.lastIndexOf(":") + 1));
     if (bridge.length > 63 || !/^(?:auto\+)?(?:[a-z0-9.-]+|\[[a-f0-9:]+\]):\d{1,5}$/i.test(bridge) ||
         port < 1 || port > 65535) {
       throw new SetupError("Use auto, host:port or auto+host:port up to 63 bytes, with a port from 1 to 65535.");
     }
   }
-  const payload = JSON.stringify({ wifi_ssid: ssid, wifi_pass: password, bridge });
-  const command = encoder.encode(`pebble.provision ${payload}\n`);
+  if (!["primary", "add", "remove"].includes(mode)) throw new SetupError("Select a network action.");
+  const primary = mode === "primary";
+  const payload = primary ? { wifi_ssid: ssid, wifi_pass: password, bridge }
+    : { action: mode, wifi_ssid: ssid, wifi_pass: mode === "add" ? password : undefined };
+  const command = encoder.encode(`pebble.${primary ? "provision" : "wifi"} ${JSON.stringify(payload)}\n`);
   if (command.length > 512) {
     throw new SetupError("These settings exceed the 512-byte USB command limit after JSON escaping.");
   }

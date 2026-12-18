@@ -62,3 +62,12 @@ test("finds a reply appended to a partial log line", () => {
   assert.equal(parseReply("W (5) wifi: retryPEBBLE_ERR busy"), undefined);
   assert.equal(parseReply("I (7) app: plain log line"), undefined);
 });
+
+test("profile changes leave the bridge alone and removal sends no password", () => {
+  for (const action of ["add", "remove"]) {
+    const line = decoder.decode(buildProvisionCommand("Travel", "example", "auto", action));
+    assert.equal(line, "pebble.wifi " + JSON.stringify({
+      action, wifi_ssid: "Travel", ...(action === "add" ? { wifi_pass: "example" } : {}),
+    }) + "\n");
+  }
+});
