@@ -98,6 +98,30 @@ static const pa_window_t *session_window(const pa_quota_t *q);
 #define BAR_H   15
 #define BARS_Y1 226 /* bottom of the bar block (page dots sit below) */
 
+static void open_request(lv_event_t *e)
+{
+    const pa_model_t *m = &g_pa.model;
+    if (!pa_model_live(m)) {
+        return;
+    }
+    uint8_t *row = lv_event_get_user_data(e);
+    if (row) {
+        if (*row < m->n_tasks) {
+            pa_detail_open(m->tasks[*row].id);
+        }
+        return;
+    }
+    if (lv_event_get_target(e) != H.tile) {
+        return;
+    }
+    for (int i = 0; i < m->n_tasks; i++) {
+        if (pa_task_needs_user(&m->tasks[i])) {
+            pa_detail_open(m->tasks[i].id);
+            return;
+        }
+    }
+}
+
 static void create_rect_lists(lv_obj_t *tile)
 {
     const pa_layout_t *L = &g_pa.L;
@@ -105,6 +129,9 @@ static void create_rect_lists(lv_obj_t *tile)
     for (int i = 0; i < PA_HOME_ROWS; i++) {
         lv_obj_t *r = pa_box(tile);
         H.rows[i] = r;
+        lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(r, LV_OBJ_FLAG_EVENT_BUBBLE);
+        lv_obj_add_event_cb(r, open_request, LV_EVENT_SHORT_CLICKED, &H.row_task[i]);
         lv_obj_set_size(r, w, ROW_H - 2);
         lv_obj_set_pos(r, 8, ROW_Y0 + i * ROW_H);
         lv_obj_set_style_radius(r, 8, 0);
@@ -200,7 +227,7 @@ static void refresh_rect_lists(int64_t now)
         for (int i = 0; i < m->n_tasks; i++) {
             const pa_task_t *t = &m->tasks[i];
             bool child = t->parent[0] && pa_model_task_index(m, t->parent) >= 0;
-            if (!child && rect_rank(t) == rk) {
+            if ((!child || rk == 0) && rect_rank(t) == rk) {
                 idx[n++] = (uint8_t)i;
             }
         }
@@ -211,6 +238,7 @@ static void refresh_rect_lists(int64_t now)
         if (!on) {
             continue;
         }
+        H.row_task[i] = idx[i];
         const pa_task_t *t = &m->tasks[idx[i]];
         bool att = pa_task_needs_user(t);
         lv_color_t pc = pa_phase_color(att ? PA_PHASE_WAITING_APPROVAL : t->phase);
@@ -222,8 +250,7 @@ static void refresh_rect_lists(int64_t now)
                                     lv_color_hex(pa_phase_is_settled(t->phase) ? PA_C_TEXT2 : PA_C_TEXT), 0);
         char mt[32];
         if (att) {
-            snprintf(mt, sizeof(mt), "%s", t->req_kind == PA_REQ_QUESTION || t->phase == PA_PHASE_WAITING_INPUT
-                                               ? "INPUT" : "APPROVE");
+            snprintf(mt, sizeof(mt), "%s", pa_request_label(t));
         } else if (pa_phase_is_active(t->phase) && t->started && now > 0) {
             char d[16];
             pa_fmt_duration(d, sizeof(d), now - t->started);
@@ -255,6 +282,8 @@ void pa_home_create(lv_obj_t *tile)
 {
     const pa_layout_t *L = &g_pa.L;
     H.tile = tile;
+    lv_obj_add_flag(tile, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(tile, open_request, LV_EVENT_SHORT_CLICKED, NULL);
     lv_obj_remove_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
 
     /* Always full-screen at (0,0): a smaller RGB565 canvas rendered garbage after a few seconds
@@ -651,21 +680,14 @@ void pa_home_refresh(uint32_t changes, const pa_transitions_t *tr)
         snprintf(top, sizeof(top), "%s%s", status, m->have_snapshot ? PA_SEP "Last known" : "");
     } else if (s.attention) {
         mood = PA_MOOD_ATT;
-        snprintf(num, sizeof(num), "%u", s.attention);
-        num_col = PA_C_ATT;
-        snprintf(word, sizeof(word), "need%s you", s.attention == 1 ? "s" : "");
         const pa_task_t *t = &m->tasks[s.first_attention];
-        if (t->req_summary[0]) {
-            snprintf(sub, sizeof(sub), "%s", t->req_summary);
-        } else {
-            task_line(sub, sizeof(sub), t);
-        }
+        const char *prompt = pa_request_prompt(t);
+        snprintf(word, sizeof(word), "%s", L->round ? pa_request_title(t) : "Tap to open");
+        snprintf(sub, sizeof(sub), "%s", prompt[0] ? prompt : t->title[0] ? t->title : t->project);
         sub_col = PA_C_TEXT;
-        if (s.running) {
-            snprintf(third, sizeof(third), "%s" PA_SEP "%u running", t->project[0] ? t->project : t->title, s.running);
-        } else {
-            snprintf(third, sizeof(third), "%s", t->project[0] ? t->project : t->title);
-        }
+        snprintf(third, sizeof(third), "Tap to open" PA_SEP "%s",
+                 t->project[0] ? t->project : t->env);
+        third_col = PA_C_ATT;
     } else if (s.running) {
         mood = PA_MOOD_RUN;
         snprintf(num, sizeof(num), "%u", s.running);

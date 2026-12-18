@@ -38,7 +38,7 @@ Swipe horizontally between **Home**, **Tasks**, and **Quotas**. The dots show yo
 
 ## Tasks and subagents
 
-Open **Tasks** and tap a row. Requests that need you appear first. Detail shows the task's state, elapsed time, progress when reported, and any pending request. A moving progress indicator means the agent is busy without a reported completion fraction.
+When Home says **Tap to open**, tap the round face or the corresponding task row on a rectangular display. **Answer** means a question, **Review** means an approval, and **Sign in** takes place on your computer. You can also open **Tasks** and tap a row. Requests that need you appear first. Detail shows the task's state, elapsed time, progress when reported, and any pending request. A moving progress indicator means the agent is busy without a reported completion fraction.
 
 Scroll down in detail to see subagents. Tap a child for its own progress or request. Tap the background or swipe sideways to go back one level. A “+N not listed” label means the reported child count exceeds the rows available to display. If a parent flags a child's request, open the child to answer it.
 
@@ -56,7 +56,9 @@ Swipe to **Quotas** for each provider's reported windows. The number inside a ri
 
 ## Notifications and approvals
 
-Completion and information cards clear automatically. Attention and error cards stay until dismissed or resolved. Tap a card to dismiss it from the screen. The task can still have an outstanding request. Sound cues distinguish completion, attention, and errors. The bridge configuration lets you choose which notification kinds are forwarded. [Notification settings](../bridge/README.md#configuration)
+Completion and information cards clear automatically. Attention and error cards stay until dismissed or resolved. When a card says **Tap to open task**, tapping opens that task without sending a reply. Other cards can be dismissed by tapping outside the choices. The task can still have an outstanding request. Sound cues distinguish completion, attention, and errors. The bridge configuration lets you choose which notification kinds are forwarded. [Notification settings](../bridge/README.md#configuration)
+
+If you see **Reply on your computer**, open the named task in the original app. If you see **Hold Speak to answer**, open the task and hold Speak or tap the upper-right key. While a notification covers a task, the hardware key starts a general voice request.
 
 For a supported approval or single-choice question, review the context on the card or in task detail. Hold your choice for **1.2 seconds**, until the ring fills. Releasing early or sliding away cancels the hold. Wait for the result. If the request has changed or expired, check the current task before trying again.
 

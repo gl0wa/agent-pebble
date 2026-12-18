@@ -41,7 +41,7 @@ static void on_gesture(lv_event_t *e)
     }
 }
 
-/* Round: fade content near the circle's edge, judged by each block's centre so a tall block
+/* Round: fade content near the circle's edge, using the nearest edge so a tall block
  * (the answer buttons) is not dimmed as a whole when only its edge nears the rim. */
 static void fade_body(void)
 {
@@ -59,7 +59,8 @@ static void fade_body(void)
         lv_area_t a;
         lv_obj_get_coords(c, &a);
         int32_t h = lv_area_get_height(&a);
-        int32_t d = h > 60 ? LV_ABS((a.y1 + a.y2) / 2 - L->cy) + 30 : LV_MAX(LV_ABS(a.y1 - L->cy), LV_ABS(a.y2 - L->cy));
+        int32_t d = h > 60 ? LV_MAX(a.y1 - L->cy, L->cy - a.y2) + 60
+                           : LV_MAX(LV_ABS(a.y1 - L->cy), LV_ABS(a.y2 - L->cy));
         int32_t opa = d <= d0 ? 255 : d >= d1 ? 0 : 255 * (d1 - d) / (d1 - d0);
         if (lv_obj_get_style_opa(c, 0) != opa) {
             lv_obj_set_style_opa(c, (lv_opa_t)opa, 0);
@@ -237,12 +238,11 @@ void pa_detail_create(lv_obj_t *parent)
     pa_bg_color(D.req_box, lv_color_mix(lv_color_hex(PA_C_ATT), lv_color_black(), 40), 0);
     lv_obj_set_style_bg_opa(D.req_box, LV_OPA_COVER, 0);
     lv_obj_set_style_pad_all(D.req_box, L->round ? 10 : 6, 0);
-    lv_obj_set_style_margin_top(D.req_box, 4, 0);
+    lv_obj_set_style_margin_top(D.req_box, L->round ? 4 : 0, 0);
     D.req_lbl = pa_label(D.req_box, L->f_small, PA_C_TEXT);
     lv_obj_set_width(D.req_lbl, tw - (L->round ? 20 : 12));
     lv_obj_set_style_text_align(D.req_lbl, L->round ? LV_TEXT_ALIGN_CENTER : LV_TEXT_ALIGN_LEFT, 0);
     lv_label_set_long_mode(D.req_lbl, LV_LABEL_LONG_MODE_WRAP);
-    lv_obj_set_style_max_height(D.req_lbl, lv_font_get_line_height(L->f_small) * 3, 0);
     lv_obj_set_flex_flow(D.req_box, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(D.req_box, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_row(D.req_box, 3, 0);
@@ -251,14 +251,14 @@ void pa_detail_create(lv_obj_t *parent)
     lv_obj_set_width(D.req_det, tw - (L->round ? 20 : 12));
     lv_obj_set_style_text_align(D.req_det, L->round ? LV_TEXT_ALIGN_CENTER : LV_TEXT_ALIGN_LEFT, 0);
     lv_label_set_long_mode(D.req_det, LV_LABEL_LONG_MODE_WRAP);
-    lv_obj_set_style_max_height(D.req_det, lv_font_get_line_height(L->f_tiny) * 6, 0);
 
-    D.ro_hint = pa_label(D.body, L->f_tiny, PA_C_TEXT3);
-    pa_label_set(D.ro_hint, "Respond on your computer");
+    D.ro_hint = pa_label(D.body, L->f_small, PA_C_ATT);
 
     pa_resp_ui_create(&D.resp, D.body, tw, !L->round); /* rect: compact buttons so they fit unscrolled */
     D.resp.no_hint = !L->round;
-    lv_obj_set_style_margin_top(D.resp.root, L->round ? 6 : 2, 0);
+    lv_obj_move_to_index(D.resp.hint, 1); /* before the choices, even when the second row is offscreen */
+    pa_text_color(D.resp.hint, lv_color_hex(PA_C_ATT), 0);
+    lv_obj_set_style_margin_top(D.resp.root, L->round ? 6 : 0, 0);
 
     create_kids(D.body, L->round ? m * 300 / 466 : tw);
 
@@ -476,10 +476,7 @@ void pa_detail_refresh(void)
     pa_label_set(D.parent, pl);
     pa_show(D.parent, pl[0] != 0);
 
-    const char *chip = pa_phase_label(t->phase);
-    if (att && !pa_phase_is_attention(t->phase)) {
-        chip = t->req_kind == PA_REQ_QUESTION ? "INPUT" : "APPROVE";
-    }
+    const char *chip = att ? pa_request_label(t) : pa_phase_label(t->phase);
     pa_label_set(D.chip_lbl, chip);
     pa_text_color(D.chip_lbl, pc, 0);
     pa_bg_color(D.chip, lv_color_mix(pc, lv_color_black(), 46), 0);
@@ -498,22 +495,32 @@ void pa_detail_refresh(void)
         cap = "RESETS IN";
     }
 
-    bool options = pa_model_live(m) && t->req_kind != PA_REQ_NONE && t->n_options > 0;
     uint8_t was = D.resp.state;
     bool resp_shown = pa_resp_ui_bind(&D.resp, t);
     if (D.resp.state != was) {
         D.centred = false; /* the status line came or went: re-centre */
     }
     /* With answer buttons on the round face the big elapsed time makes room; it joins the meta line. */
-    bool compact = L->round && resp_shown;
+    bool compact = L->round && (att || resp_shown);
     /* With answers the title takes one line. Only touch the layout when that changes: every write
      * re-lays out the full-screen body and repaints the edge ring under it. */
-    if (D.title_one_line != resp_shown) {
-        D.title_one_line = resp_shown;
+    bool one_line = resp_shown && pa_request_prompt(t)[0];
+    if (D.title_one_line != one_line) {
+        D.centred = false;
+        D.title_one_line = one_line;
+        if (!L->round) {
+            /* Make room for the choice labels below the request. */
+            pa_show(D.chip, !one_line);
+            pa_show(D.ring, !one_line);
+            int32_t w = L->w - 20 - (one_line ? 0 : 72);
+            lv_obj_set_width(D.col, w);
+            lv_obj_set_width(D.title, w);
+            lv_obj_set_width(D.meta, w);
+        }
         int32_t lh = lv_font_get_line_height(lv_obj_get_style_text_font(D.title, 0));
-        lv_obj_set_style_max_height(D.title, lh * (resp_shown ? 1 : 2) + 4, 0);
-        lv_label_set_long_mode(D.title, resp_shown ? LV_LABEL_LONG_MODE_DOTS : LV_LABEL_LONG_MODE_WRAP);
-        lv_obj_set_height(D.title, resp_shown ? lh : LV_SIZE_CONTENT);
+        lv_obj_set_style_max_height(D.title, lh * (one_line ? 1 : 2) + 4, 0);
+        lv_label_set_long_mode(D.title, one_line ? LV_LABEL_LONG_MODE_DOTS : LV_LABEL_LONG_MODE_WRAP);
+        lv_obj_set_height(D.title, one_line ? lh : LV_SIZE_CONTENT);
     }
     char prov[PA_PROVIDER_SZ], meta[128];
     pa_provider_name(prov, sizeof(prov), t->provider);
@@ -554,13 +561,14 @@ void pa_detail_refresh(void)
         pa_bg_color(D.comet[i], pc, 0);
     }
 
-    pa_show(D.req_box, t->req_kind != PA_REQ_NONE && (t->req_summary[0] || t->req_detail[0]));
-    pa_show(D.req_lbl, t->req_summary[0] != 0);
-    pa_label_set(D.req_lbl, t->req_summary);
-    pa_show(D.req_det, t->req_detail[0] != 0);
+    const char *prompt = pa_request_prompt(t);
+    pa_show(D.req_box, t->req_kind != PA_REQ_NONE && prompt[0]);
+    pa_label_set(D.req_lbl, prompt);
+    pa_show(D.req_det, t->req_detail[0] && prompt != t->req_detail);
     pa_label_set(D.req_det, t->req_detail);
-    pa_label_set(D.ro_hint, pa_model_live(m) ? "Respond on your computer" : "Read only until reconnected");
-    pa_show(D.ro_hint, t->req_kind != PA_REQ_NONE && !options && !resp_shown);
+    pa_label_set(D.ro_hint, !pa_model_live(m) ? "Offline - reconnect to reply" :
+                 pa_voice_can_answer(t) ? "Hold Speak to answer" : pa_request_instruction(t));
+    pa_show(D.ro_hint, (att || t->req_kind != PA_REQ_NONE) && !resp_shown);
 
     refresh_kids(t, now);
     centre_body();
@@ -578,7 +586,7 @@ void pa_detail_anim(uint32_t ms)
     }
     /* Running: a three-dot comet travels along the ring. Moving three small dots redraws a few
      * hundred pixels per frame; animating the ring arc itself would repaint the whole screen. */
-    bool comet = pa_phase_is_active(t->phase) && !pa_task_needs_user(t);
+    bool comet = pa_phase_is_active(t->phase) && !pa_task_needs_user(t) && !lv_obj_has_flag(D.ring, LV_OBJ_FLAG_HIDDEN);
     const pa_layout_t *L = &g_pa.L;
     int32_t rw = lv_obj_get_width(D.ring);
     int32_t cx = lv_obj_get_x(D.ring) + rw / 2, cy = lv_obj_get_y(D.ring) + lv_obj_get_height(D.ring) / 2;

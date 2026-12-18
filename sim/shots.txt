@@ -113,3 +113,7 @@ conn_cached_quota    round466     recovery         5000   page=2
 conn_syncing         round466     recovery         7500
 conn_restored        round466     recovery         9500
 conn_host_offline    round466     recovery         11500
+input_alert          round466     input_needed     1500
+input_home           round466     input_needed     1500   dismiss
+input_detail         round466     input_needed     1500   dismiss detail=t_ask
+rect_input_alert     rect320x240  input_needed     1500

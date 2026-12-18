@@ -426,6 +426,30 @@ static void press_at(int32_t x, int32_t y, uint32_t ms)
     run(ms + 120);
 }
 
+static void test_request_guidance(void)
+{
+    boot("round466", true, true);
+    rx("{\"t\":\"hello\",\"v\":1,\"now\":" NOW "}");
+    rx("{\"t\":\"state\",\"seq\":1,\"tasks\":[{\"id\":\"a\",\"title\":\"Choose a chart\","
+       "\"phase\":\"waiting_input\",\"request\":{\"id\":\"q\",\"kind\":\"question\","
+       "\"summary\":\"Input needed\"}}]}");
+    run(500);
+    CHECK(strcmp(lv_label_get_text(g_pa.home.sub), "Choose a chart") == 0);
+    press_at(233, 190, 100);
+    CHECK(g_pa.detail.open && strcmp(g_pa.detail.task_id, "a") == 0);
+    CHECK(strcmp(lv_label_get_text(g_pa.detail.ro_hint), "Reply on your computer") == 0);
+    pa_detail_close();
+    rx("{\"t\":\"notify\",\"id\":\"n\",\"task\":\"a\",\"level\":\"attention\","
+       "\"kind\":\"needs_input\",\"title\":\"Garden\",\"text\":\"Input needed\"}");
+    run(500);
+    CHECK(strcmp(lv_label_get_text(g_pa.ov.text), "Choose a chart") == 0);
+    hal_sim_tx_log_clear();
+    press_at(233, 230, 100);
+    CHECK(!g_pa.ov.shown && g_pa.detail.open && strcmp(g_pa.detail.task_id, "a") == 0);
+    CHECK(sent("{\"t\":\"ack\"") && !sent("{\"t\":\"respond\""));
+    shutdown();
+}
+
 static void test_provisioning(const char *board)
 {
     bool round = strcmp(board, "round466") == 0;
@@ -881,6 +905,7 @@ int main(void)
     test_subagents();
     test_battery("round466");
     test_battery("rect320x240");
+    test_request_guidance();
     test_provisioning("round466");
     test_provisioning("rect320x240");
     test_speak();

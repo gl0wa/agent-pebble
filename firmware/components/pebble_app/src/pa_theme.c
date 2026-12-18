@@ -139,6 +139,39 @@ lv_color_t pa_phase_color(pa_phase_t p)
     }
 }
 
+static bool approval(const pa_task_t *t)
+{
+    return t->req_kind == PA_REQ_APPROVAL ||
+           (t->req_kind == PA_REQ_NONE && t->phase == PA_PHASE_WAITING_APPROVAL);
+}
+
+const char *pa_request_title(const pa_task_t *t)
+{
+    return t->req_kind == PA_REQ_AUTH ? "Sign-in needed" : approval(t) ? "Approval request" : "Your reply needed";
+}
+
+const char *pa_request_label(const pa_task_t *t)
+{
+    return t->req_kind == PA_REQ_AUTH ? "SIGN IN" : approval(t) ? "REVIEW" : "ANSWER";
+}
+
+const char *pa_request_prompt(const pa_task_t *t)
+{
+    const char *s = t->req_summary;
+    if (!s[0] || !strcmp(s, "Input needed") || !strcmp(s, "Approval needed") || !strcmp(s, "Sign-in needed")) {
+        return t->req_detail;
+    }
+    return s;
+}
+
+const char *pa_request_instruction(const pa_task_t *t)
+{
+    if (t->req_kind == PA_REQ_AUTH) {
+        return "Sign in on your computer";
+    }
+    return approval(t) ? "Review on your computer" : "Reply on your computer";
+}
+
 const char *pa_phase_label(pa_phase_t p)
 {
     static const char *const names[PA_PHASE_COUNT] = {
