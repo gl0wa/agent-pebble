@@ -142,6 +142,7 @@ typedef enum {
 typedef struct {
     char id[PA_ID_SZ];
     char task[PA_ID_SZ];
+    char request[PA_ID_SZ]; /* local binding to a request seen at enqueue time */
     pa_level_t level;
     pa_nkind_t kind;
     char title[PA_TITLE_SZ];

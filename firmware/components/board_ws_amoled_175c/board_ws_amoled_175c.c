@@ -408,6 +408,7 @@ void pebble_board_fill_hal(pebble_hal_t *hal)
     hal->info.has_battery = s_pmu_ok;
     hal->info.has_haptics = false;
     hal->info.has_speaker = s_audio_ok;
+    hal->info.upper_right_speak_key = true;
     hal->info.has_mic = s_audio_ok && board_audio_has_mic();
     hal->info.has_imu = s_imu_ok;
     hal->set_brightness = set_brightness;

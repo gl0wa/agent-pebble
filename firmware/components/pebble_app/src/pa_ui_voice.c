@@ -558,11 +558,11 @@ static lv_obj_t *mic_button(lv_obj_t *parent, int32_t w, int32_t h)
     for (int i = 0; i < 5; i++) {
         lv_obj_t *bar = pa_circle(b, 3, lv_color_hex(SPEAK_COLOR));
         lv_obj_set_height(bar, heights[i]);
-        lv_obj_align(bar, LV_ALIGN_CENTER, i * 5 - 10 - (w > h ? 30 : 0), 0);
+        lv_obj_align(bar, LV_ALIGN_CENTER, i * 5 - 10 - (w > h ? 56 : 0), 0);
     }
     if (w > h) {
         lv_obj_t *label = pa_label(b, g_pa.L.f_small, 0xBCE7E3);
-        pa_label_set(label, "Speak");
+        pa_label_set(label, "Hold to speak");
         lv_obj_align(label, LV_ALIGN_CENTER, 16, 0);
     }
     lv_obj_add_flag(b, LV_OBJ_FLAG_HIDDEN);
@@ -574,7 +574,7 @@ void pa_voice_attach_home(lv_obj_t *tile)
     const pa_layout_t *L = &g_pa.L;
     int32_t m = LV_MIN(L->w, L->h);
     if (L->round) {
-        V.mic[MIC_HOME] = mic_button(tile, 118, 44);
+        V.mic[MIC_HOME] = mic_button(tile, 166, 44);
         lv_obj_align(V.mic[MIC_HOME], LV_ALIGN_TOP_MID, 0, m * 380 / 466);
     } else {
         int32_t d = 38;
@@ -590,7 +590,7 @@ void pa_voice_attach_detail(lv_obj_t *root)
     const pa_layout_t *L = &g_pa.L;
     pa_detail_t *d = &g_pa.detail;
     (void)root;
-    V.mic[MIC_DETAIL] = mic_button(d->body, 118, L->round ? 44 : 38);
+    V.mic[MIC_DETAIL] = mic_button(d->body, 166, L->round ? 44 : 38);
     lv_obj_move_to_index(V.mic[MIC_DETAIL], lv_obj_get_index(d->kids_hdr));
     lv_obj_set_style_margin_top(V.mic[MIC_DETAIL], L->round ? 6 : 2, 0);
 }

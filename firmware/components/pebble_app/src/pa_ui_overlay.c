@@ -17,22 +17,27 @@
 
 #define O (g_pa.ov)
 
-#define R_OK_FOR(t) (g_pa.resp.state == PA_RESP_OK && strcmp(g_pa.resp.task, (t)->id) == 0)
+static bool answered(const pa_task_t *t)
+{
+    return g_pa.resp.state == PA_RESP_OK && !strcmp(g_pa.resp.task, t->id) &&
+           O.cur.request[0] && !strcmp(g_pa.resp.req, O.cur.request);
+}
 
 static const pa_task_t *card_task(void);
 
 static bool opens_request(const pa_task_t *t)
 {
-    return t && pa_model_live(&g_pa.model) && g_pa.model.nq_len == 1 &&
-           (O.cur.kind == PA_NK_NEEDS_INPUT || O.cur.kind == PA_NK_NEEDS_APPROVAL) &&
+    return t && pa_model_live(&g_pa.model) &&
+           (O.cur.kind == PA_NK_NEEDS_INPUT || O.cur.kind == PA_NK_NEEDS_APPROVAL ||
+            (O.cur.kind == PA_NK_INFO && O.cur.request[0])) &&
            pa_task_needs_user(t) && lv_obj_has_flag(O.resp.root, LV_OBJ_FLAG_HIDDEN);
 }
 
 static void on_tap(lv_event_t *e)
 {
-    (void)e;
     const pa_task_t *t = card_task();
-    if (opens_request(t)) {
+    if (lv_event_get_target(e) != O.next && opens_request(t)) {
+        O.browsing = g_pa.model.nq_len > 1;
         pa_detail_open(t->id);
     }
     pa_overlay_dismiss(true);
@@ -163,6 +168,16 @@ void pa_overlay_create(void)
         lv_obj_add_flag(O.hint, LV_OBJ_FLAG_IGNORE_LAYOUT);
         lv_obj_align(O.hint, LV_ALIGN_BOTTOM_RIGHT, -18, -16);
     }
+    O.next = pa_label(O.root, L->f_tiny, PA_C_TEXT);
+    lv_obj_add_flag(O.next, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(O.next, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_set_style_bg_color(O.next, lv_color_hex(0x26303B), 0);
+    lv_obj_set_style_bg_opa(O.next, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(O.next, 20, 0);
+    lv_obj_set_style_pad_hor(O.next, 12, 0);
+    lv_obj_set_style_pad_ver(O.next, 9, 0);
+    lv_obj_set_ext_click_area(O.next, 5);
+    lv_obj_add_event_cb(O.next, on_tap, LV_EVENT_CLICKED, NULL);
     lv_obj_add_flag(O.root, LV_OBJ_FLAG_HIDDEN);
 
     /* OTA overlay (above notifications). */
@@ -267,19 +282,35 @@ static void bind_resp(void)
     const pa_layout_t *L = &g_pa.L;
     const pa_task_t *t = card_task();
     bool att = O.cur.kind == PA_NK_NEEDS_APPROVAL || O.cur.kind == PA_NK_NEEDS_INPUT;
-    bool shown = pa_resp_ui_bind(&O.resp, (t && (att || R_OK_FOR(t))) ? t : NULL);
+    bool shown = pa_resp_ui_bind(&O.resp, (t && (att || answered(t))) ? t : NULL);
     bool waiting = att && t && (pa_task_needs_user(t) || t->req_kind != PA_REQ_NONE);
     if (waiting) {
         pa_label_set(O.kind, pa_request_label(t));
         pa_label_set(O.title, t->project[0] ? t->project : O.cur.title);
     }
-    if (opens_request(t)) {
-        pa_label_set(O.hint, "Tap to open task");
+    bool open = opens_request(t);
+    bool next = open && g_pa.model.nq_len > 1;
+    pa_show(O.next, next);
+    if (next) {
+        char label[24];
+        snprintf(label, sizeof(label), "Next  +%u", (unsigned)(g_pa.model.nq_len - 1));
+        pa_label_set(O.next, label);
+        lv_obj_align(O.next, L->round ? LV_ALIGN_BOTTOM_MID : LV_ALIGN_BOTTOM_RIGHT,
+                     L->round ? 65 : -16, L->round ? -42 : -12);
+    }
+    if (open) {
+        pa_label_set(O.hint, next ? "Tap to open" : "Tap to open task");
+    }
+    pa_text_color(O.hint, lv_color_hex(open ? PA_C_TEXT : PA_C_TEXT3), 0);
+    if (L->round) {
+        lv_obj_align(O.hint, LV_ALIGN_BOTTOM_MID, next ? -51 : 0, next ? -51 : -36);
+    } else {
+        lv_obj_align(O.hint, next ? LV_ALIGN_BOTTOM_LEFT : LV_ALIGN_BOTTOM_RIGHT, next ? 18 : -18, next ? -21 : -16);
     }
     pa_show(O.ro_hint, waiting && !shown);
     if (waiting && !shown) {
         pa_label_set(O.ro_hint, !pa_model_live(&g_pa.model) ? "Offline - reconnect to reply" :
-                     opens_request(t) && pa_voice_can_answer(t) ? "Open task to speak" : pa_request_instruction(t));
+                     opens_request(t) && pa_voice_can_answer(t) ? "Voice reply available" : pa_request_instruction(t));
     }
     /* With request context (v2), the card shows the redacted summary and detail, not the toast text. */
     const char *prompt = waiting ? pa_request_prompt(t) : "";
@@ -304,8 +335,26 @@ static void bind_resp(void)
 void pa_overlay_tasks_changed(void)
 {
     if (O.shown) {
-        bind_resp();
+        pa_overlay_refresh();
     }
+}
+
+/* A request handled elsewhere must never turn into a different question under a finger. */
+static bool obsolete(const pa_notify_t *n)
+{
+    if (!n->request[0]) {
+        return false;
+    }
+    const pa_task_t *t = pa_model_find_task(&g_pa.model, n->task);
+    if (t && t->req_id[0] && strcmp(t->req_id, n->request)) {
+        return true;
+    }
+    const pa_respond_t *r = &g_pa.resp;
+    if ((r->state == PA_RESP_PENDING || r->state == PA_RESP_OK) &&
+        !strcmp(r->task, n->task) && !strcmp(r->req, n->request)) {
+        return false;
+    }
+    return !t || !pa_task_needs_user(t) || strcmp(t->req_id, n->request);
 }
 
 /* Returns true when a new card was put on screen. */
@@ -314,15 +363,18 @@ static bool show_head(void)
     pa_model_t *m = &g_pa.model;
     /* Quiet hours: info and completion toasts are acknowledged silently and never shown or woken for;
      * attention and errors still show (without sound). */
-    while (g_pa.quiet && m->nq_len && !important(&m->nq[0]) &&
-           !(O.shown && strcmp(O.cur.id, m->nq[0].id) == 0)) {
+    while (m->nq_len && (obsolete(&m->nq[0]) ||
+           (g_pa.quiet && !important(&m->nq[0]) && !(O.shown && strcmp(O.cur.id, m->nq[0].id) == 0)))) {
         pa_notify_t n;
         if (pa_model_pop_notify(m, &n) && n.id[0]) {
             char buf[PA_TX_BUF];
             pa_send(buf, pa_proto_fmt_ack(buf, sizeof(buf), n.id));
         }
     }
-    if (m->nq_len == 0) {
+    if (!m->nq_len) {
+        O.browsing = false;
+    }
+    if (!m->nq_len || O.browsing) {
         if (O.shown) {
             pa_resp_ui_bind(&O.resp, NULL);
             O.shown = false;
@@ -410,7 +462,7 @@ void pa_overlay_anim(uint32_t ms)
     }
     uint32_t dt = ms - O.shown_at;
     const pa_task_t *t = card_task();
-    if (t && R_OK_FOR(t) && ms - g_pa.resp.t0 >= 1600) {
+    if (t && answered(t) && ms - g_pa.resp.t0 >= 1600) {
         pa_overlay_dismiss(false); /* answered from the card: show the check briefly, then go */
         return;
     }

@@ -269,6 +269,7 @@ const pebble_hal_t *hal_sim_init(const sim_board_t *board, bool fake_clock, bool
     s_hal.info.height = board->h;
     s_hal.info.shape = board->shape;
     s_hal.info.has_speaker = true;
+    s_hal.info.upper_right_speak_key = !strcmp(board->name, "round466");
     s_hal.info.has_haptics = true;
     s_hal.info.has_battery = s_has_battery;
     s_hal.info.has_imu = true;

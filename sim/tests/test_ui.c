@@ -426,6 +426,64 @@ static void press_at(int32_t x, int32_t y, uint32_t ms)
     run(ms + 120);
 }
 
+static void test_request_queue(const char *board)
+{
+    boot(board, true, true);
+    rx("{\"t\":\"hello\",\"v\":1,\"now\":" NOW "}");
+    rx("{\"t\":\"state\",\"seq\":1,\"tasks\":[{\"id\":\"a\",\"title\":\"A\",\"phase\":\"waiting_input\","
+       "\"request\":{\"id\":\"q1\",\"kind\":\"question\"}},{\"id\":\"b\",\"title\":\"B\",\"phase\":\"waiting_input\","
+       "\"request\":{\"id\":\"q2\",\"kind\":\"question\"}}]}");
+    rx("{\"t\":\"notify\",\"id\":\"n1\",\"task\":\"a\",\"kind\":\"needs_input\",\"title\":\"A\"}");
+    rx("{\"t\":\"notify\",\"id\":\"n2\",\"task\":\"b\",\"kind\":\"needs_input\",\"title\":\"B\"}");
+    run(500);
+    CHECK(!lv_obj_has_flag(g_pa.ov.next, LV_OBJ_FLAG_HIDDEN));
+    hal_sim_tx_log_clear();
+    press_at(g_pa.L.w / 2, g_pa.L.h / 2, 100);
+    CHECK(!g_pa.ov.shown && g_pa.detail.open && !strcmp(g_pa.detail.task_id, "a"));
+    CHECK(g_pa.model.nq_len == 1 && sent("\"id\":\"n1\"") && !sent("\"id\":\"n2\""));
+    pa_detail_back();
+    run(500);
+    CHECK(g_pa.ov.shown && !strcmp(g_pa.ov.cur.task, "b"));
+    CHECK(lv_obj_has_flag(g_pa.ov.next, LV_OBJ_FLAG_HIDDEN));
+    rx("{\"t\":\"notify\",\"id\":\"n3\",\"task\":\"a\",\"kind\":\"needs_input\",\"title\":\"A\"}");
+    run(300);
+    lv_area_t box;
+    lv_obj_get_coords(g_pa.ov.next, &box);
+    press_at((box.x1 + box.x2) / 2, (box.y1 + box.y2) / 2, 100);
+    CHECK(!g_pa.detail.open && g_pa.ov.shown && !strcmp(g_pa.ov.cur.task, "a"));
+    CHECK(sent("\"id\":\"n2\""));
+    /* A replacement request invalidates the displayed card and a resolved one skips its queued reminder. */
+    rx("{\"t\":\"notify\",\"id\":\"n4\",\"task\":\"b\",\"kind\":\"info\",\"title\":\"Still waiting\"}");
+    rx("{\"t\":\"task\",\"task\":{\"id\":\"b\",\"title\":\"B\",\"phase\":\"running\"}}");
+    rx("{\"t\":\"task\",\"task\":{\"id\":\"a\",\"title\":\"A\",\"phase\":\"waiting_input\","
+       "\"request\":{\"id\":\"q3\",\"kind\":\"question\"}}}");
+    run(300);
+    CHECK(!g_pa.ov.shown && !g_pa.model.nq_len);
+    CHECK(sent("\"id\":\"n3\"") && sent("\"id\":\"n4\""));
+    rx("{\"t\":\"notify\",\"id\":\"n5\",\"task\":\"a\",\"kind\":\"info\",\"title\":\"Still waiting\"}");
+    run(400);
+    press_at(g_pa.L.w / 2, g_pa.L.h / 2, 100);
+    CHECK(g_pa.detail.open && !strcmp(g_pa.detail.task_id, "a"));
+    CHECK(!sent("\"respond\""));
+    pa_detail_close();
+    rx(TASK_OPTS);
+    rx("{\"t\":\"notify\",\"id\":\"hold\",\"task\":\"t_r01\",\"kind\":\"needs_approval\",\"title\":\"A\"}");
+    run(400);
+    int32_t x = 0, y = 0;
+    CHECK(pebble_app_debug_option_center(0, &x, &y));
+    s_touch.x = x;
+    s_touch.y = y;
+    s_touch.from = s_t + 10;
+    s_touch.to = s_t + 1510;
+    run(800);
+    CHECK(g_pa.ov.resp.hold == 0);
+    rx("{\"t\":\"task\",\"task\":{\"id\":\"t_r01\",\"title\":\"B\",\"phase\":\"waiting_approval\","
+       "\"request\":{\"id\":\"replacement\",\"kind\":\"approval\",\"summary\":\"Run y\"}}}");
+    run(900);
+    CHECK(!g_pa.ov.shown && !sent("\"respond\""));
+    shutdown();
+}
+
 static void test_request_guidance(void)
 {
     boot("round466", true, true);
@@ -906,6 +964,8 @@ int main(void)
     test_battery("round466");
     test_battery("rect320x240");
     test_request_guidance();
+    test_request_queue("round466");
+    test_request_queue("rect320x240");
     test_provisioning("round466");
     test_provisioning("rect320x240");
     test_speak();

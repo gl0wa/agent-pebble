@@ -372,6 +372,12 @@ bool pa_model_push_notify(pa_model_t *m, const pa_notify_t *n)
     }
     memmove(&m->nq[pos + 1], &m->nq[pos], (size_t)(m->nq_len - pos) * sizeof(pa_notify_t));
     m->nq[pos] = *n;
+    if (n->kind == PA_NK_NEEDS_INPUT || n->kind == PA_NK_NEEDS_APPROVAL || n->kind == PA_NK_INFO) {
+        const pa_task_t *task = pa_model_find_task(m, n->task);
+        if (task && pa_task_needs_user(task)) {
+            pa_strlcpy_utf8(m->nq[pos].request, task->req_id, PA_ID_SZ);
+        }
+    }
     m->nq_len++;
     m->changed |= PA_CH_NOTIFY;
     return true;
