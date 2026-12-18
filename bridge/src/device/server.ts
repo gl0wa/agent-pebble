@@ -10,6 +10,7 @@ import type { StateStore } from "../core/state.js";
 import type { VoicePeer, VoiceSessions } from "../voice/session.js";
 import { DeviceRegistry, type DeviceGrant, type Principal, type RegistryView, V2_ID } from "./registry.js";
 import { Offers } from "./offers.js";
+import { GATEWAY_PORT } from "./gateway.js";
 import { DeviceTransport } from "./transport.js";
 import { notifyDeviceAction } from "./action-notification.js";
 import { redact, redactedSummary } from "../core/redact.js";
@@ -20,6 +21,7 @@ interface DeviceSession {
   grants: DeviceGrant[];
   helloDeadline?: NodeJS.Timeout;
   host?: string;
+  viaGateway?: boolean;
   hello: boolean;
   board?: string;
   fw?: string;
@@ -41,6 +43,7 @@ export interface DeviceStatus {
   label?: string;
   grants: DeviceGrant[];
   host?: string;
+  viaGateway?: boolean;
   board?: string;
   fw?: string;
   focus?: string | null;
@@ -91,6 +94,7 @@ function send(socket: WebSocket, frame: BridgeFrame | Buffer): boolean {
 
 export class DeviceServer {
   private readonly transport: DeviceTransport;
+  private gateway?: DeviceTransport;
   private bridgeId = "";
   private readonly claims = new Map<string, { task: string; request: string; env: string }>();
   private readonly lastSeen = new Map<string, Pick<DeviceStatus, "fw" | "status" | "lastSeen">>();
@@ -117,6 +121,23 @@ export class DeviceServer {
     });
   }
 
+  // The TCP peer here is a relay. Never use its IP for info, reboot or OTA.
+  async startGateway(host: string, port = GATEWAY_PORT): Promise<number> {
+    if (this.gateway) throw new Error("Gateway listener already running");
+    this.gateway = new DeviceTransport(this.registry, new Set(), (socket, principal) => {
+      this.connect(socket, {
+        id: principal.id, principal, viaGateway: true, grants: [], hello: false, focus: null, lastSeen: Date.now(),
+        logWindow: 0, logCount: 0, crash: false, offers: new Offers(),
+      });
+    });
+    try {
+      return await this.gateway.start(port, host);
+    } catch (error) {
+      this.gateway = undefined;
+      throw error;
+    }
+  }
+
   async start({ host, port = DEVICE_PORT, advertise = true }: { host?: string; port?: number; advertise?: boolean } = {}): Promise<number> {
     this.bridgeId = this.registry.ensureV2().bridge_id;
     const bound = await this.transport.start(port, host);
@@ -130,7 +151,7 @@ export class DeviceServer {
     for (const socket of this.sessions.keys()) socket.terminate();
     this.stopAdvertising?.();
     this.stopAdvertising = undefined;
-    await this.transport.close();
+    await Promise.all([this.transport.close(), this.gateway?.close()]);
   }
 
   publish(frames: BridgeFrame[]): void {
@@ -181,7 +202,7 @@ export class DeviceServer {
       const stored = devices.get(session.id);
       if (!session.hello || !stored || !this.authenticated(session, snapshot)) continue;
       devices.set(session.id, {
-        ...stored, connected: true, host: session.host,
+        ...stored, connected: true, host: session.host, viaGateway: session.viaGateway,
         board: session.board, fw: session.fw, focus: session.focus, status: session.status, lastSeen: session.lastSeen,
       });
     }

@@ -26,7 +26,7 @@ T3 Code, Muse Code, Claude Code, Codex CLI ──► bridge (on your computer) �
   quota windows into a small device protocol, so your credentials and transcripts never leave your computer.
 - The **firmware** renders that protocol with LVGL. The same UI code also runs in a **desktop simulator**.
 
-[Home, phone hotspot and self-hosted access](docs/roaming.md) · [Agent integrations](docs/adapters.md)
+[Home, phone hotspot and self-hosted access](docs/roaming.md) · [Private gateway](docs/gateway.md) · [Agent integrations](docs/adapters.md)
 
 T3 supports opt-in actions and voice. The standalone adapters report activity, including
 Meta Muse headless runs. No provider credentials are needed on the device.

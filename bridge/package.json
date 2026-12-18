@@ -6,7 +6,8 @@
   "engines": { "node": ">=22" },
   "bin": { "pebble": "./bin/pebble" },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && node ui/build.mjs",
+    "build": "tsc -p tsconfig.build.json && node ui/build.mjs && npm run build:gateway",
+    "build:gateway": "esbuild src/gateway-main.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/pebble-gateway.mjs",
     "dev": "tsx src/cli/main.ts run",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
