@@ -124,7 +124,7 @@ void pa_ambient_tick(void)
 
     pa_summary_t s;
     pa_model_summarize(m, pa_now(), g_pa.cfg.recent_s, &s);
-    bool online = m->conn == PA_CONN_CONNECTED;
+    bool online = pa_model_live(m);
     char b[16];
     snprintf(b, sizeof(b), "%u", s.attention);
     pa_label_set(A.att_lbl, b);
@@ -132,9 +132,9 @@ void pa_ambient_tick(void)
     snprintf(b, sizeof(b), "%u", s.running_all);
     pa_label_set(A.run_lbl, b);
     pa_show(lv_obj_get_parent(A.run_dot), online && s.running_all > 0);
-    int q = worst_quota();
+    int q = online ? worst_quota() : -1;
     if (!online) {
-        snprintf(b, sizeof(b), "offline");
+        snprintf(b, sizeof(b), "%s", m->conn == PA_CONN_CONNECTED ? "syncing" : "offline");
     } else if (q >= 0) {
         snprintf(b, sizeof(b), "%d%%", q);
     } else {

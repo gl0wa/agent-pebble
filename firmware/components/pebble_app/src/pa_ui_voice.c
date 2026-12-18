@@ -40,7 +40,7 @@ enum { MIC_HOME = 0, MIC_DETAIL = 1 };
 
 static bool can_send(void)
 {
-    return g_pa.model.conn == PA_CONN_CONNECTED && g_pa.hal->send;
+    return pa_model_live(&g_pa.model) && g_pa.hal->send;
 }
 
 static bool voice_ready(void)
