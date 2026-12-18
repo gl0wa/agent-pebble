@@ -23,6 +23,7 @@ export interface T3Options {
   token: (base: URL, signal: AbortSignal) => Promise<T3Credential>;
   operateToken?: (base: URL, signal: AbortSignal) => Promise<T3Credential | undefined>;
   respondEnabled?: () => boolean;
+  codexFallback?: () => boolean;
   delegatedNamespace?: (environmentId: string) => string | undefined;
   onIdentity?: () => void;
   warn?: (message: string) => void;
@@ -51,6 +52,7 @@ export class T3Adapter implements OrchestratorAdapter {
   private readonly voiceProjectRows = new Map<string, T3VoiceProject>();
   private voiceSettings = voiceDefaults(undefined);
   private voiceProvider?: ModelSelection;
+  private codexDefault?: ModelSelection;
   private readonly voiceCatalog = new Map<string, Set<string>>();
   private readonly threads = new Map<string, ThreadShell>();
   private readonly subagents = new Map<string, Map<string, Subagent>>();
@@ -180,10 +182,18 @@ export class T3Adapter implements OrchestratorAdapter {
           const selected = launch.payload.modelSelection;
           const catalog = this.voiceCatalog.get(selected.instanceId);
           if (catalog && !catalog.has(selected.model)) {
-            unavailable = "Model unavailable. Change the T3 default.";
-            return;
+            const allowCodex = selected.instanceId === "opencode" &&
+              selected.model === "meta/muse-spark-1.3-contributor" && this.options.codexFallback?.();
+            if (!allowCodex || !this.codexDefault) {
+              unavailable = allowCodex ? "Muse and Codex unavailable. Check T3." : "Model unavailable. Change the T3 default.";
+              return;
+            }
+            // Never carry OpenCode options into a different provider.
+            launch.payload.modelSelection = this.codexDefault;
+            resultText = `Muse unavailable. Started with Codex in ${project.name}.`;
+          } else {
+            resultText = `Started a thread in ${project.name}.`;
           }
-          resultText = `Started a thread in ${project.name}.`;
           return launch;
         }
         const thread = this.targets.get(action.task);
@@ -354,6 +364,7 @@ export class T3Adapter implements OrchestratorAdapter {
           this.providers.clear();
           this.voiceCatalog.clear();
           this.voiceProvider = undefined;
+          this.codexDefault = undefined;
           this.answered.clear();
           emit({ kind: "snapshot", tasks: [], quotas: [] });
         }
@@ -524,10 +535,21 @@ export class T3Adapter implements OrchestratorAdapter {
         : undefined;
       if (!Array.isArray(raw)) continue;
       this.voiceProvider = raw.map(providerVoiceDefault).find((selection) => selection !== undefined);
-      if (item.type === "snapshot") this.voiceCatalog.clear();
+      if (item.type === "snapshot") {
+        this.voiceCatalog.clear();
+        this.codexDefault = undefined;
+      }
       this.providers.clear();
       for (const value of raw) {
         const { instanceId, models, enabled, installed, availability, status } = record(value);
+        if (instanceId === "codex") {
+          const provider = record(value);
+          const preferred = array(models).map(record).find(m => m.isDefault === true && m.isCustom !== true);
+          const ready = provider.driver === "codex" && enabled === true && installed !== false &&
+            availability !== "unavailable" && status === "ready" && record(provider.auth).status === "authenticated";
+          this.codexDefault = ready && string(preferred?.slug)
+            ? { instanceId, model: string(preferred?.slug) } : undefined;
+        }
         const slugs = array(models).map(model => string(record(model).slug)).filter(Boolean);
         if (typeof instanceId === "string") {
           if (enabled === false || installed === false || availability === "unavailable" || status === "error") {

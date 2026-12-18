@@ -218,6 +218,7 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
           return entry.url && typeof credential === "string" ? undefined : credential;
         }),
         respondEnabled: () => enabled("respond"),
+        codexFallback: () => enabled("voice") && config.voice.museFallback === "codex",
         delegatedNamespace: (identity) => {
           const matches = [...active.values()].filter(({ adapter }) => adapter.identity === identity);
           return matches.length === 1 ? matches[0]?.adapter.namespace : undefined;

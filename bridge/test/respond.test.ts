@@ -29,7 +29,7 @@ const projects = [
   })),
 ];
 
-async function fixture(config: { models?: string[]; enabled?: boolean; token?: string; reject?: boolean; voice?: string; respond?: boolean; grants?: DeviceGrant[] } = {}) {
+async function fixture(config: { launchModel?: string; fallback?: boolean; codexReady?: boolean; models?: string[]; enabled?: boolean; token?: string; reject?: boolean; voice?: string; respond?: boolean; grants?: DeviceGrant[] } = {}) {
   const options = { enabled: true, token: OPERATE as string | undefined, reject: false, ...config };
   const tickets = new Map<string, string>();
   const credentials: [string, string][] = [];
@@ -79,9 +79,17 @@ async function fixture(config: { models?: string[]; enabled?: boolean; token?: s
       const send = (...values: unknown[]) => socket.send(JSON.stringify({ _tag: "Chunk", requestId: rpc.id, values }));
       if (rpc.tag === "orchestration.subscribeShell") {
         shell = send;
-        send({ kind: "snapshot", snapshot: { snapshotSequence: sequence, threads: [thread()], projects } }, { kind: "synchronized" });
+        const rows = config.launchModel ? [{ ...projects[0], defaultModelSelection: {
+          instanceId: "opencode", model: config.launchModel, options: { example: true },
+        } }] : projects;
+        send({ kind: "snapshot", snapshot: { snapshotSequence: sequence, threads: [thread()], projects: rows } }, { kind: "synchronized" });
       } else if (rpc.tag === "subscribeServerConfig") {
-        send({ type: "snapshot", config: { settings: { defaultRuntimeMode: "approval-required" }, providers: config.models
+        send({ type: "snapshot", config: { settings: { defaultRuntimeMode: "approval-required" }, providers: config.launchModel ? [
+          { instanceId: "opencode", enabled: true, models: config.models?.map(slug => ({ slug })) },
+          { instanceId: "codex", driver: "codex", enabled: true, status: "ready",
+            auth: { status: config.codexReady ? "authenticated" : "signed-out" },
+            models: [{ slug: "first" }, { slug: "preferred", isDefault: true }] },
+        ] : config.models
           ? [{ instanceId: "instance-example", enabled: true, models: config.models.map(slug => ({ slug })) }]
           : [] } });
       } else if (rpc.tag === "orchestration.subscribeThread") {
@@ -109,6 +117,7 @@ async function fixture(config: { models?: string[]; enabled?: boolean; token?: s
     id: "local", name: "Local", url: `http://127.0.0.1:${info.port}`,
     token: async () => READ, operateToken: async () => options.enabled ? options.token : undefined,
     respondEnabled: () => options.respond ?? true,
+    codexFallback: () => config.fallback === true,
   });
   const registry = new DeviceRegistry(dir);
   const pairing = enrollFixture(registry, config.grants ?? ["display", "respond", "voice"]);
@@ -558,5 +567,33 @@ it("keeps unavailable voice models from creating failed threads or switching mod
       t: "voice.result", ok: false, error: "Model unavailable. Change the T3 default.",
     }));
     expect(demo.calls.some(call => call.tag === "orchestration.launchThread")).toBe(false);
+  } finally { await demo.close(); }
+});
+
+const muse = "meta/muse-spark-1.3-contributor";
+it.each([
+  { model: muse, available: false, fallback: true, ready: true, expected: "codex" },
+  { model: muse, available: true, fallback: true, ready: true, expected: "opencode" },
+  { model: muse, available: false, fallback: false, ready: true, expected: undefined },
+  { model: muse, available: false, fallback: true, ready: false, expected: undefined },
+  { model: "another-model", available: false, fallback: true, ready: true, expected: undefined },
+])("routes a confirmed voice launch with %o", async ({ model, available, fallback, ready, expected }) => {
+  const demo = await fixture({ voice: "Start the project tests.", launchModel: model, fallback,
+    models: [available ? model : "replacement"], codexReady: ready });
+  try {
+    await vi.waitFor(() => expect(demo.canAct()).toBe(true));
+    demo.voiceRequest("v_new", "new", demo.current()!.id);
+    await vi.waitFor(() => expect(demo.voiceFrames[0]?.t).toBe("voice.transcript"));
+    const offer = demo.voiceFrames[0];
+    if (offer?.t !== "voice.transcript") throw new Error("Missing offer");
+    demo.voiceConfirm("v_new", "start", offer.projects![0]!.id);
+    await vi.waitFor(() => expect(demo.voiceFrames[1]).toMatchObject({ t: "voice.result", ok: !!expected }));
+    const launches = demo.calls.filter(call => call.tag === "orchestration.launchThread");
+    expect(launches).toHaveLength(expected ? 1 : 0);
+    if (expected) {
+      expect(record(launches[0]?.payload).modelSelection).toEqual(expected === "codex"
+        ? { instanceId: "codex", model: "preferred" }
+        : { instanceId: "opencode", model, options: { example: true } });
+    }
   } finally { await demo.close(); }
 });
