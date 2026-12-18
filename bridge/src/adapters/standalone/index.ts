@@ -5,7 +5,7 @@ import type { AdaptersConfig } from "../../core/config.js";
 import { nowSeconds } from "../../core/protocol.js";
 import type { AdapterEvent } from "../adapter.js";
 import { PROVIDERS, SOURCES } from "./events.js";
-import type { Provider } from "./events.js";
+import type { StandaloneProvider } from "./events.js";
 import { startReceiver } from "./receiver.js";
 import { StandaloneSessions } from "./sessions.js";
 import { endpointPath, ensureSecret } from "./transport.js";
@@ -17,7 +17,7 @@ async function closeServer(server: Server): Promise<void> {
 }
 
 export class StandaloneHooks {
-  private readonly sessions = new Map<Provider, StandaloneSessions>();
+  private readonly sessions = new Map<StandaloneProvider, StandaloneSessions>();
   private listener?: { server: Server; port: number; configuredPort: number };
   private settings?: AdaptersConfig;
   private timer?: NodeJS.Timeout;
