@@ -1,0 +1,9 @@
+{
+  "tagOwners": {
+    "tag:pebble-edge": ["autogroup:admin"],
+    "tag:pebble-bridge": ["autogroup:admin"]
+  },
+  "acls": [
+    { "action": "accept", "src": ["tag:pebble-edge"], "dst": ["tag:pebble-bridge:8790"] }
+  ]
+}
