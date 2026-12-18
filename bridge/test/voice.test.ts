@@ -96,7 +96,9 @@ it("builds deterministic answers from task and quota state", () => {
 });
 
 it("validates opt-in settings and English model language", () => {
-  expect(validateConfig({}).voice).toEqual({ enabled: false, model: "base.en", language: "en" });
+  expect(validateConfig({}).voice).toEqual({ enabled: false, model: "base.en", language: "en", speaker: "system" });
+  expect(validateConfig({ voice: { speaker: "af_heart" } }).voice.speaker).toBe("af_heart");
+  expect(() => validateConfig({ voice: { speaker: "other" } })).toThrow(/voice.speaker/u);
   expect(validateConfig({ voice: { enabled: true, model: "base", language: "auto" } }).voice.enabled).toBe(true);
   expect(() => validateConfig({ voice: { model: "../recording" } })).toThrow(/voice.model/u);
   expect(() => validateConfig({ voice: { language: "nl" } })).toThrow(/voice.language/u);
@@ -370,4 +372,13 @@ it("shows a clipped transcript without offering to dispatch it", async () => {
   expect(demo.frames[0]).toMatchObject({ t: "voice.transcript", actions: [], offer: undefined });
   expect(demo.frames[1]).toMatchObject({ t: "voice.result", ok: false, error: "transcript too long" });
   expect(demo.dispatch).not.toHaveBeenCalled();
+});
+
+it("cancels a buffered reply without sending a frame after cancellation", async () => {
+  const controller = new AbortController();
+  const frames: (VoiceFrame | Buffer)[] = [];
+  await streamSpeech(Buffer.alloc(PLAYBACK_BYTES), frame => Boolean(frames.push(frame)), controller.signal,
+    async () => controller.abort());
+  expect(frames.filter(Buffer.isBuffer)).toHaveLength(5);
+  expect(frames.at(-1)).toMatchObject({ t: "audio.end" });
 });

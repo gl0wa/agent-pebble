@@ -356,6 +356,24 @@ the server credential.
 
 ## Voice
 
+### Optional local English voices
+
+The default speaker is `system`. To try [Kokoro](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX), run these commands from `bridge/` with the updated bridge. The optional package uses a separate lockfile. Setup downloads the quantized model (about 92 MB) and tokenizer.
+
+```sh
+npm ci --prefix neural --ignore-scripts
+npm run setup --prefix neural
+bin/pebble config set voice.speaker af_heart
+```
+
+Choose `af_heart` (US), `bf_emma` or `bm_george` (UK). Restore the original speaker with `bin/pebble config set voice.speaker system`. The bridge reads this setting live. Run setup again if you reinstall the optional dependencies. The worker loads locally, disables remote model loading during synthesis and exits after 90 seconds idle. The first reply can take longer. If synthesis fails, the text stays on screen.
+
+For a listening check, short-press the upper-right Waveshare key on Home, ask “What’s running?” and pause. Compare a second turn while the model is warm. Playback sends a short lead into the device buffer to absorb Wi-Fi jitter.
+
+New voice tasks check T3’s advertised model list at confirmation. If the selected model is missing from a populated catalog, choose an available model in T3’s project or global defaults and try again. The bridge never silently substitutes a different model. A server with no catalog can still reject a launch.
+
+### Recognition and permissions
+
 Install whisper.cpp and run the setup command from `bridge/`. On macOS the Homebrew package
 installs `whisper-cli`. On Linux, put the upstream `whisper-cli` executable on the bridge's
 `PATH`. Install `espeak-ng` on Linux for spoken status replies. macOS uses `say` to generate 16 kHz PCM directly.

@@ -20,7 +20,7 @@ import { storeCrash } from "../device/crashes.js";
 import { LEGACY_ID, type DeviceRegistry } from "../device/registry.js";
 import { gatewayBind } from "../device/gateway.js";
 import { DeviceServer } from "../device/server.js";
-import { LocalSpeech } from "../voice/audio.js";
+import { SelectedSpeech } from "../voice/neural.js";
 import { Companion, readCompanionConfig } from "../voice/companion.js";
 import { VoiceSessions } from "../voice/session.js";
 import { Whisper } from "../voice/whisper.js";
@@ -124,7 +124,7 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
       const error = await target.adapter.respond(input, () => enabled("respond") && stillEnabled(target.config, "respond") && canSend());
       return error ? { error } : { text: "Sent" };
     },
-  }, new LocalSpeech(), warn, notifyDeviceAction, companion);
+  }, new SelectedSpeech(() => config.voice.speaker), warn, notifyDeviceAction, companion);
   // PoC: brief prefetch for attention cards.
   const briefTimer = setInterval(() => {
     if (!companion.enabled()) return;
