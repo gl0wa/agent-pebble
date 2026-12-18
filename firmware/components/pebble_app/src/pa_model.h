@@ -299,6 +299,8 @@ typedef struct {
     pa_respond_result_t resp;
     pa_voice_rx_t voice;
 
+    bool have_snapshot; /* includes the cached snapshot from a previous connection */
+    int64_t offline_since;
     bool have_state; /* a full `state` was received since connecting */
     uint32_t seq;
     uint8_t bridge_v;
@@ -308,6 +310,11 @@ typedef struct {
     uint32_t frames_ok;
     uint32_t frames_bad;
 } pa_model_t;
+
+static inline bool pa_model_live(const pa_model_t *m)
+{
+    return m->conn == PA_CONN_CONNECTED && m->have_state;
+}
 
 void pa_model_init(pa_model_t *m);
 

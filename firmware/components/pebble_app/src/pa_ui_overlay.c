@@ -300,6 +300,7 @@ static bool show_head(void)
     }
     if (m->nq_len == 0) {
         if (O.shown) {
+            pa_resp_ui_bind(&O.resp, NULL);
             O.shown = false;
             lv_obj_add_flag(O.root, LV_OBJ_FLAG_HIDDEN);
         }

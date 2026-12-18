@@ -1,0 +1,8 @@
+{"after_ms":0,"frame":{"t":"hello","v":1,"now":1764400000,"utc_offset":60}}
+{"after_ms":50,"frame":{"t":"state","seq":1,"tasks":[{"id":"sample","title":"Check the layout","project":"Garden","phase":"waiting_approval","started":1764399900,"request":{"id":"question","kind":"approval","summary":"Run layout tests?","options":[{"id":"accept","label":"Approve"}]}}],"quotas":[{"provider":"codex","label":"Codex","status":"ok","windows":[{"kind":"session","label":"5h","used":94}]}],"envs":[]}}
+{"after_ms":1950,"sim":{"conn":"no_wifi"}}
+{"after_ms":2500,"sim":{"conn":"searching"}}
+{"after_ms":2000,"sim":{"conn":"connected"}}
+{"after_ms":50,"frame":{"t":"hello","v":1,"now":1764400007,"utc_offset":60}}
+{"after_ms":1950,"frame":{"t":"state","seq":2,"tasks":[],"quotas":[],"envs":[{"id":"desk","name":"Studio","online":true}]}}
+{"after_ms":2000,"frame":{"t":"state","seq":3,"tasks":[],"quotas":[],"envs":[{"id":"desk","name":"Studio","online":false}]}}

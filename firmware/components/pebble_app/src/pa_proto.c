@@ -350,7 +350,10 @@ static void handle_state(pa_model_t *m, const cJSON *root)
         }
     }
     apply_envs(m, root);
-    m->have_state = true;
+    if (cJSON_IsArray(tasks)) {
+        m->have_snapshot = true;
+        m->have_state = true;
+    }
 }
 
 static void handle_notify(pa_model_t *m, const cJSON *root)

@@ -123,11 +123,18 @@ Standalone hooks let you monitor coding sessions started outside T3. The bridge 
 
 | What you see | What to do |
 |---|---|
-| **No Wi-Fi** | Re-enter network settings over USB or use the Bluetooth setup gesture. |
-| **Searching for bridge** | Check that the bridge service is running and reachable from the device's Wi-Fi. Configure an explicit bridge address if local discovery is unavailable. |
-| **Authentication failed** | Check that this bridge still has the device's enrollment. Re-enroll over USB if the pairing was revoked or replaced. |
+| **No Wi-Fi** | Check that your 2.4 GHz network is available. To change networks, hold Home for three seconds for Bluetooth setup or use USB. |
+| **Connecting** | Wi-Fi is ready. Keep the computer awake while the device opens its secure bridge connection. |
+| **Syncing** | The bridge connection is open. If the device keeps waiting for a fresh snapshot, check the bridge logs. |
+| **Hosts offline** | The bridge is reachable. Check its connections to your coding environments. |
+| **Finding bridge** | Check that the bridge service is running and reachable from the device's Wi-Fi. Configure an explicit bridge address if local discovery is unavailable. |
+| **Pair over USB** or **Check pairing** | Check that this bridge still has the device's enrollment. Re-enroll over USB if the pairing was revoked or replaced. |
 | **Updating** | Leave the device powered. A signed OTA preserves provisioning. The device reboots and reconnects after accepting the image. An unhealthy update can roll back. |
 | **Restart or crash report** | Open the bridge's logs and crash reports. Use the ELF from the exact firmware build to decode the report. |
+
+On round Home, **Live** means the bridge has sent a fresh task snapshot. A quota warning can take the place of the host line. If some environments are down, the host count shows how many are online.
+
+When the connection drops, **Last known** marks the snapshot held in memory. Swipe to Tasks or Quotas to review it. Task timers pause, quota countdowns disappear, and the clock keeps running. Old notification cards close. Voice and approvals stay disabled until a fresh snapshot arrives. Reconnecting needs no tap. The device does not replay a response after a disconnect. If you lost the connection while sending one, check the outcome on your computer.
 
 | Waiting for the bridge | Wireless update | Pairing problem |
 |---|---|---|

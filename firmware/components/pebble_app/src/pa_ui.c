@@ -21,6 +21,11 @@ int64_t pa_now(void)
     return pa_model_now(&g_pa.model, pa_ms(), fb);
 }
 
+int64_t pa_snapshot_time(void)
+{
+    return pa_model_live(&g_pa.model) ? pa_now() : g_pa.model.offline_since;
+}
+
 lv_obj_t *pa_box(lv_obj_t *parent)
 {
     lv_obj_t *o = lv_obj_create(parent);
@@ -223,12 +228,17 @@ void pa_ui_show_page(uint8_t page, bool anim)
 
 /* ---- status pill (connection) ----------------------------------------------------------- */
 
+static const char *connection_label(const pa_model_t *m)
+{
+    static const char *const names[PA_CONN_COUNT] = {"No Wi-Fi", "Searching", "Connecting", "Syncing",
+                                                     "Re-pair",  "Updating",  "Wi-Fi setup"};
+    return m->have_snapshot ? "Last known" : names[(unsigned)m->conn < PA_CONN_COUNT ? m->conn : 0];
+}
+
 static void status_refresh(void)
 {
     const pa_model_t *m = &g_pa.model;
-    static const char *const names[PA_CONN_COUNT] = {"No Wi-Fi", "Searching", "Connecting", "",
-                                                     "Re-pair",  "Updating",  "Wi-Fi setup"};
-    bool show = m->conn != PA_CONN_CONNECTED && g_pa.page != PA_PAGE_HOME && g_pa.L.round;
+    bool show = !pa_model_live(m) && (g_pa.page != PA_PAGE_HOME || g_pa.detail.open) && g_pa.L.round;
     if (!show) {
         lv_obj_add_flag(g_pa.status, LV_OBJ_FLAG_HIDDEN);
         return;
@@ -236,7 +246,10 @@ static void status_refresh(void)
     lv_obj_remove_flag(g_pa.status, LV_OBJ_FLAG_HIDDEN);
     uint32_t c = m->conn == PA_CONN_AUTH_FAILED ? PA_C_ERR : PA_C_ATT;
     pa_bg_color(g_pa.status_dot, lv_color_hex(c), 0);
-    pa_label_set(g_pa.status_lbl, names[(unsigned)m->conn < PA_CONN_COUNT ? m->conn : 0]);
+    pa_label_set(g_pa.status_lbl, connection_label(m));
+    if (g_pa.detail.open && lv_obj_get_index(g_pa.status) < lv_obj_get_index(g_pa.detail.root)) {
+        lv_obj_move_foreground(g_pa.status);
+    }
 }
 
 static void status_create(lv_obj_t *parent)
@@ -468,12 +481,10 @@ static void hdr_refresh(void)
     pa_label_set(g_pa.hdr_title, title);
     hdr_battery();
 
-    static const char *const names[PA_CONN_COUNT] = {"No Wi-Fi", "Searching", "Connecting", "",
-                                                     "Re-pair",  "Updating",  "Wi-Fi setup"};
     char st[64] = "";
     uint32_t dc = PA_C_OK;
-    if (m->conn != PA_CONN_CONNECTED) {
-        snprintf(st, sizeof(st), "%s", names[(unsigned)m->conn < PA_CONN_COUNT ? m->conn : 0]);
+    if (!pa_model_live(m)) {
+        snprintf(st, sizeof(st), "%s", connection_label(m));
         dc = m->conn == PA_CONN_AUTH_FAILED ? PA_C_ERR : PA_C_ATT;
     } else if (m->n_envs) {
         int on = 0;
@@ -487,7 +498,7 @@ static void hdr_refresh(void)
         }
         dc = on == m->n_envs ? PA_C_OK : PA_C_ATT;
     }
-    if (g_pa.detail.open && m->conn == PA_CONN_CONNECTED) {
+    if (g_pa.detail.open && pa_model_live(m)) {
         st[0] = 0; /* detail: the title needs the room; the dot alone says "connected" */
     }
     pa_label_set(g_pa.hdr_status, st);
@@ -616,7 +627,7 @@ void pa_ui_sync(void)
             pa_detail_refresh();
         }
     }
-    if (ch & (PA_CH_QUOTAS | PA_CH_CLOCK)) {
+    if (ch & (PA_CH_QUOTAS | PA_CH_CLOCK | PA_CH_CONN)) {
         pa_quotas_refresh();
     }
     if (ch & PA_CH_NOTIFY) {

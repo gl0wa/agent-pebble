@@ -159,7 +159,7 @@ static void refresh_rect_lists(int64_t now)
     const pa_model_t *m = &g_pa.model;
     const pa_layout_t *L = &g_pa.L;
     /* Quota bars: worst window per provider (session first), bottom-up. */
-    int nb = LV_MIN((int)m->n_quotas, PA_HOME_BARS);
+    int nb = pa_model_live(m) ? LV_MIN((int)m->n_quotas, PA_HOME_BARS) : 0;
     int bars_top = BARS_Y1 - nb * BAR_H;
     for (int i = 0; i < PA_HOME_BARS; i++) {
         bool on = i < nb;
@@ -196,7 +196,7 @@ static void refresh_rect_lists(int64_t now)
     int fit = LV_MIN(PA_HOME_ROWS, (bars_top - 4 - ROW_Y0) / ROW_H);
     uint8_t idx[PA_MAX_TASKS];
     int n = 0;
-    for (int rk = 0; rk <= 5; rk++) {
+    for (int rk = 0; pa_model_live(m) && rk <= 5; rk++) {
         for (int i = 0; i < m->n_tasks; i++) {
             const pa_task_t *t = &m->tasks[i];
             bool child = t->parent[0] && pa_model_task_index(m, t->parent) >= 0;
@@ -414,7 +414,7 @@ static void refresh_rings(void)
     if (!L->round) {
         return;
     }
-    if (!H.bezel_buf || m->n_quotas == 0) {
+    if (!H.bezel_buf || !pa_model_live(m) || m->n_quotas == 0) {
         lv_obj_add_flag(H.bezel, LV_OBJ_FLAG_HIDDEN);
         return;
     }
@@ -480,7 +480,7 @@ static void refresh_sats(const pa_summary_t *s)
         }
     }
     (void)s;
-    if (m->conn != PA_CONN_CONNECTED) {
+    if (!pa_model_live(m)) {
         n = 0;
     }
     H.n_sats = n;
@@ -583,7 +583,7 @@ void pa_home_refresh(uint32_t changes, const pa_transitions_t *tr)
     int64_t now = pa_now();
     pa_summary_t s;
     pa_model_summarize(m, now, g_pa.cfg.recent_s, &s);
-    H.attention = s.attention;
+    H.attention = pa_model_live(m) ? s.attention : 0;
 
     if (changes & (PA_CH_QUOTAS | PA_CH_CONN) || changes == 0) {
         refresh_rings();
@@ -594,44 +594,61 @@ void pa_home_refresh(uint32_t changes, const pa_transitions_t *tr)
     uint32_t sub_col = PA_C_TEXT2, third_col = PA_C_TEXT3, top_col = PA_C_TEXT3, num_col = PA_C_TEXT;
     pa_mood_t mood;
 
-    if (m->conn != PA_CONN_CONNECTED) {
+    if (!pa_model_live(m)) {
         mood = PA_MOOD_OFF;
+        H.flash = PA_MOOD_COUNT;
+        const char *status = "Wi-Fi connected";
+        const char *title = "Finding bridge";
+        const char *hint = "Check the bridge is running";
+        const char *action = "Retrying automatically";
+        top_col = PA_C_RUN;
         switch (m->conn) {
         case PA_CONN_NO_WIFI:
-            snprintf(word, sizeof(word), "No Wi-Fi");
-            snprintf(sub, sizeof(sub), "%s", m->conn_detail[0] ? m->conn_detail : "Set up over USB");
+            status = "Bridge offline";
+            top_col = PA_C_ATT;
+            title = "No Wi-Fi";
+            hint = !strcmp(m->conn_detail, "not provisioned") ? "Join a 2.4 GHz network" : "Check your 2.4 GHz network";
+            action = g_pa.hal->start_provisioning ? "Hold 3 s for Bluetooth setup" : "Set up Wi-Fi over USB";
+            third_col = PA_C_RUN;
             break;
         case PA_CONN_SEARCHING:
-            snprintf(word, sizeof(word), "Searching");
-            snprintf(sub, sizeof(sub), "%s", m->conn_detail[0] ? m->conn_detail : "Looking for the bridge");
             break;
         case PA_CONN_CONNECTING:
-            snprintf(word, sizeof(word), "Connecting");
-            snprintf(sub, sizeof(sub), "%s", m->conn_detail[0] ? m->conn_detail : "Bridge found");
+            title = "Connecting";
+            hint = "Opening a secure bridge link";
+            action = "Keep your computer awake";
+            break;
+        case PA_CONN_CONNECTED:
+            status = "Bridge connected";
+            title = "Syncing";
+            hint = "Waiting for a fresh update";
+            action = "";
             break;
         case PA_CONN_AUTH_FAILED:
             mood = PA_MOOD_ERR;
-            snprintf(word, sizeof(word), "Re-pair");
-            snprintf(sub, sizeof(sub), "Bridge rejected this device");
-            snprintf(third, sizeof(third), "Re-provision over USB");
-            third_col = PA_C_ERR;
+            status = "Bridge pairing";
+            top_col = PA_C_ATT;
+            title = !strcmp(m->conn_detail, "pair over USB") ? "Pair over USB" : "Check pairing";
+            hint = "Connect by USB to pair";
+            action = "pebble enroll --port <port>";
+            third_col = PA_C_RUN;
             break;
         case PA_CONN_PROVISIONING:
-            snprintf(word, sizeof(word), "Wi-Fi setup");
-            snprintf(sub, sizeof(sub), "Bluetooth setup running");
+            status = "";
+            title = "Wi-Fi setup";
+            hint = "Bluetooth setup running";
+            action = "";
             break;
-        case PA_CONN_UPDATING:
         default:
-            snprintf(word, sizeof(word), "Updating");
+            status = "";
+            title = "Updating";
+            hint = action = "";
             break;
         }
-        if (m->n_tasks && m->conn != PA_CONN_AUTH_FAILED) {
-            snprintf(third, sizeof(third), "Showing last known state");
-        }
-        if (m->conn == PA_CONN_NO_WIFI && g_pa.hal->start_provisioning) {
-            snprintf(third, sizeof(third), "Hold 3 s for Bluetooth setup");
-            third_col = PA_C_RUN;
-        }
+        snprintf(word, sizeof(word), "%s", title);
+        snprintf(sub, sizeof(sub), "%s", hint);
+        snprintf(third, sizeof(third), "%s", action);
+        snprintf(top, sizeof(top), "%s%s", status, m->have_snapshot ? PA_SEP "Last known" : "");
     } else if (s.attention) {
         mood = PA_MOOD_ATT;
         snprintf(num, sizeof(num), "%u", s.attention);
@@ -678,16 +695,11 @@ void pa_home_refresh(uint32_t changes, const pa_transitions_t *tr)
         task_line(third, sizeof(third), t);
     } else {
         mood = PA_MOOD_IDLE;
-        if (!m->have_state && !m->n_tasks) {
-            snprintf(word, sizeof(word), "Connected");
-            snprintf(sub, sizeof(sub), "Waiting for state");
+        snprintf(word, sizeof(word), "All quiet");
+        if (s.completed > 1) {
+            snprintf(sub, sizeof(sub), "%u done recently", s.completed);
         } else {
-            snprintf(word, sizeof(word), "All quiet");
-            if (s.completed > 1) {
-                snprintf(sub, sizeof(sub), "%u done recently", s.completed);
-            } else {
-                snprintf(sub, sizeof(sub), "Nothing running");
-            }
+            snprintf(sub, sizeof(sub), "Nothing running");
         }
         if (s.failed) {
             const pa_task_t *t = &m->tasks[s.first_failed];
@@ -704,12 +716,28 @@ void pa_home_refresh(uint32_t changes, const pa_transitions_t *tr)
         }
     }
 
-    quota_warning(top, sizeof(top), &top_col, now);
-    if (!top[0] && m->n_envs > 0 && m->conn == PA_CONN_CONNECTED) {
-        size_t o = 0;
-        for (int i = 0; i < m->n_envs && o < sizeof(top) - 4; i++) {
-            int w = snprintf(top + o, sizeof(top) - o, "%s%s%s", i ? PA_SEP : "", m->envs[i].online ? "" : "x ",
-                             m->envs[i].name);
+    int online = 0;
+    for (int i = 0; i < m->n_envs; i++) {
+        online += m->envs[i].online;
+    }
+    bool all_online = online == m->n_envs;
+    if (pa_model_live(m) && all_online) {
+        quota_warning(top, sizeof(top), &top_col, now);
+    }
+    if (!top[0] && pa_model_live(m)) {
+        top_col = all_online ? PA_C_OK : PA_C_ATT;
+        size_t o = snprintf(top, sizeof(top), "%s", all_online ? "Live" : "Bridge online");
+        if (!all_online) {
+            snprintf(top + o, sizeof(top) - o, PA_SEP "%d/%d hosts", online, m->n_envs);
+            if (!online && !s.running && !s.attention && !s.limited) {
+                mood = PA_MOOD_OFF;
+                snprintf(word, sizeof(word), "Hosts offline");
+                snprintf(sub, sizeof(sub), "Check the agent service");
+                third[0] = 0;
+            }
+        }
+        for (int i = 0; all_online && i < m->n_envs && o < sizeof(top) - 4; i++) {
+            int w = snprintf(top + o, sizeof(top) - o, PA_SEP "%s", m->envs[i].name);
             if (w < 0) {
                 break;
             }
@@ -719,7 +747,7 @@ void pa_home_refresh(uint32_t changes, const pa_transitions_t *tr)
 
     if (!L->round) {
         /* The rows below already list the tasks: the line under the headline adds what they don't. */
-        if (!s.attention && m->conn == PA_CONN_CONNECTED && (third[0] || s.running)) {
+        if (!s.attention && pa_model_live(m) && (third[0] || s.running)) {
             snprintf(sub, sizeof(sub), "%s", third);
             sub_col = third_col;
         }
@@ -744,7 +772,7 @@ void pa_home_refresh(uint32_t changes, const pa_transitions_t *tr)
     pa_label_set(H.top, top);
     pa_text_color(H.top, lv_color_hex(top_col), 0);
 
-    if (s.attention) {
+    if (pa_model_live(m) && s.attention) {
         char b[8];
         snprintf(b, sizeof(b), "%u", s.attention > 9 ? 9 : s.attention);
         pa_label_set(H.badge_lbl, b);
@@ -753,14 +781,15 @@ void pa_home_refresh(uint32_t changes, const pa_transitions_t *tr)
         lv_obj_add_flag(H.badge, LV_OBJ_FLAG_HIDDEN);
     }
 
-    bool scanning = m->conn == PA_CONN_SEARCHING || m->conn == PA_CONN_CONNECTING;
+    bool scanning = m->conn == PA_CONN_SEARCHING || m->conn == PA_CONN_CONNECTING ||
+                    (m->conn == PA_CONN_CONNECTED && !m->have_state);
     if (scanning) {
         lv_obj_remove_flag(H.scan, LV_OBJ_FLAG_HIDDEN);
     } else {
         lv_obj_add_flag(H.scan, LV_OBJ_FLAG_HIDDEN);
     }
 
-    if (tr && m->conn == PA_CONN_CONNECTED) {
+    if (tr && pa_model_live(m)) {
         uint32_t now_ms = pa_ms();
         if (tr->failed) {
             H.flash = PA_MOOD_ERR;
