@@ -5,10 +5,12 @@ import { record } from "../../core/protocol.js";
 
 export const SOURCES = {
   claude: { id: "claude-cli", name: "Claude Code" },
+  muse: { id: "muse-cli", name: "Muse Code" },
   codex: { id: "codex-cli", name: "Codex CLI" },
 } as const;
-export type Provider = keyof typeof SOURCES;
-export const PROVIDERS = ["claude", "codex"] as const;
+export type StandaloneProvider = keyof typeof SOURCES;
+export type Provider = keyof typeof HOOK_EVENTS;
+export const PROVIDERS = ["claude", "codex", "muse"] as const;
 
 const COMMON_EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop",
   "SubagentStart", "SubagentStop", "SessionEnd"] as const;
@@ -23,7 +25,7 @@ const KINDS = ["start", "prompt", "tool", "tool_done", "approval", "idle", "comp
 type EventKind = typeof KINDS[number];
 
 export interface HookEvent {
-  provider: Provider;
+  provider: StandaloneProvider;
   kind: EventKind;
   at: number;
   session: string;
@@ -36,7 +38,7 @@ export interface HookEvent {
 }
 
 export function isProvider(value: unknown): value is Provider {
-  return typeof value === "string" && Object.hasOwn(SOURCES, value);
+  return typeof value === "string" && Object.hasOwn(HOOK_EVENTS, value);
 }
 
 const ID = /^h_[a-f0-9]{22}$/u;
@@ -48,7 +50,7 @@ const KEYS = ["provider", "kind", "at", "session", "project", "t3", "model", "tu
 export function parseEvent(value: unknown): HookEvent | undefined {
   const event = record(value);
   const { provider, kind, at, session, project, t3, model, turn, child, compact } = event;
-  if (Object.keys(event).some((key) => !KEYS.includes(key)) || !isProvider(provider) ||
+  if (Object.keys(event).some((key) => !KEYS.includes(key)) || (!isProvider(provider) && provider !== "muse") ||
       !KINDS.includes(kind as EventKind) || typeof at !== "number" || !Number.isFinite(at) || at <= 0 ||
       typeof session !== "string" || !ID.test(session) || typeof t3 !== "boolean" ||
       typeof project !== "string" || !project.trim() || Buffer.byteLength(project) > 32 || !PROJECT.test(project) ||
@@ -58,8 +60,10 @@ export function parseEvent(value: unknown): HookEvent | undefined {
       (child !== undefined && (kind === "start" || kind === "end" || kind === "prompt")) ||
       ((kind === "child_start" || kind === "child_stop") && child === undefined) ||
       (compact !== undefined && (compact !== true || kind !== "start")) ||
-      ((kind === "model" || kind === "fail" || kind === "idle") && provider !== "claude") ||
-      (kind === "model" && model === undefined) || (kind === "interrupt" && provider !== "codex")) return;
+      ((kind === "model" || kind === "idle") && provider !== "claude") ||
+      (kind === "model" && model === undefined) || (kind === "interrupt" && provider === "claude") ||
+      (kind === "fail" && provider === "codex") ||
+      (provider === "muse" && (!turn || child || model || !["prompt", "complete", "interrupt", "fail"].includes(String(kind))))) return;
   return event as unknown as HookEvent;
 }
 
@@ -93,11 +97,11 @@ function eventKind(provider: Provider, input: Record<string, unknown>): EventKin
   }
 }
 
-function hashId(input: unknown): string | undefined {
+export function hashId(input: unknown): string | undefined {
   return typeof input === "string" && RAW_ID.test(input) ? opaqueId("h", input) : undefined;
 }
 
-function projectName(path: unknown, home: string): string {
+export function projectName(path: unknown, home: string): string {
   if (typeof path !== "string" || !isAbsolute(path)) return "Workspace";
   const name = basename(path).trim().replace(/[\\\p{Cc}\p{Cf}]/gu, " ").trim();
   return name && basename(normalize(home)) !== name ? truncate(name, 32) : "Workspace";

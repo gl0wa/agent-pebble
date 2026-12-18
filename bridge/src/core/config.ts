@@ -18,6 +18,7 @@ export interface EnvironmentConfig {
 export interface AdaptersConfig {
   claude: boolean;
   codex: boolean;
+  muse: boolean;
   t3Linked: boolean;
   port: number;
   idleSeconds: number;
@@ -37,7 +38,7 @@ export interface BridgeConfig {
 
 export const DEFAULT_ENVIRONMENT: EnvironmentConfig = { id: "t3", name: "T3 Code", kind: "t3" };
 const DEFAULT_ADAPTERS: AdaptersConfig = {
-  claude: false, codex: false, t3Linked: false, port: 8789, idleSeconds: 120, expireSeconds: 3600, dedupT3: true,
+  claude: false, codex: false, muse: false, t3Linked: false, port: 8789, idleSeconds: 120, expireSeconds: 3600, dedupT3: true,
 };
 const DEFAULT_DEVICE: BridgeConfig["device"] = {
   sound: true, volume: 60, quiet_start: "00:00", quiet_end: "00:00",

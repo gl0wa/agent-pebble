@@ -30,7 +30,7 @@ const usage = `Usage
   pebble env import-linked [--operate]
   pebble service install|uninstall|status|logs [--dry-run]
   pebble adapters install|uninstall claude|codex [--dry-run]
-  pebble hook claude|codex
+  pebble hook claude|codex|muse
   pebble devices [grant|revoke <device-id> voice|respond]
   pebble devices rename <device-id> <label> | revoke <device-id>
   pebble enroll --port <tty> [--bridge auto|host:port] [--ssid <ssid>] [--wifi-pass-file <path>]

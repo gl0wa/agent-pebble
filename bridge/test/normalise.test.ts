@@ -201,3 +201,11 @@ it("links native and delegated work, merges shell rows, and expires settled suba
   store.refresh(160);
   expect(store.current.tasks).toHaveLength(4);
 });
+
+it.each(["opencode", "muse"])("preserves the %s driver for a Meta Muse model", (driver) => {
+  const thread = shell({ providerInstanceId: "example", model: "meta/muse-spark-1.3-contributor", status: "running" });
+  const provider = readProvider({ instanceId: "example", driver })!;
+  const rows = normaliseThreads({ environmentId: "example", env: "desk", now: 110,
+    projects: new Map(), providers: new Map([[provider.instance, provider]]), threads: new Map([[thread.id, thread]]) });
+  expect(rows[0]?.task).toMatchObject({ provider: driver, model: "muse-spark-1.3-contributor", phase: "running" });
+});
