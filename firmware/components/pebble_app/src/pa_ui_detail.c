@@ -324,6 +324,10 @@ void pa_detail_close(void)
     lv_obj_add_flag(D.root, LV_OBJ_FLAG_HIDDEN);
     send_focus(NULL);
     pa_ui_refresh_chrome();
+    if (g_pa.ov.browsing) {
+        g_pa.ov.browsing = false;
+        pa_overlay_refresh();
+    }
 }
 
 void pa_detail_back(void)
@@ -566,8 +570,13 @@ void pa_detail_refresh(void)
     pa_label_set(D.req_lbl, prompt);
     pa_show(D.req_det, t->req_detail[0] && prompt != t->req_detail);
     pa_label_set(D.req_det, t->req_detail);
-    pa_label_set(D.ro_hint, !pa_model_live(m) ? "Offline - reconnect to reply" :
-                 pa_voice_can_answer(t) ? "Hold Speak to answer" : pa_request_instruction(t));
+    const char *hint = pa_request_instruction(t);
+    if (!pa_model_live(m)) {
+        hint = "Offline - reconnect to reply";
+    } else if (pa_voice_can_answer(t)) {
+        hint = g_pa.hal->info.upper_right_speak_key ? "Press the upper-right button" : "Answer by voice";
+    }
+    pa_label_set(D.ro_hint, hint);
     pa_show(D.ro_hint, (att || t->req_kind != PA_REQ_NONE) && !resp_shown);
 
     refresh_kids(t, now);

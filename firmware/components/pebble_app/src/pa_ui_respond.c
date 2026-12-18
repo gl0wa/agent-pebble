@@ -352,7 +352,8 @@ static void layout_for(pa_resp_ui_t *r, uint8_t n)
 bool pa_resp_ui_bind(pa_resp_ui_t *r, const pa_task_t *t)
 {
     /* Success keeps showing for its task even after the bridge already cleared the request. */
-    bool ours_ok = t && R.state == PA_RESP_OK && strcmp(R.task, t->id) == 0;
+    bool ours_ok = t && R.state == PA_RESP_OK && strcmp(R.task, t->id) == 0 &&
+                   (!t->req_id[0] || !strcmp(t->req_id, R.req));
     bool has_opts = pa_model_live(&g_pa.model) && t && t->req_kind != PA_REQ_NONE && t->n_options > 0;
     if (!ours_ok && !has_opts) {
         r->n = 0;

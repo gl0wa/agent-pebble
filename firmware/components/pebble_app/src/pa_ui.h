@@ -192,6 +192,8 @@ typedef struct {
     pa_resp_ui_t resp;
     bool shown;
     bool sticky;
+    bool browsing;
+    lv_obj_t *next;
     uint32_t shown_at;
     pa_notify_t cur;
     lv_color_t col;

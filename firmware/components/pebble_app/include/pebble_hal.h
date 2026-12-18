@@ -33,6 +33,7 @@ typedef struct {
     bool has_haptics;
     bool has_speaker;
     bool has_mic;
+    bool upper_right_speak_key;
     bool has_imu;
 } pebble_board_info_t;
 
