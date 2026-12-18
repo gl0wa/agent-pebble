@@ -3,9 +3,9 @@
 ```
  T3 Code server (Mac)   ─┐  WebSocket RPC (orchestrationProtocol=2), read-only bearer token
  T3 Code server (devbox) ┼──►  bridge/  (TypeScript, Node ≥ 22, runs on the host)
- other orchestrators     ┘       • adapters/  t3 (first), mock/replay, later claude-cli, codex-cli …
+ other orchestrators     ┘       • adapters/  T3, replay, Claude Code, Codex CLI, Muse Code
                                  • normaliser: phase, attention, notifications, quotas
-                                 • device server: WS :8787 /device, mDNS _agentpebble._tcp
+                                 • device server: WSS :8787 /device, mDNS _agentpebble._tcp
                                  • tools: USB provisioning, OTA push, log viewer
                                         │  docs/protocol.md (small JSON frames)
                                         ▼
@@ -14,6 +14,18 @@
               components/pebble_app   platform-independent core ◄──── hal_sim.c, fixture replay
               components/board_*      pebble_hal_t per board
 ```
+
+## Connection and interaction model
+
+One enrolled bridge aggregates multiple environments. Keep orchestrator credentials, optional
+speech processing and action dispatch there. A touch or voice action belongs to a current task and
+session. Read-only adapters can supply activity without gaining control of another source.
+[Adapter capabilities](adapters.md) · [Roaming setup](roaming.md)
+
+The station owns network selection. The WebSocket manager owns discovery and authentication.
+An IP change invalidates the socket, while an unavailable agent or bridge leaves healthy Wi-Fi alone.
+Discovery uses IPv4 hints and an optional routed endpoint for the same identity. A fresh snapshot
+re-enables interaction. Previous activity stays in RAM with a last-known label during an outage.
 
 ## Decisions (and why)
 
@@ -25,7 +37,7 @@
 | **pebble_app** is platform-independent behind a tiny `pebble_hal_t`. | One UI codebase serves both the device and the simulator, and later boards only add a `board_*` component and a layout profile (round vs rect). | hardware §6 |
 | **Desktop simulator** with headless PNG rendering. | Agents and CI can iterate on the UI in seconds and run golden-screenshot tests without hardware. | hardware §4 |
 | The device is a WebSocket **client**; the bridge is the server, found by mDNS. | The device holds no orchestrator credentials. A single bridge can serve several devices. | protocol |
-| **USB provisioning** writes the Wi-Fi credentials and device token. | Plugging the device in counts as physical consent. The flow is scriptable and needs no phone app. BLE provisioning comes later. | hardware §7 |
+| **USB provisioning** writes the Wi-Fi credentials and device keys. | Plugging the device in counts as physical consent. The flow is scriptable and needs no phone app. BLE provisioning comes later. | hardware §7 |
 | **OTA** uses an HTTP push for development and an HTTPS pull for releases, with rollback on. | Wireless build-to-run takes about 20 s. A bad image rolls back automatically. | hardware §5 |
 | **No eFuse burning** (secure boot or flash encryption) on prototypes. | Burning is irreversible and can brick development boards. Signed-app verification is optional. | hardware §5 |
 
@@ -35,7 +47,7 @@
 - The device receives only what it displays, including task and project names, phase, quota percentages
   and its own opt-in voice transcript. It never receives orchestrator conversation history, diffs, paths,
   tool arguments or account identifiers.
-- Each device has its own revocable token, issued over USB.
+- Each device has its own revocable keys, issued over USB.
 - Nothing personal is committed: no Wi-Fi credentials, tokens, MAC addresses or user paths. Fixtures use invented data.
 - Device actions that change orchestrator state need a separately granted operate credential on the bridge
   and confirmation on the device.

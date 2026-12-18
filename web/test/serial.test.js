@@ -7,6 +7,8 @@ const decoder = new TextDecoder();
 const readSettings = (command) => JSON.parse(decoder.decode(command).slice("pebble.provision ".length));
 
 test("formats one JSON command line with escaped settings", () => {
+  const hybrid = "auto+bridge.example:443";
+  assert.equal(readSettings(buildProvisionCommand("Test", "", hybrid)).bridge, hybrid);
   const name = 'Test "network"';
   const password = "sample\\pass\nword";
   const command = buildProvisionCommand(name, password, " [fd00::1]:8787 ");
@@ -59,4 +61,13 @@ test("finds a reply appended to a partial log line", () => {
   assert.deepEqual(parseReply('E (12) esp-tls: connect error: ConnectioPEBBLE_OK {"device":"pebble-a1b2"}'), { device: "pebble-a1b2" });
   assert.equal(parseReply("W (5) wifi: retryPEBBLE_ERR busy"), undefined);
   assert.equal(parseReply("I (7) app: plain log line"), undefined);
+});
+
+test("profile changes leave the bridge alone and removal sends no password", () => {
+  for (const action of ["add", "remove"]) {
+    const line = decoder.decode(buildProvisionCommand("Travel", "example", "auto", action));
+    assert.equal(line, "pebble.wifi " + JSON.stringify({
+      action, wifi_ssid: "Travel", ...(action === "add" ? { wifi_pass: "example" } : {}),
+    }) + "\n");
+  }
 });

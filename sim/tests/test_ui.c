@@ -520,6 +520,33 @@ static void test_provisioning(const char *board)
     "\"actions\":[\"reply\",\"answer\",\"status\",\"new\"]}}"
 #define TASK_RUN "{\"t\":\"task\",\"task\":{\"id\":\"t_v1\",\"title\":\"Tune the buffer\",\"phase\":\"running\"}}"
 
+static void test_recovery(void)
+{
+    boot("round466", true, true);
+    rx(HELLO_VOICE);
+    rx(TASK_OPTS);
+    CHECK(pebble_app_debug_open_detail("t_r01"));
+    run(300);
+    CHECK(hold_option(0, 80));
+    pebble_app_on_connection(PEBBLE_CONN_NO_WIFI, NULL);
+    int64_t frozen = pa_snapshot_time();
+    run(2000);
+    CHECK(frozen > 0 && pa_snapshot_time() == frozen && pa_now() > frozen);
+    CHECK(!hold_option(0, 1500));
+    CHECK(!pebble_app_on_ptt(true));
+    pebble_app_on_connection(PEBBLE_CONN_CONNECTED, NULL);
+    rx(HELLO_VOICE);
+    rx("{\"t\":\"state\"}");
+    CHECK(!pa_model_live(&g_pa.model) && g_pa.model.n_tasks == 1);
+    CHECK(!hold_option(0, 1500));
+    CHECK(!pebble_app_on_ptt(true));
+    CHECK(!sent("\"respond\""));
+    rx(TASK_OPTS);
+    CHECK(pa_model_live(&g_pa.model));
+    CHECK(hold_option(0, 1400) && sent("\"respond\""));
+    shutdown();
+}
+
 static bool mic_xy(int which, int32_t *x, int32_t *y)
 {
     run(10);
@@ -552,6 +579,7 @@ static void test_voice(const char *board)
     CHECK(!mic_xy(0, &x, &y));
     CHECK(!pebble_app_on_ptt(true));
     rx(HELLO_VOICE);
+    rx("{\"t\":\"state\",\"tasks\":[]}");
     CHECK(mic_xy(0, &x, &y));
     pebble_app_on_connection(PEBBLE_CONN_SEARCHING, NULL);
     CHECK(!mic_xy(0, &x, &y)); /* not connected */
@@ -560,6 +588,7 @@ static void test_voice(const char *board)
     /* Detail: reply flow, hold to confirm. */
     boot(board, true, true);
     rx(HELLO_VOICE);
+    rx("{\"t\":\"state\",\"tasks\":[]}");
     rx(TASK_RUN);
     CHECK(pebble_app_debug_open_detail("t_v1"));
     run(200);
@@ -627,6 +656,7 @@ static void test_voice(const char *board)
     /* Home, status question: reply text, then TTS; quiet hours stay silent. */
     boot(board, true, true);
     rx(HELLO_VOICE);
+    rx("{\"t\":\"state\",\"tasks\":[]}");
     hal_sim_tx_log_clear();
     talk(0, 1200, 0);
     CHECK(sent("{\"t\":\"voice.start\",\"id\":\"v_1\",\"mode\":\"auto\"}"));
@@ -657,6 +687,7 @@ static void test_voice(const char *board)
     /* New task: pick a project, confirm carries it. Hardware PTT works too. */
     boot(board, true, true);
     rx(HELLO_VOICE);
+    rx("{\"t\":\"state\",\"tasks\":[]}");
     hal_sim_tx_log_clear();
     pebble_app_on_button();
     CHECK(g_pa.screen_locked);
@@ -693,6 +724,7 @@ static void test_voice(const char *board)
     boot(board, true, true);
     hal_sim_set_voice_hooks(false);
     rx(HELLO_VOICE);
+    rx("{\"t\":\"state\",\"tasks\":[]}");
     CHECK(!mic_xy(0, &x, &y));
     hal_sim_set_voice_hooks(true);
     shutdown();
@@ -796,6 +828,7 @@ int main(void)
     test_settings_persist();
     test_clock_and_quiet();
     test_ambient();
+    test_recovery();
     test_respond("round466");
     test_respond("rect320x240");
     test_crash();

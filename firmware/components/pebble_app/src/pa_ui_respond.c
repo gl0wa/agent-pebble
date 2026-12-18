@@ -94,7 +94,7 @@ static void fire(pa_resp_ui_t *r, int i)
     R.error[0] = 0;
     char buf[PA_TX_BUF];
     size_t n = pa_proto_fmt_respond(buf, sizeof(buf), R.task, R.req, R.option, R.offer);
-    if (g_pa.model.conn != PA_CONN_CONNECTED || !n || !g_pa.hal->send || !g_pa.hal->send(buf, n)) {
+    if (!pa_model_live(&g_pa.model) || !n || !g_pa.hal->send || !g_pa.hal->send(buf, n)) {
         pa_strlcpy_utf8(R.error, "Not connected", sizeof(R.error));
         set_state(PA_RESP_ERR);
     } else {
@@ -353,7 +353,7 @@ bool pa_resp_ui_bind(pa_resp_ui_t *r, const pa_task_t *t)
 {
     /* Success keeps showing for its task even after the bridge already cleared the request. */
     bool ours_ok = t && R.state == PA_RESP_OK && strcmp(R.task, t->id) == 0;
-    bool has_opts = t && t->req_kind != PA_REQ_NONE && t->n_options > 0;
+    bool has_opts = pa_model_live(&g_pa.model) && t && t->req_kind != PA_REQ_NONE && t->n_options > 0;
     if (!ours_ok && !has_opts) {
         r->n = 0;
         r->hold = -1;

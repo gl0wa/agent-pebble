@@ -238,6 +238,7 @@ extern pa_app_t g_pa;
 /* Helpers (pa_ui.c) */
 uint32_t pa_ms(void);
 int64_t pa_now(void);
+int64_t pa_snapshot_time(void);
 lv_obj_t *pa_label(lv_obj_t *parent, const lv_font_t *font, uint32_t color);
 void pa_label_set(lv_obj_t *lbl, const char *utf8); /* sanitises for the label's font */
 void pa_label_oneline(lv_obj_t *lbl, int32_t w);     /* fixed width, one line, ellipsis */

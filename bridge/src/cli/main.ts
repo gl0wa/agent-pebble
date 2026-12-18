@@ -12,7 +12,7 @@ import { serviceCommand } from "./service.js";
 import { enroll } from "./enroll.js";
 import { initSigningKey, signingKeyPath } from "./keys.js";
 import { deviceManagement, ota } from "./ota.js";
-import { provision } from "./provision.js";
+import { provision, wifiProfile } from "./provision.js";
 import { t3Login } from "./t3-login.js";
 import { uiCommand } from "./ui.js";
 import { voiceCommand } from "./voice.js";
@@ -30,11 +30,12 @@ const usage = `Usage
   pebble env import-linked [--operate]
   pebble service install|uninstall|status|logs [--dry-run]
   pebble adapters install|uninstall claude|codex [--dry-run]
-  pebble hook claude|codex
+  pebble hook claude|codex|muse
   pebble devices [grant|revoke <device-id> voice|respond]
   pebble devices rename <device-id> <label> | revoke <device-id>
-  pebble enroll --port <tty> [--bridge auto|host:port] [--ssid <ssid>] [--wifi-pass-file <path>]
-  pebble provision --port <tty> [--ssid <ssid>] [--wifi-pass-file <path>]
+  pebble enroll --port <tty> [--bridge auto|host:port|auto+host:port] [--ssid <ssid>] [--wifi-pass-file <path>]
+  pebble wifi add|remove --port <tty> --ssid <ssid> [--wifi-pass-file <path>]
+  pebble provision --port <tty> [--bridge auto|host:port|auto+host:port] [--ssid <ssid>] [--wifi-pass-file <path>]
   pebble provision --ble --ssid <ssid> [--device <pebble-xxxx>] [--pin-file <path>]
                    [--wifi-pass-file <path>]
   pebble ota <device-or-host> [--bin <path>] [--allow-downgrade | --legacy-v1]
@@ -139,15 +140,27 @@ async function main([command, ...args]: string[]): Promise<void> {
       process.stdout.write(`Enrolled ${id}.\n`);
       return;
     }
+    case "wifi": {
+      const [action, ...rest] = args;
+      if (action !== "add" && action !== "remove") throw new CliError("Use wifi add or wifi remove");
+      const { values } = parseArgs({ args: rest, options: {
+        port: { type: "string" }, ssid: { type: "string" }, "wifi-pass-file": { type: "string" },
+      } });
+      if (!values.port || !values.ssid) throw new CliError("Wi-Fi profiles require --port and --ssid");
+      await wifiProfile(action, { port: values.port, ssid: values.ssid, wifiPassFile: values["wifi-pass-file"] });
+      process.stdout.write(action === "add" ? "Wi-Fi profile saved.\n" : "Wi-Fi profile removed.\n");
+      return;
+    }
     case "provision": {
       const { values } = parseArgs({ args, options: {
-        port: { type: "string" }, ble: { type: "boolean" }, ssid: { type: "string" },
+        port: { type: "string" }, bridge: { type: "string" }, ble: { type: "boolean" }, ssid: { type: "string" },
         device: { type: "string" }, "pin-file": { type: "string" },
         "wifi-pass-file": { type: "string" },
       } });
       const options = { ssid: values.ssid, wifiPassFile: values["wifi-pass-file"] };
       let id: string;
       if (values.ble) {
+        if (values.bridge !== undefined) throw new CliError("--bridge requires USB");
         if (values.port !== undefined) throw new CliError("Choose either --ble or --port <tty>");
         const { provisionBle } = await import("./provision-ble.js");
         id = await provisionBle({ ...options, device: values.device, pinFile: values["pin-file"] });
@@ -156,7 +169,7 @@ async function main([command, ...args]: string[]): Promise<void> {
           throw new CliError("--device and --pin-file require --ble");
         }
         if (!values.port) throw new CliError("Provisioning requires --ble or --port <tty>");
-        id = await provision({ ...options, port: values.port });
+        id = await provision({ ...options, port: values.port, bridge: values.bridge });
       }
       process.stdout.write(`Provisioned ${id}.\n`);
       return;

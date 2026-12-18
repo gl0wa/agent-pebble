@@ -95,13 +95,14 @@ static void handle(char *line)
     }
     if (strcmp(line, "pebble.info") == 0) {
         reply_owned(pebble_info_json(false));
-    } else if (strcmp(line, "pebble.provision") == 0) {
+    } else if (strcmp(line, "pebble.provision") == 0 || strcmp(line, "pebble.wifi") == 0) {
         cJSON *obj = args ? cJSON_Parse(args) : NULL;
         if (!cJSON_IsObject(obj)) {
             reply(false, "expected a JSON object");
         } else {
             const char *err = "failed";
-            if (pebble_config_provision(obj, &err) == ESP_OK) {
+            bool profiles = strcmp(line, "pebble.wifi") == 0;
+            if ((profiles ? pebble_config_wifi(obj, &err) : pebble_config_provision(obj, &err)) == ESP_OK) {
                 reply(true, "{}");
                 pebble_net_reconfigure();
                 pebble_bridge_restart();

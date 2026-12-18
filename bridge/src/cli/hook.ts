@@ -1,3 +1,4 @@
+import { museEvent, museRecords } from "../adapters/standalone/muse.js";
 import { request } from "node:http";
 import { homedir } from "node:os";
 import { isAbsolute } from "node:path";
@@ -42,9 +43,23 @@ function post(port: number, body: string, signature: Buffer): Promise<void> {
 
 export async function hookCommand([provider, flag, path, ...extra]: string[]): Promise<void> {
   try {
-    if (process.stdin.isTTY || !isProvider(provider) || extra.length || (flag !== undefined &&
+    if (process.stdin.isTTY || (!isProvider(provider) && provider !== "muse") || extra.length || (flag !== undefined &&
       (flag !== "--config-dir" || !path || !isAbsolute(path)))) return;
     const dir = path ?? configDir();
+    if (provider === "muse") {
+      const t3 = Boolean(process.env.T3CODE_THREAD_ID?.trim());
+      for await (const item of museRecords(process.stdin)) {
+        const event = museEvent(item, process.cwd(), homedir(), t3);
+        if (!event) continue;
+        try {
+          const endpoint = readEndpoint(dir);
+          if (t3 && endpoint.dedupT3) continue;
+          const body = JSON.stringify(event);
+          await post(endpoint.port, body, signEvent(readSecret(dir), body));
+        } catch { /* The bridge may restart during a run. */ }
+      }
+      return;
+    }
     const endpoint = readEndpoint(dir);
     if (endpoint.dedupT3 && isT3Hook(provider, process.env)) return;
 

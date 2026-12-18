@@ -129,6 +129,12 @@ void pebble_app_on_connection(pebble_conn_state_t state, const char *detail)
 {
     pa_model_t *m = &g_pa.model;
     bool was_connected = m->conn == PA_CONN_CONNECTED;
+    if (was_connected && state != PEBBLE_CONN_CONNECTED) {
+        if (m->have_state) {
+            m->offline_since = pa_now();
+        }
+        g_pa.resp.state = PA_RESP_IDLE;
+    }
     pa_model_set_conn(m, (pa_conn_t)state, detail);
     if (state == PEBBLE_CONN_CONNECTED && !was_connected) {
         char id[32] = "";

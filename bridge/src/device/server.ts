@@ -1,10 +1,9 @@
-import { randomBytes } from "node:crypto";
+import { advertiseBridge } from "./discovery.js";
 import { EventEmitter } from "node:events";
-import Bonjour from "bonjour-service";
 import WebSocket from "ws";
 import { truncate } from "../core/limits.js";
 import {
-  BRIDGE_VERSION, clockFields, DEVICE_PATH, DEVICE_PORT, FRAME_BYTES, integer, nowSeconds, PROTOCOL_VERSION, record, string,
+  BRIDGE_VERSION, clockFields, DEVICE_PORT, FRAME_BYTES, integer, nowSeconds, PROTOCOL_VERSION, record, string,
 } from "../core/protocol.js";
 import type { BridgeFrame, DeviceResponse, DeviceSettings, Notice, RespondError, Task } from "../core/protocol.js";
 import type { StateStore } from "../core/state.js";
@@ -101,7 +100,7 @@ export class DeviceServer {
   private readonly history: ({ id: string; line: DeviceLog } | undefined)[] = new Array(LOG_CAPACITY);
   private logIndex = 0;
   readonly logs = new EventEmitter<{ log: [id: string, line: DeviceLog] }>();
-  private advertisement?: Bonjour;
+  private stopAdvertising?: () => void;
   private timer?: NodeJS.Timeout;
 
   constructor(
@@ -121,15 +120,7 @@ export class DeviceServer {
   async start({ host, port = DEVICE_PORT, advertise = true }: { host?: string; port?: number; advertise?: boolean } = {}): Promise<number> {
     this.bridgeId = this.registry.ensureV2().bridge_id;
     const bound = await this.transport.start(port, host);
-    if (advertise) {
-      this.advertisement = new Bonjour({}, () => this.warn("mDNS failed. Devices can connect using a fixed bridge address."));
-      const suffix = randomBytes(4).toString("hex");
-      this.advertisement.publish({
-        name: `AgentPebble-${suffix}`, host: `agentpebble-${suffix}.local`,
-        type: "agentpebble", protocol: "tcp", port: bound,
-        txt: { v: "2", path: DEVICE_PATH, bridge_id: this.bridgeId },
-      });
-    }
+    if (advertise) this.stopAdvertising = advertiseBridge(bound, this.bridgeId, this.warn);
     this.timer = setInterval(() => this.ping(), 15_000);
     return bound;
   }
@@ -137,11 +128,8 @@ export class DeviceServer {
   async close(): Promise<void> {
     clearInterval(this.timer);
     for (const socket of this.sessions.keys()) socket.terminate();
-    if (this.advertisement) {
-      const advertisement = this.advertisement;
-      advertisement.unpublishAll(() => advertisement.destroy());
-      this.advertisement = undefined;
-    }
+    this.stopAdvertising?.();
+    this.stopAdvertising = undefined;
     await this.transport.close();
   }
 

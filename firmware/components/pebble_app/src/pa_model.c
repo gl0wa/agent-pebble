@@ -394,7 +394,13 @@ bool pa_model_pop_notify(pa_model_t *m, pa_notify_t *out)
 void pa_model_set_conn(pa_model_t *m, pa_conn_t c, const char *detail)
 {
     if (c != PA_CONN_CONNECTED) {
-        m->have_state = false;
+        /* Setup and OTA can temporarily cover a still-connected bridge. */
+        if (c != PA_CONN_PROVISIONING && c != PA_CONN_UPDATING) {
+            m->have_state = false;
+            m->voice.enabled = false;
+        }
+        m->nq_len = 0;
+        m->changed |= PA_CH_NOTIFY;
     }
     m->conn = c;
     pa_strlcpy_utf8(m->conn_detail, detail, sizeof(m->conn_detail));

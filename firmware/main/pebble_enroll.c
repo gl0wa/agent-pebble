@@ -16,10 +16,28 @@ void pebble_rec_init(pebble_rec_t *r)
     strcpy(r->bridge, "auto");
 }
 
+_Static_assert(offsetof(pebble_rec_t, fallback_ssid) == 272, "preserve v1 NVS layout");
+
+bool pebble_rec_load(pebble_rec_t *r, size_t bytes)
+{
+    if (bytes == offsetof(pebble_rec_t, fallback_ssid) && r->ver == 1 && r->size == bytes) {
+        memset(r->fallback_ssid, 0, sizeof(r->fallback_ssid));
+        memset(r->fallback_pass, 0, sizeof(r->fallback_pass));
+        r->ver = PEBBLE_REC_VER;
+        r->size = sizeof(*r);
+    } else if (bytes != sizeof(*r)) {
+        return false;
+    }
+    return pebble_rec_valid(r);
+}
+
 bool pebble_rec_valid(const pebble_rec_t *r)
 {
     return r->magic == PEBBLE_REC_MAGIC && r->ver == PEBBLE_REC_VER && r->size == sizeof(*r) &&
            memchr(r->ssid, 0, sizeof(r->ssid)) && memchr(r->pass, 0, sizeof(r->pass)) &&
+           memchr(r->fallback_ssid, 0, sizeof(r->fallback_ssid)) &&
+           memchr(r->fallback_pass, 0, sizeof(r->fallback_pass)) &&
+           (r->fallback_ssid[0] ? r->ssid[0] && strcmp(r->ssid, r->fallback_ssid) != 0 : !r->fallback_pass[0]) &&
            memchr(r->bridge, 0, sizeof(r->bridge)) && pebble_rec_bridge_ok(r->bridge);
 }
 
@@ -28,8 +46,17 @@ bool pebble_rec_bridge_ok(const char *b)
     if (strcmp(b, "auto") == 0) {
         return true;
     }
+    if (strlen(b) > PEBBLE_BRIDGE_MAX) {
+        return false;
+    }
+    if (strncmp(b, "auto+", 5) == 0) {
+        b += 5;
+    }
     const char *colon = strrchr(b, ':');
-    if (!colon || colon == b || !colon[1] || strlen(b) > PEBBLE_BRIDGE_MAX) {
+    if (!colon || colon == b || !colon[1] || strlen(colon + 1) > 5) {
+        return false;
+    }
+    if (strspn(b, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-:[]") != strlen(b)) {
         return false;
     }
     for (const char *p = colon + 1; *p; p++) {
@@ -55,6 +82,56 @@ static const char *opt_str(const cJSON *obj, const char *key, bool *bad)
     return it->valuestring;
 }
 
+static void swap_profiles(pebble_rec_t *r)
+{
+    char ssid[sizeof(r->ssid)], pass[sizeof(r->pass)];
+    memcpy(ssid, r->ssid, sizeof(ssid));
+    memcpy(pass, r->pass, sizeof(pass));
+    memcpy(r->ssid, r->fallback_ssid, sizeof(ssid));
+    memcpy(r->pass, r->fallback_pass, sizeof(pass));
+    memcpy(r->fallback_ssid, ssid, sizeof(ssid));
+    memcpy(r->fallback_pass, pass, sizeof(pass));
+    memset(pass, 0, sizeof(pass));
+}
+
+bool pebble_rec_wifi(const pebble_rec_t *cur, const cJSON *obj, pebble_rec_t *out, const char **err)
+{
+    bool bad = false;
+    const char *action = opt_str(obj, "action", &bad);
+    const char *ssid = opt_str(obj, "wifi_ssid", &bad);
+    const char *pass = opt_str(obj, "wifi_pass", &bad);
+    bool add = action && !strcmp(action, "add");
+    memset(out, 0, sizeof(*out));
+    if (bad || !action || (!add && strcmp(action, "remove")) || !ssid || !ssid[0] ||
+        strlen(ssid) > PEBBLE_SSID_MAX || (add ? !pass || strlen(pass) > PEBBLE_PASS_MAX : pass != NULL)) {
+        *err = "invalid Wi-Fi profile command";
+        return false;
+    }
+    bool primary = !strcmp(ssid, cur->ssid);
+    bool fallback = !strcmp(ssid, cur->fallback_ssid);
+    if (!primary && !fallback && (!add || cur->fallback_ssid[0])) {
+        *err = add ? "Wi-Fi profiles full" : "unknown Wi-Fi profile";
+        return false;
+    }
+    *out = *cur;
+    if (!add && primary) {
+        swap_profiles(out);
+    }
+    if (add && (primary || !cur->ssid[0])) {
+        strcpy(out->ssid, ssid);
+        memset(out->pass, 0, sizeof(out->pass));
+        strcpy(out->pass, pass);
+    } else {
+        memset(out->fallback_ssid, 0, sizeof(out->fallback_ssid));
+        memset(out->fallback_pass, 0, sizeof(out->fallback_pass));
+        if (add) {
+            strcpy(out->fallback_ssid, ssid);
+            strcpy(out->fallback_pass, pass);
+        }
+    }
+    return true;
+}
+
 static bool apply_wifi(pebble_rec_t *out, const cJSON *obj, const char **err)
 {
     bool bad = false;
@@ -74,13 +151,18 @@ static bool apply_wifi(pebble_rec_t *out, const cJSON *obj, const char **err)
         return false;
     }
     if (bridge && !pebble_rec_bridge_ok(bridge)) {
-        *err = "bridge must be auto or host:port";
+        *err = "bridge must be auto, host:port or auto+host:port";
         return false;
     }
     if (ssid) {
+        if (!strcmp(ssid, out->fallback_ssid)) {
+            swap_profiles(out);
+        }
+        memset(out->ssid, 0, sizeof(out->ssid));
         strcpy(out->ssid, ssid);
     }
     if (pass) {
+        memset(out->pass, 0, sizeof(out->pass));
         strcpy(out->pass, pass);
     }
     if (bridge) {
@@ -125,7 +207,8 @@ static bool rec_equal(const pebble_rec_t *a, const pebble_rec_t *b)
     return a->gen == b->gen && memcmp(a->bridge_id, b->bridge_id, 16) == 0 &&
            memcmp(a->device_id, b->device_id, 16) == 0 && pebble_ct_eq(a->k_link, b->k_link, 32) &&
            pebble_ct_eq(a->k_admin, b->k_admin, 32) && strcmp(a->ssid, b->ssid) == 0 &&
-           strcmp(a->pass, b->pass) == 0 && strcmp(a->bridge, b->bridge) == 0;
+           strcmp(a->pass, b->pass) == 0 && strcmp(a->fallback_ssid, b->fallback_ssid) == 0 &&
+           strcmp(a->fallback_pass, b->fallback_pass) == 0 && strcmp(a->bridge, b->bridge) == 0;
 }
 
 static pebble_enroll_res_t fail(pebble_rec_t *out, const char **err, const char *msg)

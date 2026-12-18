@@ -70,9 +70,19 @@
         <div><dt>Firmware</dt><dd id="device-fw"></dd></div>
         <div><dt>Wi-Fi state</dt><dd id="device-wifi"></dd></div>
         <div><dt>IP address</dt><dd id="device-ip"></dd></div>
+        <div><dt>Bridge</dt><dd id="device-bridge"></dd></div>
       </dl>
       <form id="wifi-form" autocomplete="off" hidden>
         <fieldset class="wifi-fields" id="wifi-fields">
+          <div style="grid-column: 1 / -1">
+            <label for="wifi-mode">Network setup</label>
+            <select id="wifi-mode" aria-describedby="wifi-mode-help">
+              <option value="primary">Set primary network</option>
+              <option value="add">Add or update a saved network</option>
+              <option value="remove">Remove a saved network</option>
+            </select>
+            <p class="field-help" id="wifi-mode-help">The device tries this network first when it starts.</p>
+          </div>
           <div>
             <label for="wifi-ssid">Network name (SSID)</label>
             <input id="wifi-ssid" type="text" spellcheck="false" autocapitalize="none" required>
@@ -85,7 +95,7 @@
           <div>
             <label for="wifi-bridge">Bridge address (optional)</label>
             <input id="wifi-bridge" type="text" value="auto" spellcheck="false" autocapitalize="none" aria-describedby="wifi-bridge-help">
-            <p id="wifi-bridge-help" class="field-help">Use <code>auto</code> for mDNS or enter a <code>host:port</code>.</p>
+            <p id="wifi-bridge-help" class="field-help">Use <code>auto</code> for local discovery, <code>host:port</code> for a fixed address or <code>auto+host:port</code> for a fallback.</p>
           </div>
           <button type="submit">Save and connect to Wi-Fi</button>
         </fieldset>

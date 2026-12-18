@@ -125,6 +125,9 @@ static void bind_card(pa_qcard_t *c, const pa_quota_t *q, int64_t now)
     if (q->status == PA_QSTAT_UNAVAILABLE) {
         snprintf(st, sizeof(st), "unavailable");
         st_col = PA_C_TEXT2;
+    } else if (!pa_model_live(&g_pa.model)) {
+        snprintf(st, sizeof(st), "Updates paused");
+        st_col = PA_C_ATT;
     } else if (q->status == PA_QSTAT_STALE) {
         char d[20] = "";
         if (q->checked && now > 0) {
@@ -144,7 +147,7 @@ static void bind_card(pa_qcard_t *c, const pa_quota_t *q, int64_t now)
 
     int wi[2];
     int n = pick_windows(q, wi);
-    bool dim = q->status != PA_QSTAT_OK;
+    bool dim = !pa_model_live(&g_pa.model) || q->status != PA_QSTAT_OK;
     for (int k = 0; k < 2; k++) {
         /* Right-align: with one window, use the right-hand gauge. */
         int src = n == 2 ? k : (n == 1 && k == 1 ? 0 : -1);
@@ -171,7 +174,7 @@ static void bind_card(pa_qcard_t *c, const pa_quota_t *q, int64_t now)
         pa_label_set(c->pct[k], pct);
         pa_text_color(c->pct[k], lv_color_hex(dim ? PA_C_TEXT2 : PA_C_TEXT), 0);
         char d[20] = "";
-        if (w->resets > 0 && now > 0) {
+        if (pa_model_live(&g_pa.model) && w->resets > 0 && now > 0) {
             pa_fmt_duration(d, sizeof(d), w->resets - now);
         }
         pa_label_set(c->cap[k], w->label[0] ? w->label : (w->kind == PA_WIN_WEEKLY ? "Week" : "Session"));
@@ -182,7 +185,7 @@ static void bind_card(pa_qcard_t *c, const pa_quota_t *q, int64_t now)
 void pa_quotas_refresh(void)
 {
     const pa_model_t *m = &g_pa.model;
-    int64_t now = pa_now();
+    int64_t now = pa_snapshot_time();
     for (int i = 0; i < PA_MAX_QUOTAS; i++) {
         if (i < m->n_quotas) {
             bind_card(&Q.cards[i], &m->quotas[i], now);

@@ -1,12 +1,23 @@
-# Standalone Claude Code and Codex CLI
+# T3 and standalone Claude Code, Codex CLI and Meta Muse
 
 AgentPebble can show local CLI sessions alongside T3 environments. Each enabled adapter counts toward
-the device's eight-environment limit. The bridge uses `claude-cli` and `codex-cli` as the source IDs.
+the device's eight-environment limit. The source IDs are `claude-cli`, `codex-cli` and `muse-cli`.
 Each session becomes a task titled with its project directory basename and a short opaque session label.
 The bridge adds subtasks when a tool sends a subagent lifecycle event. Standalone approvals are read-only
 on the device.
 
-## Enable or remove hooks
+## Choosing an integration
+
+Use the T3 adapter for T3-managed sessions. It already supplies phase, requests, subagents and
+any quota windows the driver reports. For OpenCode running `meta/muse-spark-1.3-contributor`,
+the provider stays `opencode` and the model label is `muse-spark-1.3-contributor`. A T3 driver
+identified as `muse` stays `muse`. Model selection alone does not establish a separate quota
+source. No standalone OpenCode listener is installed.
+
+For work outside T3, use the Claude and Codex hooks below or the [Muse stream](#meta-muse-code).
+All three share the signed local receiver and session tracking.
+
+## Enable or remove Claude and Codex hooks
 
 Run these commands from `bridge/` using the same `XDG_CONFIG_HOME` as the bridge service, if it is set.
 
@@ -69,6 +80,35 @@ synchronously, and the HTTP send has a 150 ms deadline. `notify` covers turn com
 adapter uses lifecycle hooks for the rest of the session as well. Codex quota data continues to come
 from T3. [Codex lifecycle hooks](https://developers.openai.com/codex/hooks) · [Codex `notify`](https://developers.openai.com/codex/config-reference#config-toml)
 
+## Meta Muse Code
+
+From `bridge/`, after building and starting the current bridge, enable the adapter once. Run the
+pipeline from the directory whose basename should appear on the device. Use an absolute path to
+`bin/pebble` if working elsewhere.
+
+```sh
+bin/pebble config set adapters.muse true
+set -o pipefail
+muse exec --provider echo --json "Example" | bin/pebble hook muse
+```
+
+The example exercises Muse Code 1.3.0 offline. For authenticated work, replace `--provider echo`
+with `--provider meta`. Muse handles authentication. The observer consumes stdout silently. To
+keep the original JSONL output in Bash or Zsh, use
+`muse exec --provider meta --json "Example" | tee >(bin/pebble hook muse)`.
+That output can contain prompts and replies. Avoid logging it. Disable with
+`bin/pebble config set adapters.muse false`.
+
+The installed 1.3.0 build reports that plugins are unavailable. This integration needs no plugin
+or settings installer. It observes only explicitly piped headless runs. Interactive Muse sessions,
+model labels, quotas, approvals, tool progress and child tasks are outside this stream adapter's
+scope. It accepts schema and payload version 1 session records with a run ID. It maps
+`run.lifecycle.started` to running and `run.terminal.completed`, `.failed` and `.cancelled` to
+completed, failed and interrupted. Task failures inside a successful run are ignored. It hashes
+session and run IDs locally, drops malformed records and lines over 4 MiB, and honors
+`T3CODE_THREAD_ID` when deduplication is enabled. Long silent runs age to idle. A missing terminal
+record leaves the last observation to age out. There is no replay or transcript scan.
+
 ## Session tracking and privacy
 
 ```json
@@ -76,6 +116,7 @@ from T3. [Codex lifecycle hooks](https://developers.openai.com/codex/hooks) · [
   "adapters": {
     "claude": false,
     "codex": false,
+    "muse": false,
     "port": 8789,
     "idleSeconds": 120,
     "expireSeconds": 3600,

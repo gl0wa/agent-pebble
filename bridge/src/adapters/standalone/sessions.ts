@@ -2,7 +2,7 @@ import { opaqueId } from "../../core/notifications.js";
 import type { Task } from "../../core/protocol.js";
 import type { AdapterEvent, TaskObservation } from "../adapter.js";
 import { SOURCES } from "./events.js";
-import type { HookEvent, Provider } from "./events.js";
+import type { HookEvent, StandaloneProvider } from "./events.js";
 
 export interface SessionOptions {
   idleSeconds: number;
@@ -26,7 +26,7 @@ export class StandaloneSessions {
   private readonly sessions = new Map<string, Session>();
   private readonly source;
 
-  constructor(provider: Provider, private readonly emit: (event: AdapterEvent) => void) {
+  constructor(provider: StandaloneProvider, private readonly emit: (event: AdapterEvent) => void) {
     this.source = SOURCES[provider];
     this.emit({ kind: "snapshot", envs: [{ ...this.source, kind: this.source.id, online: true }] });
   }

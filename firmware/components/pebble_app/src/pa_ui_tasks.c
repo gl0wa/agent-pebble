@@ -231,7 +231,7 @@ void pa_tasks_refresh(void)
     const pa_model_t *m = &g_pa.model;
     bool child[PA_MAX_TASKS];
     T.n = build_order(T.order, child);
-    int64_t now = pa_now();
+    int64_t now = pa_snapshot_time();
     for (int i = 0; i < PA_MAX_TASKS; i++) {
         if (i < T.n) {
             bind_row(&T.rows[i], T.order[i], child[i], now);
@@ -262,7 +262,7 @@ void pa_tasks_refresh(void)
 
 void pa_tasks_tick(void)
 {
-    int64_t now = pa_now();
+    int64_t now = pa_snapshot_time();
     for (int i = 0; i < T.n; i++) {
         pa_row_t *r = &T.rows[i];
         if (r->task >= 0 && r->task < g_pa.model.n_tasks) {

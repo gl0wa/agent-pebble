@@ -103,3 +103,12 @@ rect_batt_none       rect320x240  busy             4000   batt=none
 rect_batt_tasks      rect320x240  busy             4000   page=1 batt=85
 batt_fixture_low     round466     battery          2500
 batt_fixture_full    round466     battery          4500
+# Recovery across transport loss and a delayed replacement snapshot
+conn_connecting      round466     disconnected     5500
+conn_lost            round466     recovery         3000
+conn_cached_tasks    round466     recovery         3000   page=1
+conn_cached_detail   round466     recovery         3500   detail=sample act=1000
+conn_cached_quota    round466     recovery         5000   page=2
+conn_syncing         round466     recovery         7500
+conn_restored        round466     recovery         9500
+conn_host_offline    round466     recovery         11500

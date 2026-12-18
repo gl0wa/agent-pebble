@@ -460,7 +460,7 @@ void pa_detail_refresh(void)
         return;
     }
     const pa_task_t *t = &m->tasks[idx];
-    int64_t now = pa_now();
+    int64_t now = pa_snapshot_time();
     bool att = pa_task_needs_user(t);
     lv_color_t pc = pa_phase_color(att ? PA_PHASE_WAITING_APPROVAL : t->phase);
 
@@ -498,7 +498,7 @@ void pa_detail_refresh(void)
         cap = "RESETS IN";
     }
 
-    bool options = t->req_kind != PA_REQ_NONE && t->n_options > 0;
+    bool options = pa_model_live(m) && t->req_kind != PA_REQ_NONE && t->n_options > 0;
     uint8_t was = D.resp.state;
     bool resp_shown = pa_resp_ui_bind(&D.resp, t);
     if (D.resp.state != was) {
@@ -559,6 +559,7 @@ void pa_detail_refresh(void)
     pa_label_set(D.req_lbl, t->req_summary);
     pa_show(D.req_det, t->req_detail[0] != 0);
     pa_label_set(D.req_det, t->req_detail);
+    pa_label_set(D.ro_hint, pa_model_live(m) ? "Respond on your computer" : "Read only until reconnected");
     pa_show(D.ro_hint, t->req_kind != PA_REQ_NONE && !options && !resp_shown);
 
     refresh_kids(t, now);

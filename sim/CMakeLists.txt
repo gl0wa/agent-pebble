@@ -150,3 +150,8 @@ if(PEBBLE_MBEDTLS_INC AND PEBBLE_MBEDCRYPTO)
 else()
     message(WARNING "mbedTLS 3 not found: skipping the http_auth vector test")
 endif()
+
+add_executable(test_routes tests/test_routes.c)
+target_include_directories(test_routes PRIVATE "${REPO_ROOT}/firmware/main")
+target_compile_options(test_routes PRIVATE ${PEBBLE_WARNINGS})
+add_test(NAME bridge_routes COMMAND test_routes)

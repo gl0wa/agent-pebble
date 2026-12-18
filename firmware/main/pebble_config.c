@@ -59,9 +59,9 @@ esp_err_t pebble_config_init(void)
     pebble_rec_init(&s_rec);
     nvs_handle_t h;
     if (nvs_open(NS, NVS_READONLY, &h) == ESP_OK) {
-        pebble_rec_t r;
+        pebble_rec_t r = {0};
         size_t n = sizeof(r);
-        if (nvs_get_blob(h, KEY_REC, &r, &n) == ESP_OK && n == sizeof(r) && pebble_rec_valid(&r)) {
+        if (nvs_get_blob(h, KEY_REC, &r, &n) == ESP_OK && pebble_rec_load(&r, n)) {
             s_rec = r;
         } else {
             load_legacy(h);
@@ -74,23 +74,32 @@ esp_err_t pebble_config_init(void)
 }
 
 /* Writes the whole record as one blob; on success it becomes the live config. */
-static esp_err_t commit(const pebble_rec_t *r)
+static esp_err_t commit(pebble_rec_t *r)
 {
     nvs_handle_t h;
     esp_err_t e = nvs_open(NS, NVS_READWRITE, &h);
     if (e != ESP_OK) {
         return e;
     }
-    e = nvs_set_blob(h, KEY_REC, r, sizeof(*r));
+    /* Keep a single-profile device readable by a rolled-back v1 image. */
+    if (!r->fallback_ssid[0]) {
+        r->ver = 1;
+        r->size = offsetof(pebble_rec_t, fallback_ssid);
+    }
+    e = nvs_set_blob(h, KEY_REC, r, r->size);
+    r->ver = PEBBLE_REC_VER;
+    r->size = sizeof(*r);
     if (e == ESP_OK) {
         e = nvs_commit(h);
     }
-    nvs_close(h);
     if (e == ESP_OK) {
-        xSemaphoreTake(s_lock, portMAX_DELAY);
         s_rec = *r;
-        xSemaphoreGive(s_lock);
+        /* Retire pre-record credentials only after the new blob is durable. */
+        nvs_erase_key(h, "ssid");
+        nvs_erase_key(h, "pass");
+        nvs_commit(h);
     }
+    nvs_close(h);
     return e;
 }
 
@@ -139,23 +148,33 @@ void pebble_config_ids(char device_hex[33], char bridge_hex[33])
     xSemaphoreGive(s_lock);
 }
 
-esp_err_t pebble_config_provision(const cJSON *obj, const char **err)
+static esp_err_t update_wifi(const cJSON *obj, const char **err, bool profiles)
 {
-    pebble_rec_t cur, next;
-    pebble_config_record(&cur);
-    bool ok = pebble_rec_provision(&cur, obj, &next, err);
-    memset(&cur, 0, sizeof(cur));
-    if (!ok) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    esp_err_t e = commit(&next);
+    pebble_rec_t next;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool ok = profiles ? pebble_rec_wifi(&s_rec, obj, &next, err) : pebble_rec_provision(&s_rec, obj, &next, err);
+    esp_err_t e = ok ? commit(&next) : ESP_ERR_INVALID_ARG;
+    xSemaphoreGive(s_lock);
     memset(&next, 0, sizeof(next));
+    if (!ok) {
+        return e;
+    }
     if (e != ESP_OK) {
         *err = "nvs write failed";
         return ESP_FAIL;
     }
     ESP_LOGI(TAG, "provisioned (Wi-Fi / bridge address)");
     return ESP_OK;
+}
+
+esp_err_t pebble_config_provision(const cJSON *obj, const char **err)
+{
+    return update_wifi(obj, err, false);
+}
+
+esp_err_t pebble_config_wifi(const cJSON *obj, const char **err)
+{
+    return update_wifi(obj, err, true);
 }
 
 static void rnd(void *buf, size_t len)
@@ -177,10 +196,9 @@ static void erase_v1_token(void)
 
 esp_err_t pebble_config_enroll(const cJSON *obj, bool *same, const char **err)
 {
-    pebble_rec_t cur, next;
-    pebble_config_record(&cur);
-    pebble_enroll_res_t r = pebble_rec_enroll(&cur, obj, rnd, &next, err);
-    memset(&cur, 0, sizeof(cur));
+    pebble_rec_t next;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    pebble_enroll_res_t r = pebble_rec_enroll(&s_rec, obj, rnd, &next, err);
     *same = r == PEBBLE_ENROLL_SAME;
     esp_err_t e = ESP_OK;
     if (r == PEBBLE_ENROLL_ERR) {
@@ -189,6 +207,7 @@ esp_err_t pebble_config_enroll(const cJSON *obj, bool *same, const char **err)
         *err = "nvs write failed";
         e = ESP_FAIL;
     }
+    xSemaphoreGive(s_lock);
     memset(&next, 0, sizeof(next));
     if (e == ESP_OK) {
         erase_v1_token(); /* R1: the v1 bearer is retired once a v2 record is committed */
@@ -199,6 +218,7 @@ esp_err_t pebble_config_enroll(const cJSON *obj, bool *same, const char **err)
 
 esp_err_t pebble_config_forget(void)
 {
+    xSemaphoreTake(s_lock, portMAX_DELAY);
     nvs_handle_t h;
     if (nvs_open(NS, NVS_READWRITE, &h) == ESP_OK) {
         uint32_t floor = 0;
@@ -210,7 +230,6 @@ esp_err_t pebble_config_forget(void)
         nvs_commit(h);
         nvs_close(h);
     }
-    xSemaphoreTake(s_lock, portMAX_DELAY);
     pebble_rec_init(&s_rec);
     xSemaphoreGive(s_lock);
     ESP_LOGI(TAG, "config erased");
