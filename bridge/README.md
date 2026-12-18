@@ -372,6 +372,8 @@ For a listening check, short-press the upper-right Waveshare key on Home, ask �
 
 New voice tasks check T3’s advertised model list at confirmation. If the selected model is missing from a populated catalog, choose an available model in T3’s project or global defaults and try again. The bridge never silently substitutes a different model. A server with no catalog can still reject a launch.
 
+To allow Codex for new voice tasks when OpenCode no longer offers `meta/muse-spark-1.3-contributor`, use `bin/pebble config set voice.museFallback codex`. The bridge requires an authenticated, ready Codex instance with an advertised default model. It reports the switch in the result. Existing threads and unrelated models keep their provider. Restore the default with `bin/pebble config set voice.museFallback off`.
+
 ### Recognition and permissions
 
 Install whisper.cpp and run the setup command from `bridge/`. On macOS the Homebrew package
