@@ -49,6 +49,7 @@ void hal_sim_set_provisioning_hook(bool on);
 /* Voice (v1.2): the fake mic "captures" a 220 Hz sine (counted as 40 ms frames, nothing is sent)
  * and reports a level that swells like speech. audio_stream calls are recorded. */
 bool hal_sim_mic_on(void);
+void hal_sim_set_mic_level(int level); /* -1 restores the simulated waveform */
 uint32_t hal_sim_mic_frames(void);      /* 40 ms frames the fake mic produced */
 uint32_t hal_sim_audio_starts(void);
 bool hal_sim_audio_on(void);

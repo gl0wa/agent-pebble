@@ -18,12 +18,16 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "pebble_app.h"
 #include "pa_proto.h"
 #include "pa_ui.h"
 #include "pa_util.h"
 
 #define V (g_pa.voice)
 
+#define SPEAK_PAUSE_MS  650
+#define SPEAK_WAIT_MS   5500
+#define SPEAK_COLOR     0x79DCD1
 #define REC_MIN_MS      350
 #define REC_MAX_MS      30000
 #define THINK_MS        15000
@@ -142,15 +146,15 @@ static void set_state(uint8_t st)
 
 static void style_zone(bool cancel)
 {
-    const pa_layout_t *L = &g_pa.L;
-    uint32_t col = cancel ? PA_C_TEXT3 : PA_C_ERR;
+    uint32_t col = cancel ? PA_C_TEXT3 : 0x147D78;
     pa_bg_color(V.disc, lv_color_mix(lv_color_hex(col), lv_color_black(), cancel ? 90 : 200), 0);
-    lv_obj_set_style_arc_color(V.vu, lv_color_hex(cancel ? PA_C_TEXT3 : PA_C_ERR), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(V.vu, lv_color_hex(cancel ? PA_C_TEXT3 : SPEAK_COLOR), LV_PART_INDICATOR);
     pa_show(V.icon, !cancel);
     pa_show(V.x_icon, cancel);
-    pa_label_set(V.hint, cancel ? "Release to cancel" : "Release to send\nSlide away to cancel");
+    pa_label_set(V.hint, cancel ? "Release to cancel" :
+                 V.hands_free ? "Pause or press again to finish\nTap the mic to cancel" :
+                 V.ptt_hw ? "Release to send" : "Release to send\nSlide away to cancel");
     pa_text_color(V.hint, lv_color_hex(cancel ? PA_C_ERR : PA_C_TEXT3), 0);
-    (void)L;
 }
 
 static void chip(const char *text, uint32_t col)
@@ -402,6 +406,7 @@ static bool rec_start(bool hw)
         return false;
     }
     V.ptt_hw = hw;
+    V.hands_free = false;
     V.cancel_zone = false;
     V.level = 0;
     V.secs = -1;
@@ -533,13 +538,13 @@ static void proj_event(lv_event_t *e)
 
 /* ---- create ---------------------------------------------------------------------------------- */
 
-static lv_obj_t *mic_button(lv_obj_t *parent, int32_t d)
+static lv_obj_t *mic_button(lv_obj_t *parent, int32_t w, int32_t h)
 {
-    lv_obj_t *b = pa_circle(parent, d, lv_color_mix(lv_color_hex(PA_C_ERR), lv_color_black(), 56));
-    lv_obj_set_style_border_width(b, 2, 0);
-    lv_obj_set_style_border_color(b, lv_color_mix(lv_color_hex(PA_C_ERR), lv_color_black(), 120), 0);
-    lv_obj_set_style_border_opa(b, LV_OPA_COVER, 0);
-    lv_obj_set_ext_click_area(b, d / 5);
+    lv_obj_t *b = pa_circle(parent, h, lv_color_hex(0x102525));
+    lv_obj_set_width(b, w);
+    lv_obj_set_style_border_width(b, 1, 0);
+    lv_obj_set_style_border_color(b, lv_color_hex(0x284C4A), 0);
+    lv_obj_set_ext_click_area(b, 6);
     lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
     /* A hold must stay a hold: no tap-to-go-back, no swipe or scroll chaining. */
     lv_obj_remove_flag(b, LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_GESTURE_BUBBLE | LV_OBJ_FLAG_SCROLL_CHAIN_HOR |
@@ -548,8 +553,17 @@ static lv_obj_t *mic_button(lv_obj_t *parent, int32_t d)
     lv_obj_add_event_cb(b, mic_event, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(b, mic_event, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(b, mic_event, LV_EVENT_PRESS_LOST, NULL);
-    lv_obj_t *g = mic_glyph(b, d * 56 / 100, PA_C_ERR);
-    lv_obj_center(g);
+    const int heights[] = {6, 14, 20, 11, 6};
+    for (int i = 0; i < 5; i++) {
+        lv_obj_t *bar = pa_circle(b, 3, lv_color_hex(SPEAK_COLOR));
+        lv_obj_set_height(bar, heights[i]);
+        lv_obj_align(bar, LV_ALIGN_CENTER, i * 5 - 10 - (w > h ? 30 : 0), 0);
+    }
+    if (w > h) {
+        lv_obj_t *label = pa_label(b, g_pa.L.f_small, 0xBCE7E3);
+        pa_label_set(label, "Speak");
+        lv_obj_align(label, LV_ALIGN_CENTER, 16, 0);
+    }
     lv_obj_add_flag(b, LV_OBJ_FLAG_HIDDEN);
     return b;
 }
@@ -559,12 +573,11 @@ void pa_voice_attach_home(lv_obj_t *tile)
     const pa_layout_t *L = &g_pa.L;
     int32_t m = LV_MIN(L->w, L->h);
     if (L->round) {
-        int32_t d = m * 62 / 466;
-        V.mic[MIC_HOME] = mic_button(tile, d);
-        lv_obj_set_pos(V.mic[MIC_HOME], L->w * 392 / 466 - d / 2, L->orb_cy - d / 2);
+        V.mic[MIC_HOME] = mic_button(tile, 118, 44);
+        lv_obj_align(V.mic[MIC_HOME], LV_ALIGN_TOP_MID, 0, m * 380 / 466);
     } else {
         int32_t d = 38;
-        V.mic[MIC_HOME] = mic_button(tile, d);
+        V.mic[MIC_HOME] = mic_button(tile, d, d);
         lv_obj_set_pos(V.mic[MIC_HOME], L->w - d - 8, L->hdr_h + 8);
     }
 }
@@ -574,12 +587,19 @@ void pa_voice_attach_home(lv_obj_t *tile)
 void pa_voice_attach_detail(lv_obj_t *root)
 {
     const pa_layout_t *L = &g_pa.L;
-    int32_t m = LV_MIN(L->w, L->h);
     pa_detail_t *d = &g_pa.detail;
     (void)root;
-    V.mic[MIC_DETAIL] = mic_button(d->body, L->round ? m * 62 / 466 : 40);
+    V.mic[MIC_DETAIL] = mic_button(d->body, 118, L->round ? 44 : 38);
     lv_obj_move_to_index(V.mic[MIC_DETAIL], lv_obj_get_index(d->kids_hdr));
     lv_obj_set_style_margin_top(V.mic[MIC_DETAIL], L->round ? 6 : 2, 0);
+}
+
+static void cancel_recording(lv_event_t *e)
+{
+    (void)e;
+    if (V.state == PA_V_REC && V.hands_free) {
+        rec_finish(true);
+    }
 }
 
 static void create_rec(void)
@@ -593,7 +613,7 @@ static void create_rec(void)
     int32_t vd = dd + (L->round ? 44 : 26);
     int32_t hd = vd + (L->round ? 40 : 22);
 
-    V.halo = pa_circle(V.rec, hd, lv_color_hex(PA_C_ERR));
+    V.halo = pa_circle(V.rec, hd, lv_color_hex(SPEAK_COLOR));
     lv_obj_set_pos(V.halo, L->cx - hd / 2, cy - hd / 2);
     lv_obj_set_style_opa(V.halo, LV_OPA_TRANSP, 0);
 
@@ -614,6 +634,8 @@ static void create_rec(void)
 
     V.disc = pa_circle(V.rec, dd, lv_color_hex(PA_C_ERR));
     lv_obj_set_pos(V.disc, L->cx - dd / 2, cy - dd / 2);
+    lv_obj_add_flag(V.disc, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(V.disc, cancel_recording, LV_EVENT_CLICKED, NULL);
     V.icon = mic_glyph(V.disc, dd * 50 / 100, PA_C_TEXT);
     lv_obj_center(V.icon);
     V.x_icon = pa_label(V.disc, L->f_huge, PA_C_TEXT);
@@ -735,6 +757,12 @@ static void mics_refresh(void)
     bool answers = t && !lv_obj_has_flag(g_pa.detail.resp.root, LV_OBJ_FLAG_HIDDEN);
     bool det = ok && t && !answers && (v->actions & (PA_VI_BIT(PA_VI_REPLY) | PA_VI_BIT(PA_VI_ANSWER)));
     if (V.mic[MIC_HOME]) {
+        bool hidden = lv_obj_has_flag(V.mic[MIC_HOME], LV_OBJ_FLAG_HIDDEN);
+        if (hidden == home && g_pa.L.round) {
+            const pa_layout_t *l = &g_pa.L;
+            lv_obj_set_y(g_pa.home.sub, home ? l->h * 324 / 466 : l->sub_y);
+            lv_obj_set_y(g_pa.home.third, home ? l->h * 352 / 466 : l->third_y);
+        }
         pa_show(V.mic[MIC_HOME], home);
     }
     if (V.mic[MIC_DETAIL] && det == lv_obj_has_flag(V.mic[MIC_DETAIL], LV_OBJ_FLAG_HIDDEN)) {
@@ -874,6 +902,37 @@ void pa_voice_tick(void)
     }
 }
 
+/* Use the smoothed meter only for the tap mode. A held key always waits for release. */
+static bool end_of_speech(uint32_t ms, uint8_t level)
+{
+    uint32_t age = ms - V.rec_t0;
+    if (age < 160) {
+        return false; /* codec start and switch noise */
+    }
+    V.noise = LV_MIN(V.noise, level);
+    if (level >= LV_MAX(24, V.noise + 12)) {
+        if (!V.loud_since) {
+            V.loud_since = age;
+        }
+        if (age - V.loud_since >= 120) {
+            V.heard = true;
+        }
+        V.last_loud = age;
+    } else {
+        V.loud_since = 0;
+    }
+    if (!V.heard && age >= SPEAK_WAIT_MS) {
+        rec_finish(true);
+        show_error("No speech heard");
+        return true;
+    }
+    if (V.heard && age - V.last_loud >= SPEAK_PAUSE_MS) {
+        rec_finish(false);
+        return true;
+    }
+    return false;
+}
+
 void pa_voice_anim(uint32_t ms)
 {
     if (V.state != PA_V_REC) {
@@ -881,6 +940,9 @@ void pa_voice_anim(uint32_t ms)
     }
     uint8_t lvl = g_pa.hal->mic_level ? g_pa.hal->mic_level() : 0;
     lvl = lvl > 100 ? 100 : lvl;
+    if (V.hands_free && end_of_speech(ms, lvl)) {
+        return;
+    }
     if (LV_ABS((int)lvl - (int)V.level) >= 3 || (lvl == 0 && V.level)) {
         V.level = lvl;
         lv_arc_set_value(V.vu, V.cancel_zone ? 0 : lvl);
@@ -907,12 +969,34 @@ bool pa_voice_covers(void)
     return V.root && !lv_obj_has_flag(V.root, LV_OBJ_FLAG_HIDDEN);
 }
 
+bool pebble_app_on_speak(void)
+{
+    if (V.state == PA_V_REC) {
+        rec_finish(!V.hands_free || pa_ms() - V.rec_t0 < REC_MIN_MS);
+        return true;
+    }
+    if (!voice_ready()) {
+        return false;
+    }
+    if (V.state == PA_V_SENDING || V.state == PA_V_CARD || pa_prov_covers()) {
+        return true;
+    }
+    if (pebble_app_on_ptt(true)) {
+        V.hands_free = true;
+        V.heard = false;
+        V.loud_since = V.last_loud = 0;
+        V.noise = 36;
+        style_zone(false);
+    }
+    return true;
+}
+
 bool pa_voice_ptt(bool pressed)
 {
     if (pressed) {
         return rec_start(true);
     }
-    if (V.state == PA_V_REC && V.ptt_hw) {
+    if (V.state == PA_V_REC && V.ptt_hw && !V.hands_free) {
         rec_finish(false);
     }
     return true;
