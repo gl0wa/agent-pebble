@@ -17,7 +17,7 @@
 #define PEBBLE_BRIDGE_MAX 63
 
 #define PEBBLE_REC_MAGIC 0x46434250u /* "PBCF" little-endian */
-#define PEBBLE_REC_VER   1
+#define PEBBLE_REC_VER   2
 #define PEBBLE_GEN_MAX   0xffffffffu
 
 typedef struct {
@@ -32,7 +32,13 @@ typedef struct {
     char ssid[PEBBLE_SSID_MAX + 1];
     char pass[PEBBLE_PASS_MAX + 1];
     char bridge[PEBBLE_BRIDGE_MAX + 1]; /* "auto" or "host:port" */
+    uint8_t reserved[2]; /* v1 tail padding */
+    char fallback_ssid[PEBBLE_SSID_MAX + 1];
+    char fallback_pass[PEBBLE_PASS_MAX + 1];
 } pebble_rec_t;
+
+bool pebble_rec_load(pebble_rec_t *r, size_t bytes);
+bool pebble_rec_wifi(const pebble_rec_t *cur, const cJSON *obj, pebble_rec_t *out, const char **err);
 
 typedef void (*pebble_rand_fn)(void *buf, size_t len);
 

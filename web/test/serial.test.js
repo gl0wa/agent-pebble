@@ -7,6 +7,8 @@ const decoder = new TextDecoder();
 const readSettings = (command) => JSON.parse(decoder.decode(command).slice("pebble.provision ".length));
 
 test("formats one JSON command line with escaped settings", () => {
+  const hybrid = "auto+bridge.example:443";
+  assert.equal(readSettings(buildProvisionCommand("Test", "", hybrid)).bridge, hybrid);
   const name = 'Test "network"';
   const password = "sample\\pass\nword";
   const command = buildProvisionCommand(name, password, " [fd00::1]:8787 ");

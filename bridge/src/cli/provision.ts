@@ -63,8 +63,8 @@ export function replyStart(line: string): string {
 
 export function checkBridgeAddress(address: string): string {
   if (address === "auto") return address;
-  if (!/^(?:[a-z0-9.-]+|\[[a-f0-9:]+\]):\d{1,5}$/iu.test(address)) {
-    throw new CliError("Use auto or a host:port for --bridge");
+  if (Buffer.byteLength(address) > 63 || !/^(?:auto\+)?(?:[a-z0-9.-]+|\[[a-f0-9:]+\]):\d{1,5}$/iu.test(address)) {
+    throw new CliError("Use auto, host:port or auto+host:port (63 bytes maximum) for --bridge");
   }
   const port = Number(address.slice(address.lastIndexOf(":") + 1));
   if (port < 1 || port > 65535) throw new CliError("Bridge port must be between 1 and 65535");
@@ -99,28 +99,51 @@ export function validateConsoleCommand(command: string): void {
 
 export interface WifiOptions { ssid?: string; wifiPassFile?: string }
 
-export async function wifiFields(options: WifiOptions) {
-  const wifi_ssid = options.ssid;
-  const wifi_pass = await readWifiPassword(options.wifiPassFile);
+function validateSsid(wifi_ssid?: string) {
   if (wifi_ssid !== undefined && (!wifi_ssid || Buffer.byteLength(wifi_ssid) > 32 || wifi_ssid.includes("\0"))) {
     throw new CliError("The Wi-Fi SSID must have 1 to 32 UTF-8 bytes");
   }
+}
+
+export async function wifiFields(options: WifiOptions) {
+  const wifi_ssid = options.ssid;
+  validateSsid(wifi_ssid);
+  const wifi_pass = await readWifiPassword(options.wifiPassFile);
   if (wifi_pass !== undefined && (Buffer.byteLength(wifi_pass) > 63 || wifi_pass.includes("\0"))) {
     throw new CliError("The Wi-Fi password must be at most 63 UTF-8 bytes");
   }
   return { wifi_ssid, wifi_pass };
 }
 
-export async function provision(options: WifiOptions & { port: string }): Promise<string> {
-  const wifi = await wifiFields(options);
-  if (wifi.wifi_ssid === undefined && wifi.wifi_pass === undefined) {
+export async function provision(options: WifiOptions & { port: string; bridge?: string }): Promise<string> {
+  const bridge = options.bridge === undefined ? undefined : checkBridgeAddress(options.bridge);
+  // A route-only change must never pick up an unrelated password from the shell.
+  const wifi = bridge && options.ssid === undefined && options.wifiPassFile === undefined
+    ? { wifi_ssid: undefined, wifi_pass: undefined } : await wifiFields(options);
+  if (!bridge && wifi.wifi_ssid === undefined && wifi.wifi_pass === undefined) {
     throw new CliError("Provide Wi-Fi settings to provision over USB");
   }
   return withConsole(options.port, async (send) => {
     const info = await send("pebble.info\n");
     const id = string(info.device_id, string(info.device));
     if (!DEVICE_ID.test(id)) throw new CliError("USB console reported an invalid device ID");
-    await send(`pebble.provision ${JSON.stringify(wifi)}\n`);
+    await send(`pebble.provision ${JSON.stringify({ ...wifi, bridge })}\n`);
     return id;
+  });
+}
+
+export async function wifiProfile(action: "add" | "remove", options: WifiOptions & { port: string; ssid: string }) {
+  validateSsid(options.ssid);
+  if (action === "remove" && options.wifiPassFile !== undefined) {
+    throw new CliError("Remove only needs --port and --ssid");
+  }
+  const fields = action === "add" ? await wifiFields(options) : { wifi_ssid: options.ssid };
+  if (action === "add" && !("wifi_pass" in fields && typeof fields.wifi_pass === "string")) {
+    throw new CliError("Set PEBBLE_WIFI_PASS or use --wifi-pass-file (empty file for an open network)");
+  }
+  await withConsole(options.port, async (send) => {
+    const info = await send("pebble.info\n");
+    if (!DEVICE_ID.test(string(info.device_id, string(info.device)))) throw new CliError("Invalid USB device ID");
+    await send(`pebble.wifi ${JSON.stringify({ action, ...fields })}\n`);
   });
 }

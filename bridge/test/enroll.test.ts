@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { enroll } from "../src/cli/enroll.js";
-import { provision } from "../src/cli/provision.js";
+import { provision, wifiProfile } from "../src/cli/provision.js";
 import { DeviceRegistry, hex } from "../src/device/registry.js";
 
 const usb = vi.hoisted(() => ({ write: vi.fn<(line: string) => string | undefined>(), close: vi.fn() }));
@@ -119,4 +119,29 @@ it("provisions only Wi-Fi and leaves enrollment untouched", async () => {
     [`pebble.provision ${JSON.stringify({ wifi_ssid: opts.ssid, wifi_pass: "example-pass" })}\n`],
   ]);
   expect(registry.read()).toEqual(before);
+});
+
+it.each(["add", "remove"] as const)("sends a dedicated Wi-Fi %s command without rotating keys", async (action) => {
+  usb.write.mockReturnValueOnce(ok(initialInfo)).mockReturnValueOnce(ok({}));
+  await wifiProfile(action, opts);
+  expect(usb.write.mock.calls).toEqual([["pebble.info\n"], [`pebble.wifi ${JSON.stringify({
+    action, wifi_ssid: opts.ssid, ...(action === "add" ? { wifi_pass: "example-pass" } : {}),
+  })}\n`]]);
+  expect(usb.close).toHaveBeenCalledOnce();
+});
+
+it("rejects invalid Wi-Fi profiles before opening USB", async () => {
+  vi.stubEnv("PEBBLE_WIFI_PASS", undefined);
+  await expect(wifiProfile("add", opts)).rejects.toThrow(/wifi-pass-file/);
+  await expect(wifiProfile("remove", { ...opts, ssid: "é".repeat(17) })).rejects.toThrow(/SSID/);
+  await expect(wifiProfile("remove", { ...opts, wifiPassFile: "unused" })).rejects.toThrow(/Remove/);
+  expect(usb.write).not.toHaveBeenCalled();
+});
+
+it("changes the bridge route without sending ambient Wi-Fi credentials", async () => {
+  usb.write.mockReturnValueOnce(ok(initialInfo)).mockReturnValueOnce(ok({}));
+  const bridge = "auto+bridge.example:443";
+  await provision({ port: opts.port, bridge });
+  expect(usb.write.mock.calls[1]).toEqual([`pebble.provision ${JSON.stringify({ bridge })}\n`]);
+  await expect(provision({ port: opts.port, bridge: "auto+:443" })).rejects.toThrow(/host:port/);
 });

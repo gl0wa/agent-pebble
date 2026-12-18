@@ -208,6 +208,8 @@ Run these commands from `bridge/`.
 | `bin/pebble devices revoke <id>` | Remove a device's registration and reject its existing credentials. |
 | `bin/pebble enroll --port <tty>` | Enroll or rotate a v2 device over USB. Optional `--bridge <host>:8787` sets a fixed bridge address. |
 | `bin/pebble provision --port <tty> --ssid <ssid> --wifi-pass-file <path>` | Set Wi-Fi over USB. |
+| `bin/pebble wifi add --port <tty> --ssid <ssid> --wifi-pass-file <path>` | Save or update a [Wi-Fi profile](../docs/provisioning.md#home-and-hotspot) over USB. |
+| `bin/pebble wifi remove --port <tty> --ssid <ssid>` | Delete one saved network while keeping enrollment. |
 | `bin/pebble provision --ble --ssid <ssid> --wifi-pass-file <path>` | Set Wi-Fi over Bluetooth LE using the PIN on the device. |
 | `bin/pebble ota <device-or-host> [--bin <path>]` | Upload a signed app image and report progress. The default is `firmware/build/agentpebble.bin`. |
 | `bin/pebble info <device-or-host>` | Read authenticated firmware and device status. |

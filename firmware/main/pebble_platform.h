@@ -27,6 +27,7 @@ bool pebble_config_provisioned(void);            /* Wi-Fi SSID set */
 uint32_t pebble_config_gen(void);                /* enrollment generation, 0 = not enrolled */
 void pebble_config_ids(char device_hex[33], char bridge_hex[33]); /* "" when not enrolled; either may be NULL */
 /* pebble.provision / BLE: Wi-Fi and bridge address only. On error, *err is a short message. */
+esp_err_t pebble_config_wifi(const cJSON *obj, const char **err);
 esp_err_t pebble_config_provision(const cJSON *obj, const char **err);
 /* pebble.enroll: validates and commits the complete record in one NVS write. *same = idempotent retry. */
 esp_err_t pebble_config_enroll(const cJSON *obj, bool *same, const char **err);
