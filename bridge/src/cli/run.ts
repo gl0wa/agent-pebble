@@ -1,5 +1,6 @@
 import { watch } from "node:fs";
 import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { CODEX_QUOTA_SOURCE, codexCommands, CodexQuotaSource } from "../adapters/codex-quota.js";
 import { ReplayAdapter } from "../adapters/replay.js";
@@ -16,6 +17,7 @@ import { notifyDeviceAction } from "../device/action-notification.js";
 import { LocalControl } from "../device/control.js";
 import { storeCrash } from "../device/crashes.js";
 import { LEGACY_ID, type DeviceRegistry } from "../device/registry.js";
+import { gatewayBind } from "../device/gateway.js";
 import { DeviceServer } from "../device/server.js";
 import { LocalSpeech } from "../voice/audio.js";
 import { Companion, readCompanionConfig } from "../voice/companion.js";
@@ -42,12 +44,14 @@ interface RunningEnvironment {
 export async function run(dir: string, registry: DeviceRegistry, args: string[], warn: (message: string) => void): Promise<void> {
   const { values } = parseArgs({ args, options: {
     mock: { type: "string" }, loop: { type: "boolean" }, "t3-url": { type: "string" },
-    listen: { type: "string" }, port: { type: "string" }, "no-mdns": { type: "boolean" },
+    "gateway-listen": { type: "string" }, listen: { type: "string" }, port: { type: "string" }, "no-mdns": { type: "boolean" },
     "legacy-v1": { type: "boolean" }, "legacy-device": { type: "string", multiple: true },
   } });
   if ((values.loop && !values.mock) || (values.mock && values["t3-url"])) {
     throw new CliError("Use --loop with --mock, or run with --t3-url for a T3 environment");
   }
+  const gateway = values["gateway-listen"] ?? process.env.PEBBLE_GATEWAY_LISTEN;
+  if (gateway !== undefined && gateway !== "tailscale") gatewayBind(gateway);
   const legacy = new Set(values["legacy-device"]);
   if (Boolean(values["legacy-v1"]) !== Boolean(legacy.size) || [...legacy].some((id) => !LEGACY_ID.test(id))) {
     throw new CliError("Use --legacy-v1 with an explicit --legacy-device pebble-xxxx allowlist");
@@ -276,12 +280,30 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
     refreshLineage();
     refreshCredentials();
   };
+  let gatewayJob: Promise<void> | undefined;
   let watcher: ReturnType<typeof watch> | undefined;
   let timer: NodeJS.Timeout | undefined;
   let reloadTimer: NodeJS.Timeout | undefined;
   try {
     await control.start();
     const bound = await server.start({ host: values.listen, port, advertise: !values["no-mdns"] });
+    if (gateway !== undefined) {
+      // VPN interfaces may come up well after login. Keep LAN service available.
+      gatewayJob = (async () => {
+        let warned = false;
+        while (!controller.signal.aborted) {
+          try {
+            await server.startGateway(gatewayBind(gateway));
+            process.stdout.write("Private v2 gateway listener active on port 8790\n");
+            return;
+          } catch {
+            if (!warned) warn("Private gateway unavailable. Check VPN address and TCP 8790. Retrying in 15 seconds.");
+            warned = true;
+            await delay(15_000, undefined, { signal: controller.signal }).catch(() => {});
+          }
+        }
+      })();
+    }
     const stopped = controller.signal.aborted ? Promise.resolve() : new Promise<void>((resolve) =>
       controller.signal.addEventListener("abort", () => resolve(), { once: true }));
     watcher = watch(dir, (_event, name) => {
@@ -314,6 +336,7 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
     clearTimeout(timer);
     clearTimeout(reloadTimer);
     controller.abort();
+    await gatewayJob;
     codexStop?.abort();
     active.forEach(({ stop }) => stop.abort());
     await Promise.allSettled([standaloneUpdate.then(() => standalone.close()), control.close(), server.close(), ...jobs]);

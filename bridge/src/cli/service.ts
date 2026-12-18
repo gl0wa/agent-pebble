@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { CliError, prepareConfig, stableNodePath, writePrivateFile } from "../config.js";
+import { gatewayBind } from "../device/gateway.js";
 
 const LABEL = "dev.agentpebble.bridge";
 const UNIT = LABEL + ".service";
@@ -71,10 +72,12 @@ function invoke(executable: string, args: string[], output = false): void {
 }
 
 export function serviceCommand(dir: string, [command, ...args]: string[]): void {
-  const { values } = parseArgs({ args, options: { "dry-run": { type: "boolean" } } });
+  const { values } = parseArgs({ args, options: { "gateway-listen": { type: "string" }, "dry-run": { type: "boolean" } } });
   if (!command || !["install", "uninstall", "status", "logs"].includes(command)) {
     throw new CliError("Use pebble service install|uninstall|status|logs [--dry-run]");
   }
+  const gateway = values["gateway-listen"];
+  if (gateway !== undefined && command !== "install") throw new CliError("--gateway-listen requires service install");
   const mac = process.platform === "darwin";
   if (!mac && process.platform !== "linux") throw new CliError("Service management requires macOS or Linux");
   const log = join(homedir(), "Library/Logs/AgentPebble");
@@ -89,6 +92,7 @@ export function serviceCommand(dir: string, [command, ...args]: string[]): void 
     const script = existsSync(entrypoint) ? realpathSync(entrypoint) : entrypoint;
     const environment: [string, string][] = Object.entries({
       XDG_CONFIG_HOME: dirname(dir),
+      PEBBLE_GATEWAY_LISTEN: gateway === undefined ? undefined : gatewayBind(gateway),
       PEBBLE_T3_TOKEN_FILE: process.env.PEBBLE_T3_TOKEN_FILE,
     }).flatMap(([key, value]) => value ? [[key, value]] : []);
     const contents = unitFile(mac, node, script, environment, log);

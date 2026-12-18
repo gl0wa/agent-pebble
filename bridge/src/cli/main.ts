@@ -20,7 +20,10 @@ import { voiceCommand } from "./voice.js";
 const usage = `Usage
   pebble run [--t3-url <url> | --mock <fixture.jsonl> [--loop]]
              [--listen <host>] [--port <number>] [--no-mdns]
+             [--gateway-listen tailscale|private-ip|127.0.0.1]
              [--legacy-v1 --legacy-device <pebble-xxxx> ...]
+  pebble gateway (--tailscale <peer> | --wireguard <private-ip> | --ssh)
+                 [--listen <ipv4>] [--port <number>] [--public]
   pebble t3-login [--operate]
   pebble voice setup | test <wav> [--mode <mode>] [--focused [--free-text]]
   pebble ui [--port <number>] [--print-url]
@@ -28,7 +31,7 @@ const usage = `Usage
   pebble env add <id> --url <url> [--token-file <path>] | remove <id> | list
   pebble env pair <id> --url <url> [--scope read|operate] [--name <name>] [--code-file <path>]
   pebble env import-linked [--operate]
-  pebble service install|uninstall|status|logs [--dry-run]
+  pebble service install|uninstall|status|logs [--dry-run] [--gateway-listen <address>] (install only)
   pebble adapters install|uninstall claude|codex [--dry-run]
   pebble hook claude|codex|muse
   pebble devices [grant|revoke <device-id> voice|respond]
@@ -59,6 +62,7 @@ async function main([command, ...args]: string[]): Promise<void> {
     process.stdout.write(usage + "\n");
     return;
   }
+  if (command === "gateway") return (await import("./gateway.js")).gatewayCommand(args);
   const dir = configDir();
   const registry = new DeviceRegistry(dir);
   switch (command) {
