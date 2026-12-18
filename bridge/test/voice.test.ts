@@ -341,15 +341,21 @@ it("expires recordings after five idle seconds and caps active recordings at thi
   expect(demo.dispatch).not.toHaveBeenCalled();
 });
 
-it("bounds PCM playback and paces every chunk by its duration", async () => {
+it("prefills 640 ms, recovers from timer jitter and ends immediately after the final frame", async () => {
+  let elapsed = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
   const frames: (VoiceFrame | Buffer)[] = [];
-  const wait = vi.fn().mockResolvedValue(undefined);
+  const wait = vi.fn(async (ms: number) => {
+    expect(frames.length).toBeGreaterThanOrEqual(6);
+    elapsed += ms + (elapsed === 0 ? 50 : 0);
+  });
   await streamSpeech(Buffer.alloc(PLAYBACK_BYTES + 2), (frame) => Boolean(frames.push(frame)), new AbortController().signal, wait);
   const chunks = frames.filter(Buffer.isBuffer);
   expect(chunks.every((chunk) => chunk.length > 0 && chunk.length <= AUDIO_FRAME_BYTES)).toBe(true);
   expect(Buffer.concat(chunks)).toHaveLength(PLAYBACK_BYTES);
-  expect(wait.mock.calls.map(([ms]) => ms)).toEqual(chunks.map((chunk) => chunk.length / 32));
-  expect(wait.mock.calls.reduce((sum, [ms]) => sum + ms, 0)).toBe(20_000);
+  clock.mockRestore();
+  expect(wait.mock.calls.slice(0, 2)).toEqual([[128, expect.any(AbortSignal)], [78, expect.any(AbortSignal)]]);
+  expect(elapsed).toBe(20_000 - 640);
   expect(frames[0]).toMatchObject({ t: "audio.start", rate: 16_000 });
   expect(frames.at(-1)).toEqual({ t: "audio.end", id: (frames[0] as { id: string }).id });
 });
