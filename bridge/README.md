@@ -412,3 +412,11 @@ submits it. Set `voice.enabled` to `false` to disable the feature.
 - **Logs stay quiet.** The command waits for new `log` frames from the selected device.
 
 The phase rules adapt T3 Code v0.1.12 source at commit `ca81b7b97a1c4b91e5ac25768d0f6629f37732fd`. See the included [T3 Code MIT license](LICENSE.t3code).
+
+## Proactive review
+
+Run `bin/pebble brief` for current counts and suggested next steps over the private local control socket. It works independently of reminders. The brief covers the bridge's projected task snapshot, recent failures within an hour, offline sources and fresh quota readings at 90% or above. It excludes task text and identifiers. An offline source makes coverage incomplete.
+
+Use `bin/pebble brief on` to opt in on this host and `bin/pebble brief off` to stop. No service restart is needed on an updated bridge. This setting lives in a private file alongside bridge configuration. The production bridge samples every five minutes. It can send an informational reminder to connected devices after the same blocking request remains visible for 15 minutes. It skips snoozed, quiet, child, expired and offline work. It checks notification preferences and local quiet hours, and only reminds between 08:00 and 20:00 host time. Ordinary task notifications are independent.
+
+Each continuously observed request gets one reminder, with an overall one-hour cooldown. The observation history is in memory. Restarting the process, turning review off for a full tick, or a request disappearing can start a new observation period. No email, calendar, external model or hosted account is needed. A separate scheduled agent can use the command before preparing work. The [owner brief](../docs/product/owner-brief.md) explains the product direction.

@@ -147,3 +147,22 @@ checks a signature computed with a random per-install key stored as `<configDir>
 `0600`. The receiver validates each event, limits bodies to 2 KiB, and rate-limits signed events to
 40 per second with a burst of 120. Session state lives in memory and is rebuilt from incoming hooks
 after a daemon restart.
+
+## Give Meta Muse the product brief
+
+The [owner brief](product/owner-brief.md) is a self-contained prompt with the product direction and an independent review request. For a chat session, paste only that file. For Muse Code, run the following from the repository root. This stages only the committed brief in a temporary workspace. Review it before selecting Meta.
+
+```sh
+review=$(mktemp -d)
+git show HEAD:docs/product/owner-brief.md > "$review/brief.md"
+cat "$review/brief.md"
+(cd "$review" && muse exec --provider echo --no-session-log --disable-web-tools --prompt-file brief.md)
+```
+
+With a configured Meta login, this separate command sends the prompt to Meta and may consume provider allowance.
+
+```sh
+(cd "$review" && muse exec --provider meta --no-session-log --disable-web-tools --prompt-file brief.md)
+```
+
+Keep normal sandbox and approval settings. Decline additional tool access for this review. Disabling local session logs does not control provider retention. Do not attach raw correspondence, account exports, local configuration or the whole checkout. The optional JSON event observer described above tracks execution state. It does not transfer conversation history.
