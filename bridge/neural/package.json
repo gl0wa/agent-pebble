@@ -1,0 +1,10 @@
+{
+  "name": "agentpebble-local-speech",
+  "private": true,
+  "type": "module",
+  "scripts": { "setup": "node worker.mjs --setup" },
+  "dependencies": {
+    "@huggingface/transformers": "3.8.1",
+    "kokoro-js": "1.2.1"
+  }
+}

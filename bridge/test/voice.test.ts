@@ -96,7 +96,9 @@ it("builds deterministic answers from task and quota state", () => {
 });
 
 it("validates opt-in settings and English model language", () => {
-  expect(validateConfig({}).voice).toEqual({ enabled: false, model: "base.en", language: "en" });
+  expect(validateConfig({}).voice).toEqual({ enabled: false, model: "base.en", language: "en", speaker: "system" });
+  expect(validateConfig({ voice: { speaker: "af_heart" } }).voice.speaker).toBe("af_heart");
+  expect(() => validateConfig({ voice: { speaker: "other" } })).toThrow(/voice.speaker/u);
   expect(validateConfig({ voice: { enabled: true, model: "base", language: "auto" } }).voice.enabled).toBe(true);
   expect(() => validateConfig({ voice: { model: "../recording" } })).toThrow(/voice.model/u);
   expect(() => validateConfig({ voice: { language: "nl" } })).toThrow(/voice.language/u);
@@ -341,15 +343,21 @@ it("expires recordings after five idle seconds and caps active recordings at thi
   expect(demo.dispatch).not.toHaveBeenCalled();
 });
 
-it("bounds PCM playback and paces every chunk by its duration", async () => {
+it("prefills 640 ms, recovers from timer jitter and ends immediately after the final frame", async () => {
+  let elapsed = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
   const frames: (VoiceFrame | Buffer)[] = [];
-  const wait = vi.fn().mockResolvedValue(undefined);
+  const wait = vi.fn(async (ms: number) => {
+    expect(frames.length).toBeGreaterThanOrEqual(6);
+    elapsed += ms + (elapsed === 0 ? 50 : 0);
+  });
   await streamSpeech(Buffer.alloc(PLAYBACK_BYTES + 2), (frame) => Boolean(frames.push(frame)), new AbortController().signal, wait);
   const chunks = frames.filter(Buffer.isBuffer);
   expect(chunks.every((chunk) => chunk.length > 0 && chunk.length <= AUDIO_FRAME_BYTES)).toBe(true);
   expect(Buffer.concat(chunks)).toHaveLength(PLAYBACK_BYTES);
-  expect(wait.mock.calls.map(([ms]) => ms)).toEqual(chunks.map((chunk) => chunk.length / 32));
-  expect(wait.mock.calls.reduce((sum, [ms]) => sum + ms, 0)).toBe(20_000);
+  clock.mockRestore();
+  expect(wait.mock.calls.slice(0, 2)).toEqual([[128, expect.any(AbortSignal)], [78, expect.any(AbortSignal)]]);
+  expect(elapsed).toBe(20_000 - 640);
   expect(frames[0]).toMatchObject({ t: "audio.start", rate: 16_000 });
   expect(frames.at(-1)).toEqual({ t: "audio.end", id: (frames[0] as { id: string }).id });
 });
@@ -364,4 +372,13 @@ it("shows a clipped transcript without offering to dispatch it", async () => {
   expect(demo.frames[0]).toMatchObject({ t: "voice.transcript", actions: [], offer: undefined });
   expect(demo.frames[1]).toMatchObject({ t: "voice.result", ok: false, error: "transcript too long" });
   expect(demo.dispatch).not.toHaveBeenCalled();
+});
+
+it("cancels a buffered reply without sending a frame after cancellation", async () => {
+  const controller = new AbortController();
+  const frames: (VoiceFrame | Buffer)[] = [];
+  await streamSpeech(Buffer.alloc(PLAYBACK_BYTES), frame => Boolean(frames.push(frame)), controller.signal,
+    async () => controller.abort());
+  expect(frames.filter(Buffer.isBuffer)).toHaveLength(5);
+  expect(frames.at(-1)).toMatchObject({ t: "audio.end" });
 });

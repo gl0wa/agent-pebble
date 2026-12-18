@@ -51,6 +51,7 @@ export class T3Adapter implements OrchestratorAdapter {
   private readonly voiceProjectRows = new Map<string, T3VoiceProject>();
   private voiceSettings = voiceDefaults(undefined);
   private voiceProvider?: ModelSelection;
+  private readonly voiceCatalog = new Map<string, Set<string>>();
   private readonly threads = new Map<string, ThreadShell>();
   private readonly subagents = new Map<string, Map<string, Subagent>>();
   private watched = new Set<string>();
@@ -176,6 +177,12 @@ export class T3Adapter implements OrchestratorAdapter {
             unavailable = "no default model available";
             return;
           }
+          const selected = launch.payload.modelSelection;
+          const catalog = this.voiceCatalog.get(selected.instanceId);
+          if (catalog && !catalog.has(selected.model)) {
+            unavailable = "Model unavailable. Change the T3 default.";
+            return;
+          }
           resultText = `Started a thread in ${project.name}.`;
           return launch;
         }
@@ -231,7 +238,7 @@ export class T3Adapter implements OrchestratorAdapter {
     return { key: opaqueId("q", requestKey, question.id, question.context), requestKey, requestId: request.id, questionId: question.id };
   }
 
-  private voiceLaunch(project: T3VoiceProject, text: string): OperateRequest | undefined {
+  private voiceLaunch(project: T3VoiceProject, text: string): Extract<OperateRequest, { tag: "orchestration.launchThread" }> | undefined {
     const { model, mode, overrides, folded } = this.voiceSettings;
     const override = overrides.get(project.id);
     const configured = override?.model !== undefined ? override.model
@@ -345,6 +352,8 @@ export class T3Adapter implements OrchestratorAdapter {
           this.threads.clear();
           this.subagents.clear();
           this.providers.clear();
+          this.voiceCatalog.clear();
+          this.voiceProvider = undefined;
           this.answered.clear();
           emit({ kind: "snapshot", tasks: [], quotas: [] });
         }
@@ -515,8 +524,20 @@ export class T3Adapter implements OrchestratorAdapter {
         : undefined;
       if (!Array.isArray(raw)) continue;
       this.voiceProvider = raw.map(providerVoiceDefault).find((selection) => selection !== undefined);
+      if (item.type === "snapshot") this.voiceCatalog.clear();
       this.providers.clear();
       for (const value of raw) {
+        const { instanceId, models, enabled, installed, availability, status } = record(value);
+        const slugs = array(models).map(model => string(record(model).slug)).filter(Boolean);
+        if (typeof instanceId === "string") {
+          if (enabled === false || installed === false || availability === "unavailable" || status === "error") {
+            this.voiceCatalog.set(instanceId, new Set());
+          } else if (slugs.length) {
+            this.voiceCatalog.set(instanceId, new Set(slugs));
+          } else if (this.voiceCatalog.get(instanceId)?.size === 0) {
+            this.voiceCatalog.delete(instanceId);
+          }
+        }
         const provider = readProvider(value);
         if (provider) this.providers.set(provider.instance, provider);
       }

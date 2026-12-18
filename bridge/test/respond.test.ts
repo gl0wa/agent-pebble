@@ -29,7 +29,7 @@ const projects = [
   })),
 ];
 
-async function fixture(config: { enabled?: boolean; token?: string; reject?: boolean; voice?: string; respond?: boolean; grants?: DeviceGrant[] } = {}) {
+async function fixture(config: { models?: string[]; enabled?: boolean; token?: string; reject?: boolean; voice?: string; respond?: boolean; grants?: DeviceGrant[] } = {}) {
   const options = { enabled: true, token: OPERATE as string | undefined, reject: false, ...config };
   const tickets = new Map<string, string>();
   const credentials: [string, string][] = [];
@@ -81,7 +81,9 @@ async function fixture(config: { enabled?: boolean; token?: string; reject?: boo
         shell = send;
         send({ kind: "snapshot", snapshot: { snapshotSequence: sequence, threads: [thread()], projects } }, { kind: "synchronized" });
       } else if (rpc.tag === "subscribeServerConfig") {
-        send({ type: "snapshot", config: { settings: { defaultRuntimeMode: "approval-required" }, providers: [] } });
+        send({ type: "snapshot", config: { settings: { defaultRuntimeMode: "approval-required" }, providers: config.models
+          ? [{ instanceId: "instance-example", enabled: true, models: config.models.map(slug => ({ slug })) }]
+          : [] } });
       } else if (rpc.tag === "orchestration.subscribeThread") {
         detail = send;
         send({ kind: "snapshot", projection: { runtimeRequests: pending ? [runtime(pending)] : [],
@@ -541,4 +543,20 @@ it("redacts sensitive scope before projection and leaves incomplete context read
   } finally {
     await demo.close();
   }
+});
+
+it("keeps unavailable voice models from creating failed threads or switching models", async () => {
+  const demo = await fixture({ voice: "Start the project tests.", models: ["other-model"] });
+  try {
+    await vi.waitFor(() => expect(demo.canAct()).toBe(true));
+    demo.voiceRequest("v_missing", "new", demo.current()!.id);
+    await vi.waitFor(() => expect(demo.voiceFrames[0]?.t).toBe("voice.transcript"));
+    const offer = demo.voiceFrames[0];
+    if (offer?.t !== "voice.transcript") throw new Error("Missing offer");
+    demo.voiceConfirm("v_missing", "start", offer.projects![0]!.id);
+    await vi.waitFor(() => expect(demo.voiceFrames[1]).toMatchObject({
+      t: "voice.result", ok: false, error: "Model unavailable. Change the T3 default.",
+    }));
+    expect(demo.calls.some(call => call.tag === "orchestration.launchThread")).toBe(false);
+  } finally { await demo.close(); }
 });

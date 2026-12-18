@@ -18,7 +18,7 @@ import { LocalControl } from "../device/control.js";
 import { storeCrash } from "../device/crashes.js";
 import { LEGACY_ID, type DeviceRegistry } from "../device/registry.js";
 import { DeviceServer } from "../device/server.js";
-import { LocalSpeech } from "../voice/audio.js";
+import { SelectedSpeech } from "../voice/neural.js";
 import { VoiceSessions } from "../voice/session.js";
 import { Whisper } from "../voice/whisper.js";
 
@@ -111,7 +111,7 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
       return allowed() ? target.adapter.dispatchVoice(action, text, allowed, signal)
         : Promise.resolve({ error: "disabled" });
     },
-  }, new LocalSpeech(), warn, notifyDeviceAction);
+  }, new SelectedSpeech(() => config.voice.speaker), warn, notifyDeviceAction);
   let voiceKey: string | undefined;
   const configureVoice = () => {
     const key = enabled("voice") ? JSON.stringify(config.voice) : undefined;
