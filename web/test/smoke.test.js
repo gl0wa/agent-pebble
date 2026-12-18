@@ -52,6 +52,11 @@ function mockSerial() {
             ip: connected ? "192.0.2.12" : null,
             bridge: "auto",
           }) + "\r\n");
+        } else if (line.startsWith("pebble.wifi ")) {
+          const settings = JSON.parse(line.slice("pebble.wifi ".length));
+          state.settingsMatch = settings.action === mode && settings.wifi_ssid === "Travel" &&
+            !("bridge" in settings) && (mode === "add" ? settings.wifi_pass === "example" : !("wifi_pass" in settings));
+          emit("PEBBLE_OK {}\n");
         } else if (line.startsWith("pebble.provision ")) {
           const settings = JSON.parse(line.slice("pebble.provision ".length));
           const { wifi_ssid, wifi_pass, bridge } = settings;
@@ -230,6 +235,25 @@ test("headless Chrome Wi-Fi setup using only mocked Web Serial", { timeout: 60_0
           assert.equal(await text("device-wifi"), "Connecting");
         }
         await snapshot("wifi-" + mode);
+      });
+    }
+    for (const action of ["add", "remove"]) {
+      await t.test(action + " a network without changing enrollment", async () => {
+        await openPort(action);
+        await evaluate(`{
+          const mode = document.querySelector("#wifi-mode");
+          mode.value = "${action}";
+          mode.dispatchEvent(new Event("change"));
+          window.confirm = () => true;
+          document.querySelector("#wifi-ssid").value = "Travel";
+          if (mode.value === "add") document.querySelector("#wifi-password").value = "example";
+          document.querySelector("#wifi-form").requestSubmit();
+        }`);
+        await waitForStatus(action === "add" ? "Network saved." : "Network removed.");
+        await waitFor(() => evaluate("serialMock.closed === 1"));
+        assert.equal(await evaluate("serialMock.settingsMatch"), true);
+        assert.equal(await evaluate('document.querySelector("#wifi-password").value'), "");
+        assert.equal(await evaluate('document.querySelector("#wifi-next").hidden'), true);
       });
     }
     await t.test("page hide closes the port", async () => {

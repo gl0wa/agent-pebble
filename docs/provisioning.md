@@ -23,6 +23,10 @@ or supply the Wi-Fi options to `pebble enroll`. See the [bridge commands](../bri
 
 ## Home and hotspot
 
+On firmware 0.3.5 or later, use **Network setup** in the browser to add a hotspot or remove a
+network by its exact name. Saved networks share the same bridge. See [roaming](roaming.md) for
+an optional hosted fallback and advice on captive portals.
+
 An upgrade keeps the existing network as primary, along with enrollment and the bridge address.
 With the device plugged in, run these commands from `bridge/` using your own port and SSID.
 The first command adds the hotspot. Use the second only to remove it later.
