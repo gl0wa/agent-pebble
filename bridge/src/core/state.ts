@@ -65,6 +65,19 @@ export class StateStore {
     return [...tasks.values()];
   }
 
+  briefTasks(now: number): Task[] {
+    const online = new Set(this.current.envs.filter(env => env.online).map(env => env.id));
+    const latest = new Map<string, TaskObservation>();
+    for (const source of this.sources.values()) {
+      for (const [id, entry] of source.tasks) latest.set(id, entry);
+    }
+    return this.current.tasks.filter(task => {
+      const entry = latest.get(task.id);
+      return entry && online.has(task.env) && !entry.snoozed && !entry.quiet &&
+        !entry.child && !task.parent && (entry.expiresAt === undefined || entry.expiresAt > now);
+    });
+  }
+
   remove(source: string): BridgeFrame[] {
     this.sources.delete(source);
     return this.refresh();

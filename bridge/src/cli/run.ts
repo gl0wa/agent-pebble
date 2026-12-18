@@ -9,6 +9,7 @@ import { credentialReader } from "../adapters/t3/auth.js";
 import { CliError, prepareConfig, readPrivateTokenFile, t3TokenPath } from "../config.js";
 import { readConfig, settingsForDevice } from "../core/config.js";
 import type { EnvironmentConfig } from "../core/config.js";
+import { startBrief } from "../core/brief.js";
 import { truncate } from "../core/limits.js";
 import { DEVICE_PORT } from "../core/protocol.js";
 import { StateStore } from "../core/state.js";
@@ -134,6 +135,8 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
     },
   });
   const control = new LocalControl(dir, state, server);
+  const review = values.mock ? undefined : startBrief(dir, state, () => configValid ? config : undefined,
+    () => server.devices().some(device => device.connected), notice => server.publish([notice]), warn);
   const publish = (source: string, event: Parameters<StateStore["apply"]>[1]) => server.publish(state.apply(source, event));
   const standalone = new StandaloneHooks(dir, publish, (source) => server.publish(state.remove(source)));
   let standaloneUpdate = Promise.resolve();
@@ -290,6 +293,7 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
     watcher?.close();
     clearTimeout(timer);
     clearTimeout(reloadTimer);
+    clearInterval(review);
     controller.abort();
     codexStop?.abort();
     active.forEach(({ stop }) => stop.abort());
