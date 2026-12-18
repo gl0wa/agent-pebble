@@ -297,9 +297,8 @@ direction only adapts while the device is still, which ignores taps, typing and 
 most one per 3 s and call `pebble_app_on_wake(PEBBLE_WAKE_PICKUP)` on the LVGL thread.
 
 **Waveshare power controls**
-- Press PWR while the screen is lit to lock it immediately. Touch, pickup and incoming alerts leave
-  the screen dark. The bridge stays connected and sound follows your usual notification settings.
-- Press PWR with the screen off to wake it. Holding BOOT also unlocks it for push-to-talk.
+- Tap PWR to wake and speak. Pause or tap again to finish. When voice is unavailable, PWR toggles lock and wake.
+- Tap BOOT to lock or wake. Hold BOOT for push-to-talk. Touch, pickup and alerts leave a locked screen dark.
 - Hold PWR for about six seconds for hardware power-off. The bridge disconnects. Use PWR to start
   the board again. The AXP2101 handles the long hold even when the screen is locked.
 

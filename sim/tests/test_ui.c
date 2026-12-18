@@ -569,6 +569,52 @@ static void talk(int which, uint32_t ms, int32_t dx)
     CHECK(!hal_sim_mic_on());
 }
 
+static void test_speak(void)
+{
+    boot("round466", true, true);
+    CHECK(!pebble_app_on_speak());
+    rx(HELLO_VOICE);
+    rx("{\"t\":\"state\",\"tasks\":[]}");
+    hal_sim_set_mic_level(14);
+    pebble_app_on_button();
+    CHECK(g_pa.screen_locked);
+    CHECK(pebble_app_on_speak());
+    CHECK(hal_sim_mic_on() && !g_pa.screen_locked);
+    run(350);
+    hal_sim_set_mic_level(66);
+    run(450);
+    hal_sim_set_mic_level(16);
+    run(400);
+    CHECK(hal_sim_mic_on());
+    hal_sim_set_mic_level(52);
+    run(300);
+    hal_sim_set_mic_level(14);
+    run(800);
+    CHECK(!hal_sim_mic_on() && sent("voice.end") && !sent("voice.confirm"));
+    CHECK(pebble_app_debug_voice_state() == PA_V_THINK);
+    rx("{\"t\":\"voice.reply\",\"id\":\"v_1\",\"text\":\"All quiet.\"}");
+    hal_sim_tx_log_clear();
+    CHECK(pebble_app_on_speak());
+    run(600);
+    CHECK(pebble_app_on_speak());
+    CHECK(!hal_sim_mic_on() && sent("voice.end"));
+    pa_voice_cancel();
+    hal_sim_tx_log_clear();
+    CHECK(pebble_app_on_speak());
+    run(5800);
+    CHECK(!hal_sim_mic_on() && sent("voice.cancel") && !sent("voice.end"));
+    CHECK(pebble_app_debug_voice_state() == PA_V_ERR);
+    hal_sim_tx_log_clear();
+    CHECK(pebble_app_on_speak());
+    run(500);
+    press_at(233, 245, 100);
+    CHECK(!hal_sim_mic_on() && sent("voice.cancel") && !sent("voice.end"));
+    CHECK(pebble_app_on_speak());
+    pebble_app_on_connection(PEBBLE_CONN_NO_WIFI, NULL);
+    CHECK(!hal_sim_mic_on());
+    shutdown();
+}
+
 static void test_voice(const char *board)
 {
     int32_t x, y;
@@ -837,6 +883,7 @@ int main(void)
     test_battery("rect320x240");
     test_provisioning("round466");
     test_provisioning("rect320x240");
+    test_speak();
     test_voice("round466");
     test_voice("rect320x240");
     printf("%d checks, %d failed\n", s_checks, s_fail);

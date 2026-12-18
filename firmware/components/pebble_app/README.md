@@ -45,7 +45,7 @@ through `include/pebble_app.h` and `include/pebble_hal.h`.
   LVGL's `lv_display_get_inactive_time()`, so touch must be registered as an LVGL input device.
   After an automatic screen timeout the full UI can be woken by touch, the button, new attention or failure
   events, a shown notification, and `pebble_app_on_wake(PEBBLE_WAKE_PICKUP)` from the IMU (ignored when
-  the `pickup_wake` setting is off). A short PWR press locks a lit screen until PWR or BOOT is pressed.
+  the `pickup_wake` setting is off). Tap BOOT to lock or wake on Waveshare.
   Battery operation caps brightness at 35% and enabled dim/off delays at 20/60 seconds.
 - **Sound.** Cues go through `hal->play_sound` and `hal->haptic`, never during quiet hours or when
   `sound` is off (haptics also follow the local `haptic` key). `hal->set_volume` (optional) receives
@@ -95,10 +95,12 @@ See `docs/provisioning.md`, "BLE provisioning".
 See `docs/protocol.md`, "Voice". Everything is hidden unless the bridge's `hello` carries `voice` (with `stt`),
 the HAL has `mic_capture`, and the device is connected.
 
-- **Mic buttons.** Home: at 3 o'clock next to the orb (rect: top right), mode `auto` without a task (the bridge
+- **Speak controls.** Home uses a lower-center waveform pill (rect: top right), mode `auto` without a task (the bridge
   picks `status` or `new`); shown when `actions` has `status` or `new`. Task detail: in the content column just
   above the subagents, mode `auto` with the task (`reply` or `answer`); shown when `actions` has `reply` or
   `answer`, and hidden while the request has answer buttons.
+- **One press.** `pebble_app_on_speak()` starts hands-free capture. Pause or press again to finish,
+  or tap the center disc to cancel. The existing voice session still handles confirmations.
 - **Push-to-talk.** Press and hold: `voice.start` (`id` `v_<n>`), `hal->mic_capture(true)`, a full-screen view with
   a VU ring and halo from `hal->mic_level` (33 ms), a timer (amber in the last 5 s) and "Release to send / Slide
   away to cancel". Release: `mic_capture(false)` then `voice.end`. Sliding more than 110 px (rect 70 px) from the

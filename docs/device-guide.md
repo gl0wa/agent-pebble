@@ -70,30 +70,34 @@ The bridge needs **device responses** enabled, the device's **Respond** grant, a
 
 Enable **Local voice** on the bridge, install its speech model, and reconnect the device. Recording and transcription use the microphone on the device and Whisper on the bridge computer. [Voice setup and permissions](../bridge/README.md#voice)
 
-| What you want to do | Where to start | What happens on release |
+**Press once to speak.** With USB-C facing down, tap the upper-right **PWR** key at 2:30. Wait for the listening screen, speak, then pause for about 0.65 seconds. In a noisy room, press again to finish. Tap the center microphone to cancel. Listening stops after 5.5 seconds without speech or 30 seconds in total.
+
+For hold-to-talk, hold the teal **Speak** control or the lower-right **BOOT** key and release to finish. Slide off the touch control before releasing to cancel.
+
+| What you want to do | Where to start | What happens next |
 |---|---|---|
-| Ask “What needs me?” or “How much Claude quota is left?” | Hold the Home mic or the Waveshare **BOOT** key on Home. | The bridge answers from its status data. The reply appears on screen and can be spoken aloud. |
-| Reply to a thread or answer a pending free-text question | Open the target task, then hold its mic or **BOOT**. | Read the transcript and target. Hold the action for about 0.6 seconds to send it, or cancel. |
+| Ask “What needs me?” or “How much Claude quota is left?” | Press **PWR** on Home. | The bridge answers from its status data. The reply appears on screen and can be spoken aloud. |
+| Reply to a thread or answer a pending free-text question | Open the target task, then press **PWR**. | Read the transcript and target. Hold the action for about 0.6 seconds to send it, or cancel. |
 | Start a new thread | From Home, say “New task” followed by the prompt. | Review the transcript, select the project, and hold for about 0.6 seconds to confirm. |
 
-| Hold while speaking | Review before sending | Choose the project |
+| Press once and speak | Review before sending | Choose the project |
 |---|---|---|
-| <img src="../sim/ref/round466/voice_recording.png" width="212" alt="Microphone level and recording timer"> | <img src="../sim/ref/round466/voice_card_reply.png" width="212" alt="Transcribed reply awaiting confirmation"> | <img src="../sim/ref/round466/voice_new_card.png" width="212" alt="New task transcript and project selector"> |
+| <img src="../sim/ref/round466/voice_speak_key.png" width="212" alt="Microphone level and recording timer"> | <img src="../sim/ref/round466/voice_card_reply.png" width="212" alt="Transcribed reply awaiting confirmation"> | <img src="../sim/ref/round466/voice_new_card.png" width="212" alt="New task transcript and project selector"> |
 
-Release the mic to finish recording. With the on-screen mic, slide away and release to cancel. A recording ends automatically at 30 seconds. On Waveshare, pressing PWR to lock during a recording cancels capture. Spoken status works with display access when voice is enabled. Sending text to T3 also requires the device's **Voice** grant and the target environment's operate credential. Quiet hours, muted sound, or zero volume give a text-only status reply.
+Spoken status works with display access when voice is enabled. Sending text to T3 also requires the device's **Voice** grant and the target environment's operate credential. Quiet hours, muted sound, or zero volume give a text-only status reply.
 
 ## Display, battery and buttons
 
 | Waveshare control | When to use it |
 |---|---|
-| Short-press **PWR** with the screen lit | Lock the display immediately. Touch, pickup, and alerts leave it dark. The bridge stays connected and sound follows your settings. |
-| Short-press **PWR** with the screen dark | Wake and unlock the display. |
+| Tap **PWR** | Wake and listen. When voice is unavailable, toggle lock and wake. |
+| Tap **BOOT** | Lock or wake the display. Touch, pickup and alerts leave a locked screen dark. |
 | Hold **BOOT** while the device is running | Wake or unlock and use hold-to-speak when voice is available. Release to finish recording. |
 | Hold **PWR** for about six seconds | Power the board off, including Wi-Fi. Use PWR to start it again. |
 
 **Automatic idle and quiet hours.** With the default desk settings the display dims after five minutes and turns off after thirty. Enable the ambient clock for a dim face with attention, running-task and quota indicators. Its position shifts gradually to reduce burn-in. Touch wakes the ambient face, and pickup can wake an automatically dimmed or sleeping Waveshare. A moon marks quiet hours. Routine completion and info cards stay silent and hidden, while attention and error cards can still appear silently.
 
-**On battery**, firmware caps brightness at 35% and enabled dim/off delays at 20/60 seconds. Shorter delays, lower brightness and disabled timers are respected. Attention can keep a dim display visible. Lock it with PWR whenever you want it dark. Plugging in restores the configured profile after the next power reading.
+**On battery**, firmware caps brightness at 35% and enabled dim/off delays at 20/60 seconds. Shorter delays, lower brightness and disabled timers are respected. Attention can keep a dim display visible. Lock it with a tap on BOOT whenever you want it dark. Plugging in restores the configured profile after the next power reading.
 
 | Ambient clock | Quiet hours | Charging |
 |---|---|---|

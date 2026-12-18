@@ -4,7 +4,7 @@
  *
  *   pebble_shot --scenario protocol/fixtures/busy.jsonl --t 4000 --out busy.png [--board rect320x240]
  *               [--page 1] [--detail first|<task id>] [--dismiss]
- *   shots.txt options: page=N detail=ID dismiss button act=MS hold=OPT:MS[@AT] kid=N wake press=X,Y:MS
+ *   shots.txt options: page=N detail=ID dismiss button speak act=MS hold=OPT:MS[@AT] kid=N wake press=X,Y:MS
  *                      batt=85|15|40c|100u|none|unknown
  *                      mic=0|1:MS (hold the Home / detail mic button)
  *   pebble_shot --shots sim/shots.txt [--check | --update] [--out-dir DIR] [--sheet sheet.png] [--only NAME]
@@ -42,7 +42,7 @@ typedef struct {
     int page;            /* -1 = leave */
     char detail[32];     /* "" = none, "first" or a task id */
     bool dismiss;
-    bool button;
+    bool button, speak;
     int32_t act_ms;      /* -1 = t_ms - 700 */
     int hold_opt;        /* -1 = none: press option button N for hold_ms */
     uint32_t hold_ms;
@@ -234,6 +234,9 @@ static int render(const shot_t *s_in, img_t *out, bool quiet)
                 }
             }
 
+            if (s->speak) {
+                pebble_app_on_speak();
+            }
             if (s->button) {
                 pebble_app_on_button();
             }
@@ -391,6 +394,8 @@ static bool parse_shot_line(char *line, shot_t *s)
             snprintf(s->detail, sizeof(s->detail), "%s", tok[i] + 7);
         } else if (strcmp(tok[i], "dismiss") == 0) {
             s->dismiss = true;
+        } else if (strcmp(tok[i], "speak") == 0) {
+            s->speak = true;
         } else if (strcmp(tok[i], "button") == 0) {
             s->button = true;
         } else if (strncmp(tok[i], "act=", 4) == 0) {

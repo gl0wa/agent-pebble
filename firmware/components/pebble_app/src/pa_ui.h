@@ -95,7 +95,9 @@ typedef struct {
     pa_resp_ui_t resp; /* hold-to-confirm for voice.confirm */
     uint8_t state;
     pa_vintent_t intent;
-    bool cancel_zone, audio_on, ptt_hw;
+    bool cancel_zone, audio_on, ptt_hw, hands_free, heard;
+    uint8_t noise;
+    uint32_t loud_since, last_loud;
     int8_t proj_sel;
     uint8_t level;
     int32_t secs;

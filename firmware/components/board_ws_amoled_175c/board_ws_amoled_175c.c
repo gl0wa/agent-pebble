@@ -33,7 +33,7 @@
 #define LCD_H           BSP_LCD_V_RES
 #define DRAW_BUF_LINES  32 /* even, so chunked areas stay even-aligned */
 #define POWER_POLL_MS   1000
-#define BUTTON_POLL_MS  100
+#define BUTTON_POLL_MS  40
 #define FLUSH_TIMEOUT_MS 200
 #define IMU_POLL_MS     40   /* 25 Hz */
 #define KV_REFRESH_MS   2000
@@ -212,14 +212,25 @@ static void power_poll(void)
 
 static void boot_key_timer_cb(lv_timer_t *t)
 {
-    static bool down, last;
+    static bool down, last, talking;
+    static uint32_t pressed_at;
     bool now = gpio_get_level(BOOT_KEY_GPIO) == 0;
     if (now == last && now != down) {
         down = now;
         ESP_LOGI(TAG, "BOOT key %s", down ? "down" : "up");
-        if (s_ptt_cb) {
-            s_ptt_cb(down);
+        if (down) {
+            pressed_at = lv_tick_get();
+        } else if (talking) {
+            s_ptt_cb(false);
+            talking = false;
+        } else if (s_button_cb) {
+            s_button_cb();
         }
+    }
+    /* A short lower-key press locks without opening the microphone. */
+    if (down && now && !talking && s_ptt_cb && lv_tick_elaps(pressed_at) >= 220) {
+        talking = true;
+        s_ptt_cb(true);
     }
     last = now;
 }
@@ -244,7 +255,7 @@ static void pmu_timer_cb(lv_timer_t *t)
     }
     if (axp2101_take_short_press()) {
         ESP_LOGI(TAG, "PWR key short press");
-        if (s_button_cb) {
+        if (!pebble_app_on_speak() && s_button_cb) {
             s_button_cb();
         }
     }
