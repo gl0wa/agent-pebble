@@ -227,7 +227,10 @@ export class VoiceSessions {
     if (!transcript) return this.fail(session, "no speech recognized");
     const text = truncate(transcript, TEXT_BYTES).trim();
 
-    if (session.mode === "auto" && this.companion?.enabled()) return this.converse(session, text);
+    // A direct Home status request is already answerable from live bridge state.
+    // Keep follow-ups, mixed requests and focused conversations with the companion.
+    const direct = !session.task && /^(?:status(?: update)?|what(?:'s| is) (?:running|active|waiting)|what needs (?:me|my attention)|anything (?:need me|waiting)|how many (?:tasks|agents) are running|how much (?:(?:claude|codex|muse) )?quota (?:is left|do i have left))[?.!]*$/iu.test(text);
+    if (session.mode === "auto" && !direct && this.companion?.enabled()) return this.converse(session, text);
 
     const task = session.task;
     const detailsReady = task && (session.mode === "auto" || session.mode === "answer") && this.backend.prepareTask
