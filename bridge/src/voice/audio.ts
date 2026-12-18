@@ -125,7 +125,7 @@ export async function readWav(path: string): Promise<{ pcm: Buffer; rate: number
   }
 }
 
-function playbackPcm({ pcm, rate }: { pcm: Buffer; rate: number }): Buffer {
+export function playbackPcm({ pcm, rate }: { pcm: Buffer; rate: number }): Buffer {
   if (rate === AUDIO_RATE) return pcm.subarray(0, PLAYBACK_BYTES);
   // eSpeak NG produces mono PCM at its own sample rate.
   const samples = pcm.length / 2;

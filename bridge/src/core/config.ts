@@ -2,6 +2,7 @@ import { isAbsolute, join } from "node:path";
 import { CliError, prepareConfig, readPrivateFile, writePrivateFile } from "../config.js";
 import { PROVIDERS, SOURCES } from "../adapters/standalone/events.js";
 import { parseT3Url } from "../adapters/t3/rpc.js";
+import { SPEAKERS, type Speaker } from "../voice/neural.js";
 import { WHISPER_MODELS } from "../voice/whisper.js";
 import type { WhisperModel } from "../voice/whisper.js";
 import { DEVICE_PORT, integer, NOTICE_KINDS, record } from "./protocol.js";
@@ -33,7 +34,7 @@ export interface BridgeConfig {
   device: Omit<DeviceSettings, "quiet_start" | "quiet_end"> & { quiet_start: string; quiet_end: string };
   notifications: Notice["kind"][];
   respond: { enabled: boolean };
-  voice: { enabled: boolean; model: WhisperModel; language: string };
+  voice: { enabled: boolean; model: WhisperModel; language: string; speaker: Speaker };
 }
 
 export const DEFAULT_ENVIRONMENT: EnvironmentConfig = { id: "t3", name: "T3 Code", kind: "t3" };
@@ -135,15 +136,16 @@ export function validateConfig(value: unknown): BridgeConfig {
   if (!Array.isArray(notifications) || notifications.some((kind) => !NOTICE_KINDS.includes(kind))) invalid("notifications");
   const { enabled = false } = object(raw.respond, ["enabled"], "respond");
   if (typeof enabled !== "boolean") invalid("respond.enabled");
-  const { enabled: voiceEnabled = false, model = "base.en", language = "en" } =
-    object(raw.voice, ["enabled", "model", "language"], "voice");
+  const { enabled: voiceEnabled = false, model = "base.en", language = "en", speaker = "system" } =
+    object(raw.voice, ["enabled", "model", "language", "speaker"], "voice");
+  if (!SPEAKERS.some(name => name === speaker)) invalid("voice.speaker");
   if (typeof voiceEnabled !== "boolean") invalid("voice.enabled");
   if (typeof model !== "string" || !Object.hasOwn(WHISPER_MODELS, model)) invalid("voice.model");
   if (typeof language !== "string" || !/^(?:[a-z]{2,3}|auto)$/u.test(language) ||
       (model.endsWith(".en") && language !== "en")) invalid("voice.language");
   return {
     environments, adapters, quotas: { codexAppServer }, device, notifications: [...new Set(notifications)], respond: { enabled },
-    voice: { enabled: voiceEnabled, model: model as WhisperModel, language },
+    voice: { enabled: voiceEnabled, model: model as WhisperModel, language, speaker: speaker as Speaker },
   };
 }
 
