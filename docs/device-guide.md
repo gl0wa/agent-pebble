@@ -56,9 +56,9 @@ Swipe to **Quotas** for each provider's reported windows. The number inside a ri
 
 ## Notifications and approvals
 
-Completion and information cards clear automatically. Attention and error cards stay until dismissed or resolved. When a card says **Tap to open task**, tapping opens that task without sending a reply. Other cards can be dismissed by tapping outside the choices. The task can still have an outstanding request. Sound cues distinguish completion, attention, and errors. The bridge configuration lets you choose which notification kinds are forwarded. [Notification settings](../bridge/README.md#configuration)
+Completion and information cards clear automatically. Attention and error cards stay until dismissed or resolved. When a card says **Tap to open**, tap the card to inspect the task without sending a reply. **Next** skips to the following alert. The number beside it counts the other queued alerts. If you open the task, go back to resume the queue. Pebble skips alerts tied to a request that was resolved or replaced elsewhere. Other cards can be dismissed by tapping outside the choices. The task can still have an outstanding request. Sound cues distinguish completion, attention, and errors. The bridge configuration lets you choose which notification kinds are forwarded. [Notification settings](../bridge/README.md#configuration)
 
-If you see **Reply on your computer**, open the named task in the original app. If you see **Hold Speak to answer**, open the task and hold Speak or tap the upper-right key. While a notification covers a task, the hardware key starts a general voice request.
+If you see **Reply on your computer**, open the named task in the original app. If you see **Voice reply available**, open the task and tap the upper-right key once or hold the **Hold to speak** control. While a notification covers a task, the hardware key starts a general voice request.
 
 For a supported approval or single-choice question, review the context on the card or in task detail. Hold your choice for **1.2 seconds**, until the ring fills. Releasing early or sliding away cancels the hold. Wait for the result. If the request has changed or expired, check the current task before trying again.
 
@@ -74,7 +74,7 @@ Enable **Local voice** on the bridge, install its speech model, and reconnect th
 
 **Press once to speak.** With USB-C facing down, tap the upper-right **PWR** key at 2:30. Wait for the listening screen, speak, then pause for about 0.65 seconds. In a noisy room, press again to finish. Tap the center microphone to cancel. Listening stops after 5.5 seconds without speech or 30 seconds in total.
 
-For hold-to-talk, hold the teal **Speak** control or the lower-right **BOOT** key and release to finish. Slide off the touch control before releasing to cancel.
+For hold-to-talk, hold the teal **Hold to speak** control or the lower-right **BOOT** key and release to finish. Slide off the touch control before releasing to cancel.
 
 | What you want to do | Where to start | What happens next |
 |---|---|---|
