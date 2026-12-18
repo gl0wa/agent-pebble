@@ -389,7 +389,8 @@ static bool rec_start(bool hw)
     if (V.state != PA_V_IDLE) {
         close_ui(true);
     }
-    const pa_task_t *t = detail_task();
+    /* A notification can obscure a different task. Never dictate into that hidden thread. */
+    const pa_task_t *t = g_pa.ov.shown ? NULL : detail_task();
     V.seq++;
     snprintf(V.id, sizeof(V.id), "v_%u", (unsigned)V.seq);
     snprintf(V.task, sizeof(V.task), "%s", t ? t->id : "");
@@ -748,6 +749,12 @@ void pa_voice_create(void)
 
 /* ---- refresh, timers ------------------------------------------------------------------------- */
 
+bool pa_voice_can_answer(const pa_task_t *t)
+{
+    return t && t->req_kind == PA_REQ_QUESTION && voice_ready() &&
+           (g_pa.model.voice.actions & PA_VI_BIT(PA_VI_ANSWER));
+}
+
 static void mics_refresh(void)
 {
     const pa_voice_rx_t *v = &g_pa.model.voice;
@@ -755,7 +762,8 @@ static void mics_refresh(void)
     bool home = ok && (v->actions & (PA_VI_BIT(PA_VI_STATUS) | PA_VI_BIT(PA_VI_NEW)));
     const pa_task_t *t = detail_task();
     bool answers = t && !lv_obj_has_flag(g_pa.detail.resp.root, LV_OBJ_FLAG_HIDDEN);
-    bool det = ok && t && !answers && (v->actions & (PA_VI_BIT(PA_VI_REPLY) | PA_VI_BIT(PA_VI_ANSWER)));
+    bool det = ok && t && !answers && (pa_voice_can_answer(t) ||
+               (t->req_kind == PA_REQ_NONE && (v->actions & PA_VI_BIT(PA_VI_REPLY))));
     if (V.mic[MIC_HOME]) {
         bool hidden = lv_obj_has_flag(V.mic[MIC_HOME], LV_OBJ_FLAG_HIDDEN);
         if (hidden == home && g_pa.L.round) {

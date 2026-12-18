@@ -362,7 +362,16 @@ bool pa_resp_ui_bind(pa_resp_ui_t *r, const pa_task_t *t)
     }
     pa_show(r->root, true);
     const char *req = ours_ok ? R.req : t->req_id;
-    bool req_changed = strcmp(r->req, req) != 0;
+    bool req_changed = strcmp(r->req, req) != 0 || strcmp(r->task, t->id) != 0;
+    /* A finger already down must never confirm a replacement offer or a relabelled choice. */
+    if (r->hold >= 0) {
+        int i = r->hold;
+        if (req_changed || !has_opts || strcmp(r->offer, t->req_offer) || r->n != t->n_options ||
+            i >= t->n_options || strcmp(r->opt[i], t->options[i].id) ||
+            strcmp(r->opt_label[i], t->options[i].label)) {
+            r->hold = -1;
+        }
+    }
     pa_strlcpy_utf8(r->task, t->id, sizeof(r->task));
     pa_strlcpy_utf8(r->req, req, sizeof(r->req));
     if (has_opts && !ours_ok) {
@@ -406,7 +415,7 @@ bool pa_resp_ui_bind(pa_resp_ui_t *r, const pa_task_t *t)
         break;
     default:
         pa_show(r->status, false);
-        pa_label_set(r->hint, r->no_hint ? "" : "HOLD TO CONFIRM");
+        pa_label_set(r->hint, r->no_hint ? "" : "Hold a choice to confirm");
         break;
     }
     pa_show(r->hint, lv_label_get_text(r->hint)[0] != 0);

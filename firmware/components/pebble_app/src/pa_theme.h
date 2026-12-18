@@ -62,6 +62,10 @@ void pa_layout_init(pa_layout_t *L, int32_t w, int32_t h, bool round);
 lv_color_t pa_mood_color(pa_mood_t m);
 const lv_grad_dsc_t *pa_mood_grad(pa_mood_t m);
 lv_color_t pa_phase_color(pa_phase_t p);
+const char *pa_request_title(const pa_task_t *t);
+const char *pa_request_label(const pa_task_t *t);
+const char *pa_request_prompt(const pa_task_t *t);
+const char *pa_request_instruction(const pa_task_t *t);
 const char *pa_phase_label(pa_phase_t p);
 lv_color_t pa_level_color(pa_level_t l, pa_nkind_t k);
 

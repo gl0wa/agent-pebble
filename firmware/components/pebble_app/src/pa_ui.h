@@ -146,6 +146,7 @@ typedef struct {
     uint32_t ripple_t0[2];
     lv_color_t ripple_col;
     uint8_t attention;
+    uint8_t row_task[PA_HOME_ROWS];
 } pa_home_t;
 
 typedef struct {
@@ -322,6 +323,7 @@ bool pa_prov_covers(void);          /* the QR screen or the sheet hides Home */
 /* Voice (pa_ui_voice.c) */
 void pa_voice_create(void);
 void pa_voice_attach_home(lv_obj_t *tile);
+bool pa_voice_can_answer(const pa_task_t *t);
 void pa_voice_attach_detail(lv_obj_t *root);
 void pa_voice_refresh(void);        /* model / connection / screen changed */
 void pa_voice_tick(void);           /* 1 Hz: timeouts */

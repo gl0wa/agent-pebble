@@ -19,9 +19,22 @@
 
 #define R_OK_FOR(t) (g_pa.resp.state == PA_RESP_OK && strcmp(g_pa.resp.task, (t)->id) == 0)
 
+static const pa_task_t *card_task(void);
+
+static bool opens_request(const pa_task_t *t)
+{
+    return t && pa_model_live(&g_pa.model) && g_pa.model.nq_len == 1 &&
+           (O.cur.kind == PA_NK_NEEDS_INPUT || O.cur.kind == PA_NK_NEEDS_APPROVAL) &&
+           pa_task_needs_user(t) && lv_obj_has_flag(O.resp.root, LV_OBJ_FLAG_HIDDEN);
+}
+
 static void on_tap(lv_event_t *e)
 {
     (void)e;
+    const pa_task_t *t = card_task();
+    if (opens_request(t)) {
+        pa_detail_open(t->id);
+    }
     pa_overlay_dismiss(true);
 }
 
@@ -138,8 +151,7 @@ void pa_overlay_create(void)
     lv_label_set_long_mode(O.det, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_add_flag(O.det, LV_OBJ_FLAG_HIDDEN);
 
-    O.ro_hint = pa_label(col, L->f_tiny, PA_C_TEXT3);
-    pa_label_set(O.ro_hint, "Respond on your computer");
+    O.ro_hint = pa_label(col, L->f_tiny, PA_C_ATT);
     lv_obj_add_flag(O.ro_hint, LV_OBJ_FLAG_HIDDEN);
 
     pa_resp_ui_create(&O.resp, col, tw, true);
@@ -198,8 +210,8 @@ static const char *kind_text(pa_nkind_t k, pa_level_t l)
     switch (k) {
     case PA_NK_COMPLETED: return "DONE";
     case PA_NK_FAILED: return "FAILED";
-    case PA_NK_NEEDS_APPROVAL: return "NEEDS APPROVAL";
-    case PA_NK_NEEDS_INPUT: return "NEEDS INPUT";
+    case PA_NK_NEEDS_APPROVAL: return "REVIEW REQUEST";
+    case PA_NK_NEEDS_INPUT: return "QUESTION";
     case PA_NK_LIMITED: return "RATE LIMITED";
     default: return l == PA_LEVEL_ERROR ? "ERROR" : l == PA_LEVEL_ATTENTION ? "ATTENTION" : "INFO";
     }
@@ -256,11 +268,23 @@ static void bind_resp(void)
     const pa_task_t *t = card_task();
     bool att = O.cur.kind == PA_NK_NEEDS_APPROVAL || O.cur.kind == PA_NK_NEEDS_INPUT;
     bool shown = pa_resp_ui_bind(&O.resp, (t && (att || R_OK_FOR(t))) ? t : NULL);
-    pa_show(O.ro_hint, att && !shown && t && t->req_kind != PA_REQ_NONE);
+    bool waiting = att && t && (pa_task_needs_user(t) || t->req_kind != PA_REQ_NONE);
+    if (waiting) {
+        pa_label_set(O.kind, pa_request_label(t));
+        pa_label_set(O.title, t->project[0] ? t->project : O.cur.title);
+    }
+    if (opens_request(t)) {
+        pa_label_set(O.hint, "Tap to open task");
+    }
+    pa_show(O.ro_hint, waiting && !shown);
+    if (waiting && !shown) {
+        pa_label_set(O.ro_hint, !pa_model_live(&g_pa.model) ? "Offline - reconnect to reply" :
+                     opens_request(t) && pa_voice_can_answer(t) ? "Open task to speak" : pa_request_instruction(t));
+    }
     /* With request context (v2), the card shows the redacted summary and detail, not the toast text. */
-    bool ctx = att && t && t->req_kind != PA_REQ_NONE && t->req_summary[0];
-    pa_label_set(O.text, ctx ? t->req_summary : O.cur.text);
-    bool det = ctx && t->req_detail[0];
+    const char *prompt = waiting ? pa_request_prompt(t) : "";
+    pa_label_set(O.text, prompt[0] ? prompt : waiting && t->title[0] ? t->title : O.cur.text);
+    bool det = waiting && t->req_detail[0] && prompt != t->req_detail;
     pa_show(O.det, det);
     pa_label_set(O.det, det ? t->req_detail : "");
     int det_lines = !shown ? 3 : L->round ? 2 : 1; /* rect: the answer row needs the room */

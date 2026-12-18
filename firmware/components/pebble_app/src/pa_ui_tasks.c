@@ -165,8 +165,15 @@ void pa_tasks_create(lv_obj_t *tile)
 
 static void bind_meta(pa_row_t *r, const pa_task_t *t, int64_t now)
 {
+    if (pa_task_needs_user(t)) {
+        const char *prompt = pa_request_prompt(t);
+        const char *fallback = pa_model_live(&g_pa.model) && t->n_options ? "Tap to see choices"
+                                                                        : pa_request_instruction(t);
+        pa_label_set(r->meta, prompt[0] ? prompt : fallback);
+        return;
+    }
     char d[32] = "", meta[128];
-    if (pa_phase_is_active(t->phase) || pa_task_needs_user(t)) {
+    if (pa_phase_is_active(t->phase)) {
         if (t->started && now > 0) {
             pa_fmt_duration(d, sizeof(d), now - t->started);
         }
@@ -216,10 +223,7 @@ static void bind_row(pa_row_t *r, int idx, bool child, int64_t now)
     lv_obj_set_y(r->title, child ? (L->round ? 7 : 4) : (L->round ? 9 : 5));
     lv_obj_set_y(r->meta, child ? (L->round ? 31 : 22) : (L->round ? 37 : 26));
 
-    const char *chip = pa_phase_label(t->phase);
-    if (att && !pa_phase_is_attention(t->phase)) {
-        chip = t->req_kind == PA_REQ_QUESTION ? "INPUT" : "APPROVE";
-    }
+    const char *chip = att ? pa_request_label(t) : pa_phase_label(t->phase);
     pa_label_set(r->chip_lbl, chip);
     pa_text_color(r->chip_lbl, pc, 0);
     pa_bg_color(r->chip, lv_color_mix(pc, lv_color_black(), 46), 0);
@@ -246,7 +250,11 @@ void pa_tasks_refresh(void)
     }
     char h[40];
     if (m->n_tasks) {
-        snprintf(h, sizeof(h), "TASKS  %d/%d", active, m->n_tasks);
+        if (T.n && pa_task_needs_user(&m->tasks[T.order[0]])) {
+            snprintf(h, sizeof(h), "TAP TO OPEN");
+        } else {
+            snprintf(h, sizeof(h), "TASKS  %d/%d", active, m->n_tasks);
+        }
     } else {
         snprintf(h, sizeof(h), "TASKS");
     }
