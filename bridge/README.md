@@ -192,6 +192,9 @@ full install sequence, T3 deduplication, and the loopback hook receiver. [Adapte
 
 Run these commands from `bridge/`.
 
+For remote access, see the [private gateway guide](../docs/gateway.md). The optional v2 listener
+uses TCP 8790. Build the standalone relay with `npm run build:gateway`.
+
 | Command | Result |
 | --- | --- |
 | `bin/pebble run` | Start the daemon on port 8787 and advertise `_agentpebble._tcp` over mDNS. |

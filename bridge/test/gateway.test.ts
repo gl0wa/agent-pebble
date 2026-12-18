@@ -135,8 +135,10 @@ it("limits idle connections per address and reclaims the slots after close", asy
     for (const client of clients) client.destroy();
     const next = open();
     const prefix = Buffer.from([22, 3, 1, 0, 1, 1]);
+    const reply: Buffer[] = [];
+    next.on("data", data => reply.push(data));
     next.write(prefix);
-    expect((await once(next, "data"))[0]).toEqual(prefix);
+    await vi.waitFor(() => expect(Buffer.concat(reply)).toEqual(prefix));
     next.destroy();
   } finally {
     await gateway.close();

@@ -20,15 +20,20 @@ keepalive timeout (45 seconds) plus discovery and retries. Switching network doe
 
 ## Away from the laptop
 
+For a private path through Tailscale, Headscale, WireGuard or reverse SSH, follow the
+[device gateway guide](gateway.md). It keeps the bridge behind your firewall and uses a separate
+v2 listener so the relay address is never mistaken for a device management address.
+
 For use with just a phone hotspot, run the bridge and agents on an always-on machine, or keep the
 laptop awake and forward its device port. Pair with the bridge that will serve the device. A second
 installation with fresh keys cannot take over an existing pairing. A sleeping computer cannot
 produce fresh activity.
 
-Use a reachable DNS name pointing at the bridge or a **raw TCP** forwarder. For example, on a
+Use a reachable DNS name pointing at the bridge or a **raw TCP** forwarder. For a custom alternative, on a
 self-hosted edge machine with HAProxy and a private route to the bridge, add this to a configuration
 with standard global and defaults sections. Replace the documentation address with the private
-bridge address. Use a dedicated port and restrict ingress to trusted networks where possible.
+bridge address. Enable the private bridge listener on TCP 8790 as described in the gateway guide.
+Use a dedicated port and restrict ingress to trusted networks where possible.
 
 ```haproxy
 frontend pebble_devices
@@ -41,7 +46,7 @@ backend pebble_bridge
     mode tcp
     timeout connect 5s
     timeout server 90s
-    server bridge 192.0.2.10:8787
+    server bridge 192.0.2.10:8790
 ```
 
 Leave TLS termination to the bridge. The device uses TLS 1.2 PSK. A normal HTTPS reverse proxy or
