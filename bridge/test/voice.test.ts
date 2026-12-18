@@ -96,7 +96,8 @@ it("builds deterministic answers from task and quota state", () => {
 });
 
 it("validates opt-in settings and English model language", () => {
-  expect(validateConfig({}).voice).toEqual({ enabled: false, model: "base.en", language: "en", speaker: "system" });
+  expect(validateConfig({}).voice).toEqual({ enabled: false, model: "base.en", language: "en", speaker: "system", museFallback: "off" });
+  expect(() => validateConfig({ voice: { museFallback: true } })).toThrow(/voice.museFallback/u);
   expect(validateConfig({ voice: { speaker: "af_heart" } }).voice.speaker).toBe("af_heart");
   expect(() => validateConfig({ voice: { speaker: "other" } })).toThrow(/voice.speaker/u);
   expect(validateConfig({ voice: { enabled: true, model: "base", language: "auto" } }).voice.enabled).toBe(true);

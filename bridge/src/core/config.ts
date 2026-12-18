@@ -34,7 +34,7 @@ export interface BridgeConfig {
   device: Omit<DeviceSettings, "quiet_start" | "quiet_end"> & { quiet_start: string; quiet_end: string };
   notifications: Notice["kind"][];
   respond: { enabled: boolean };
-  voice: { enabled: boolean; model: WhisperModel; language: string; speaker: Speaker };
+  voice: { enabled: boolean; model: WhisperModel; language: string; speaker: Speaker; museFallback: "off" | "codex" };
 }
 
 export const DEFAULT_ENVIRONMENT: EnvironmentConfig = { id: "t3", name: "T3 Code", kind: "t3" };
@@ -136,8 +136,9 @@ export function validateConfig(value: unknown): BridgeConfig {
   if (!Array.isArray(notifications) || notifications.some((kind) => !NOTICE_KINDS.includes(kind))) invalid("notifications");
   const { enabled = false } = object(raw.respond, ["enabled"], "respond");
   if (typeof enabled !== "boolean") invalid("respond.enabled");
-  const { enabled: voiceEnabled = false, model = "base.en", language = "en", speaker = "system" } =
-    object(raw.voice, ["enabled", "model", "language", "speaker"], "voice");
+  const { enabled: voiceEnabled = false, model = "base.en", language = "en", speaker = "system", museFallback = "off" } =
+    object(raw.voice, ["enabled", "model", "language", "speaker", "museFallback"], "voice");
+  if (museFallback !== "off" && museFallback !== "codex") invalid("voice.museFallback");
   if (!SPEAKERS.some(name => name === speaker)) invalid("voice.speaker");
   if (typeof voiceEnabled !== "boolean") invalid("voice.enabled");
   if (typeof model !== "string" || !Object.hasOwn(WHISPER_MODELS, model)) invalid("voice.model");
@@ -145,7 +146,7 @@ export function validateConfig(value: unknown): BridgeConfig {
       (model.endsWith(".en") && language !== "en")) invalid("voice.language");
   return {
     environments, adapters, quotas: { codexAppServer }, device, notifications: [...new Set(notifications)], respond: { enabled },
-    voice: { enabled: voiceEnabled, model: model as WhisperModel, language, speaker: speaker as Speaker },
+    voice: { enabled: voiceEnabled, model: model as WhisperModel, language, speaker: speaker as Speaker, museFallback },
   };
 }
 
