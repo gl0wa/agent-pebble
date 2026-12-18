@@ -355,7 +355,7 @@ the server credential.
 
 Install whisper.cpp and run the setup command from `bridge/`. On macOS the Homebrew package
 installs `whisper-cli`. On Linux, put the upstream `whisper-cli` executable on the bridge's
-`PATH`. Install `espeak-ng` on Linux for spoken status replies. macOS uses `say` and `afconvert`.
+`PATH`. Install `espeak-ng` on Linux for spoken status replies. macOS uses `say` to generate 16 kHz PCM directly.
 
 ```sh
 brew install whisper-cpp

@@ -142,7 +142,7 @@ function playbackPcm({ pcm, rate }: { pcm: Buffer; rate: number }): Buffer {
 
 export class LocalSpeech implements TextToSpeech {
   available(): boolean {
-    if (process.platform === "darwin") return Boolean(findExecutable("say") && findExecutable("afconvert"));
+    if (process.platform === "darwin") return Boolean(findExecutable("say"));
     return process.platform === "linux" && Boolean(findExecutable("espeak-ng"));
   }
 
@@ -151,11 +151,10 @@ export class LocalSpeech implements TextToSpeech {
       const output = join(dir, "speech.wav");
       if (process.platform === "darwin") {
         const say = findExecutable("say");
-        const afconvert = findExecutable("afconvert");
-        if (!say || !afconvert) throw new Error("Speech synthesis is unavailable");
-        const aiff = join(dir, "speech.aiff");
-        await runAudioTool(say, ["-o", aiff, "-f", "-"], signal, text.replace(/[[\]]/gu, ""));
-        await runAudioTool(afconvert, ["-f", "WAVE", "-d", "LEI16@16000", "-c", "1", aiff, output], signal);
+        if (!say) throw new Error("Speech synthesis is unavailable");
+        // Request the device format directly, avoiding a second process and intermediate AIFF.
+        await runAudioTool(say, ["-o", output, "--file-format=WAVE", "--data-format=LEI16@16000", "-f", "-"],
+          signal, text.replace(/[[\]]/gu, ""));
       } else {
         const espeak = findExecutable("espeak-ng");
         if (process.platform !== "linux" || !espeak) throw new Error("Speech synthesis is unavailable");

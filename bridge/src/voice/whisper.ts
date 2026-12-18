@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { CliError } from "../config.js";
-import { findExecutable, inAudioTemp, runAudioTool, wav } from "./audio.js";
+import { findExecutable, inAudioTemp, PCM_BYTES_PER_SECOND, runAudioTool, wav } from "./audio.js";
 import type { SpeechToText } from "./audio.js";
 
 // SHA-256 is the LFS object ID published by whisper.cpp's official model repository.
@@ -44,7 +44,12 @@ export class Whisper implements SpeechToText {
     return inAudioTemp(async (dir) => {
       const input = join(dir, "recording.wav");
       await writeFile(input, wav(pcm), { mode: 0o600, signal });
+      // Whisper encodes 50 frames/s. Keep at least half the 7.68 s window for
+      // padding to avoid repeated words near the end of short commands.
+      const shortCommand = process.platform === "darwin" && process.arch === "arm64" &&
+        this.model === "base.en" && pcm.length <= 3.84 * PCM_BYTES_PER_SECOND;
       const text = await runAudioTool(executable, [
+        ...(shortCommand ? ["--audio-ctx", "384"] : []),
         "--model", this.file, "--language", this.language, "--no-timestamps", "--no-prints", "--file", input,
       ], signal);
       return text.replace(/\s+/gu, " ").trim();
