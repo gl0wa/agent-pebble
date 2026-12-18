@@ -41,7 +41,10 @@ void pebble_app_on_connection(pebble_conn_state_t state, const char *detail);
 /* OTA progress 0..100 while state == PEBBLE_CONN_UPDATING. */
 void pebble_app_on_ota_progress(uint8_t percent);
 
-/* PWR short press: lock a lit screen or wake a dark one. */
+/* Short press to listen until a pause, or press again to finish. False if unavailable. */
+bool pebble_app_on_speak(void);
+
+/* Lock button: lock a lit screen or wake a dark one. */
 void pebble_app_on_button(void);
 
 typedef enum {

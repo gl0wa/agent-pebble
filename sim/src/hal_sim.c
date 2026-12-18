@@ -186,6 +186,12 @@ static const char *sim_crash(void)
 
 /* ---- voice ---- */
 static bool s_mic_on, s_audio_on;
+static int s_meter = -1;
+
+void hal_sim_set_mic_level(int level)
+{
+    s_meter = level;
+}
 static uint32_t s_mic_t0, s_mic_frames, s_audio_starts, s_audio_drops;
 static int16_t s_pcm[640];
 
@@ -212,6 +218,9 @@ static uint8_t sim_mic_level(void)
 {
     if (!s_mic_on) {
         return 0;
+    }
+    if (s_meter >= 0) {
+        return (uint8_t)s_meter;
     }
     /* Syllable-like swell: 0..90 at ~3 Hz. */
     double t = (sim_uptime() - s_mic_t0) / 1000.0;
@@ -250,6 +259,7 @@ const pebble_hal_t *hal_sim_init(const sim_board_t *board, bool fake_clock, bool
     s_prov_calls = 0;
     s_prov_pending = false;
     s_mic_on = s_audio_on = false;
+    s_meter = -1;
     s_mic_frames = s_audio_starts = s_audio_drops = 0;
     snprintf(s_board_id, sizeof(s_board_id), "sim_%s", board->name);
     memset(&s_hal, 0, sizeof(s_hal));
