@@ -19,12 +19,17 @@ shows what your agents are doing at a glance:
 ## How it works
 
 ```
-T3 Code (and later other orchestrators) ──► bridge (on your computer) ──Wi-Fi──► device (ESP32-S3 + LVGL)
+T3 Code, Muse Code, Claude Code, Codex CLI ──► bridge (on your computer) ──Wi-Fi──► device (ESP32-S3 + LVGL)
 ```
 
 - The **bridge** connects to T3 Code with a read-only token. It turns threads, subagents, pending requests and
   quota windows into a small device protocol, so your credentials and transcripts never leave your computer.
 - The **firmware** renders that protocol with LVGL. The same UI code also runs in a **desktop simulator**.
+
+[Home, phone hotspot and self-hosted access](docs/roaming.md) · [Agent integrations](docs/adapters.md)
+
+T3 supports opt-in actions and voice. The standalone adapters report activity, including
+Meta Muse headless runs. No provider credentials are needed on the device.
 
 Read more in [Architecture](docs/architecture.md) and [Protocol](docs/protocol.md).
 
