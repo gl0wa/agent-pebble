@@ -14,9 +14,9 @@ export function buildProvisionCommand(ssid, password, bridge = "auto") {
   }
   if (bridge !== "auto") {
     const port = Number(bridge.slice(bridge.lastIndexOf(":") + 1));
-    if (bridge.length > 63 || !/^(?:[a-z0-9.-]+|\[[a-f0-9:]+\]):\d{1,5}$/i.test(bridge) ||
+    if (bridge.length > 63 || !/^(?:auto\+)?(?:[a-z0-9.-]+|\[[a-f0-9:]+\]):\d{1,5}$/i.test(bridge) ||
         port < 1 || port > 65535) {
-      throw new SetupError("Use auto or a host:port up to 63 bytes, with a port from 1 to 65535.");
+      throw new SetupError("Use auto, host:port or auto+host:port up to 63 bytes, with a port from 1 to 65535.");
     }
   }
   const payload = JSON.stringify({ wifi_ssid: ssid, wifi_pass: password, bridge });

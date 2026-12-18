@@ -36,6 +36,8 @@
 #include "esp_websocket_client.h"
 #include "mbedtls/ssl.h"
 #include "mdns.h"
+#include "esp_netif.h"
+#include "pebble_routes.h"
 #include "pebble_http_auth.h"
 #include "lvgl.h"
 #include "pebble_board.h"
@@ -163,7 +165,7 @@ bool pebble_bridge_v2_session_seen(void)
 
 bool pebble_bridge_connected(void)
 {
-    return s_connected;
+    return s_connected && s_hello_ok;
 }
 
 static void send_json(cJSON *obj)
@@ -199,6 +201,7 @@ static bool inspect_frame(const char *json, size_t len)
                 ESP_LOGI(TAG, "bridge hello verified (transport v2)");
             }
             s_hello_ok = pass = true;
+            xEventGroupSetBits(s_ev, EV_CONNECTED);
             s_v2_seen = true;
             pebble_ota_session_ok();
         } else {
@@ -304,7 +307,6 @@ static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *event_d
     case WEBSOCKET_EVENT_CONNECTED:
         s_connected = true;
         s_last_rx_us = esp_timer_get_time();
-        xEventGroupSetBits(s_ev, EV_CONNECTED);
         break;
     case WEBSOCKET_EVENT_DISCONNECTED:
     case WEBSOCKET_EVENT_CLOSED:
@@ -340,46 +342,56 @@ static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *event_d
 typedef struct {
     char host[64];
     uint16_t port;
-    char path[32];
+    bool discovered;
 } target_t;
 
-static bool resolve(const pebble_cfg_t *cfg, target_t *t)
+static void discover(const pebble_rec_t *rec, pebble_routes_t *routes)
 {
-    strlcpy(t->path, "/device", sizeof(t->path));
-    if (strcmp(cfg->bridge, "auto") != 0) {
-        const char *colon = strrchr(cfg->bridge, ':');
-        size_t hl = colon - cfg->bridge;
-        if (hl >= sizeof(t->host)) {
-            return false;
-        }
-        memcpy(t->host, cfg->bridge, hl);
-        t->host[hl] = 0;
-        t->port = atoi(colon + 1);
-        return true;
-    }
-
+    char enrolled[33];
+    pebble_hex(rec->bridge_id, 16, enrolled);
     mdns_result_t *res = NULL;
-    if (mdns_query_ptr("_agentpebble", "_tcp", 3000, 4, &res) != ESP_OK || !res) {
-        return false;
+    if (mdns_query_ptr("_agentpebble", "_tcp", 1600, 8, &res) != ESP_OK || !res) {
+        return;
     }
-    bool found = false;
-    for (mdns_result_t *r = res; r && !found; r = r->next) {
+    esp_netif_ip_info_t sta = {0};
+    esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    if (netif) {
+        esp_netif_get_ip_info(netif, &sta);
+    }
+    for (mdns_result_t *r = res; r; r = r->next) {
+        bool foreign = false;
+        for (size_t i = 0; i < r->txt_count; i++) {
+            if (strcmp(r->txt[i].key, "bridge_id") == 0 &&
+                (!r->txt[i].value || strcmp(r->txt[i].value, enrolled) != 0)) {
+                foreign = true;
+            }
+        }
+        if (foreign) {
+            continue;
+        }
         for (mdns_ip_addr_t *a = r->addr; a; a = a->next) {
             if (a->addr.type == ESP_IPADDR_TYPE_V4) {
-                snprintf(t->host, sizeof(t->host), IPSTR, IP2STR(&a->addr.u_addr.ip4));
-                t->port = r->port;
-                for (size_t i = 0; i < r->txt_count; i++) {
-                    if (strcmp(r->txt[i].key, "path") == 0 && r->txt[i].value && r->txt[i].value[0] == '/') {
-                        strlcpy(t->path, r->txt[i].value, sizeof(t->path));
-                    }
-                }
-                found = true;
-                break;
+                pebble_route_add(routes, a->addr.u_addr.ip4.addr, r->port, sta.ip.addr, sta.netmask.addr);
             }
         }
     }
     mdns_query_results_free(res);
-    return found;
+}
+
+static target_t route_target(const pebble_route_t *route, const char *fixed)
+{
+    target_t t = {0};
+    if (route) {
+        esp_ip4_addr_t ip = {.addr = route->ip};
+        snprintf(t.host, sizeof(t.host), IPSTR, IP2STR(&ip));
+        t.port = route->port;
+        t.discovered = true;
+    } else {
+        const char *colon = strrchr(fixed, ':'); /* validated enrollment record */
+        memcpy(t.host, fixed, colon - fixed);
+        t.port = atoi(colon + 1);
+    }
+    return t;
 }
 
 /* ------------------------------------------------------------ log forwarding */
@@ -470,7 +482,7 @@ typedef enum { SESSION_OTHER = 0, SESSION_VERIFIED, SESSION_AUTH_FAILED } sessio
 static session_res_t run_session(const target_t *t, const pebble_rec_t *rec)
 {
     char uri[128], dev_hex[33];
-    snprintf(uri, sizeof(uri), "wss://%s:%u%s", t->host, t->port, t->path);
+    snprintf(uri, sizeof(uri), "wss://%s:%u/device", t->host, t->port);
     pebble_hex(rec->device_id, 16, dev_hex);
     pebble_hex(rec->bridge_id, 16, s_bridge_id);
     uint8_t key[32];
@@ -485,7 +497,7 @@ static session_res_t run_session(const target_t *t, const pebble_rec_t *rec)
         .buffer_size = WS_BUFFER,
         .task_stack = 6144, /* TLS 1.2: about 2.9 KB left at peak (spike) */
         .disable_auto_reconnect = true,
-        .network_timeout_ms = 10000,
+        .network_timeout_ms = t->discovered ? 3500 : 10000,
         .ping_interval_sec = 20,
         .pingpong_timeout_sec = 45,
     };
@@ -497,15 +509,18 @@ static session_res_t run_session(const target_t *t, const pebble_rec_t *rec)
         esp_transport_ssl_set_tls_version(ssl, ESP_TLS_VER_TLS_1_2);
         esp_transport_ssl_set_ciphersuites_list(ssl, k_suites);
         esp_transport_set_default_port(ws, t->port);
-        const esp_transport_ws_config_t wcfg = {.ws_path = t->path, .propagate_control_frames = true};
+        const esp_transport_ws_config_t wcfg = {.ws_path = "/device", .propagate_control_frames = true};
         esp_transport_ws_set_config(ws, &wcfg);
         s_client = esp_websocket_client_init(&cfg);
     }
     if (s_client) {
         esp_websocket_register_events(s_client, WEBSOCKET_EVENT_ANY, ws_event, NULL);
-        esp_websocket_client_start(s_client);
+        if (esp_websocket_client_start(s_client) != ESP_OK) {
+            xEventGroupSetBits(s_ev, EV_DISCONNECTED);
+        }
     }
 
+    int64_t started = esp_timer_get_time();
     bool announced = false;
     for (; s_client;) {
         /* EV_CONNECTED stays set for the whole session, so wait on it only until it has been seen:
@@ -518,7 +533,10 @@ static session_res_t run_session(const target_t *t, const pebble_rec_t *rec)
         if (b & (EV_DISCONNECTED | EV_RESTART | EV_AUTH_FAILED | EV_BAD_BRIDGE)) {
             break;
         }
-        if ((b & EV_CONNECTED) && !announced) {
+        if (!pebble_net_has_ip() || (!s_hello_ok && esp_timer_get_time() - started > 15000000LL)) {
+            break;
+        }
+        if ((b & EV_CONNECTED) && s_hello_ok && !announced) {
             announced = true;
             ESP_LOGI(TAG, "connected to %s:%u (TLS-PSK)", t->host, t->port);
             set_detail(PEBBLE_CONN_CONNECTED, "%s", t->host);
@@ -531,6 +549,9 @@ static session_res_t run_session(const target_t *t, const pebble_rec_t *rec)
         }
     }
     s_connected = false;
+    if (announced) {
+        pebble_ui_connection(pebble_net_has_ip() ? PEBBLE_CONN_SEARCHING : PEBBLE_CONN_NO_WIFI, NULL);
+    }
     bool failed = s_hs_failed && !announced;
     bool verified = s_hello_ok;
     s_hello_ok = false;
@@ -538,6 +559,7 @@ static session_res_t run_session(const target_t *t, const pebble_rec_t *rec)
         esp_websocket_client_destroy(s_client);
         s_client = NULL;
     }
+    s_connected = s_hello_ok = false;
     /* The client never destroys an ext_transport. */
     if (ws) {
         esp_transport_destroy(ws);
@@ -560,12 +582,14 @@ static void bridge_task(void *arg)
     uint32_t backoff = 0, fails = 0, fail_gen = 0;
     for (;;) {
         if (xEventGroupGetBits(s_ev) & EV_RESTART) {
+            backoff = 0;
             fails = 0; /* the config changed: count failures afresh */
         }
         xEventGroupClearBits(s_ev, EV_RESTART);
         pebble_rec_t rec;
         pebble_config_record(&rec);
         memset(rec.pass, 0, sizeof(rec.pass));
+        memset(rec.fallback_pass, 0, sizeof(rec.fallback_pass));
         if (rec.gen != fail_gen) {
             fails = 0;
             fail_gen = rec.gen;
@@ -589,37 +613,54 @@ static void bridge_task(void *arg)
             continue;
         }
         if (!pebble_net_has_ip()) {
-            pebble_ui_connection(PEBBLE_CONN_NO_WIFI, rec.ssid);
+            pebble_ui_connection(PEBBLE_CONN_NO_WIFI, NULL);
             memset(&rec, 0, sizeof(rec));
             pebble_net_wait_ip(1000);
             continue;
         }
 
-        target_t t;
-        pebble_cfg_t cfg;
-        strlcpy(cfg.bridge, rec.bridge, sizeof(cfg.bridge));
-        bool is_auto = strcmp(cfg.bridge, "auto") == 0;
+        bool hybrid = strncmp(rec.bridge, "auto+", 5) == 0;
+        bool discover_local = hybrid || strcmp(rec.bridge, "auto") == 0;
+        const char *fixed = hybrid ? rec.bridge + 5 : discover_local ? NULL : rec.bridge;
+        pebble_routes_t routes = {0};
         if (fails < AUTH_FAIL_LIMIT) {
-            pebble_ui_connection(PEBBLE_CONN_SEARCHING, is_auto ? "mDNS" : cfg.bridge);
+            pebble_ui_connection(PEBBLE_CONN_SEARCHING, discover_local ? "mDNS" : fixed);
+        }
+        if (discover_local) {
+            discover(&rec, &routes);
         }
         session_res_t res = SESSION_OTHER;
-        if (resolve(&cfg, &t)) {
+        unsigned total = routes.count + (fixed != NULL);
+        for (unsigned i = 0; i < total && pebble_net_has_ip(); i++) {
+            if (xEventGroupGetBits(s_ev) & EV_RESTART) {
+                break;
+            }
+            /* Give the routed fallback a turn before off-subnet VPN addresses. */
+            unsigned fallback = 0;
+            while (fallback < routes.count && routes.items[fallback].local) {
+                fallback++;
+            }
+            bool use_fixed = fixed && i == fallback;
+            unsigned index = fixed && i > fallback ? i - 1 : i;
+            target_t t = route_target(use_fixed ? NULL : &routes.items[index], fixed);
             if (fails < AUTH_FAIL_LIMIT) {
                 set_detail(PEBBLE_CONN_CONNECTING, "%s:%u", t.host, t.port);
             }
-            int64_t started = esp_timer_get_time();
             res = run_session(&t, &rec);
-            if (esp_timer_get_time() - started > 60 * 1000000LL) {
-                backoff = 0; /* it was a real session, not a failing connect */
-            }
             if (res == SESSION_VERIFIED) {
-                fails = 0;
+                backoff = fails = 0;
+                break;
             }
-        } else {
-            ESP_LOGI(TAG, "no bridge found (%s)", is_auto ? "mDNS" : cfg.bridge);
         }
         memset(&rec, 0, sizeof(rec));
-
+        if ((xEventGroupGetBits(s_ev) & EV_RESTART) || !pebble_net_has_ip()) {
+            backoff = fails = 0;
+            continue;
+        }
+        if (res != SESSION_AUTH_FAILED) {
+            fails = 0;
+        }
+        pebble_ui_connection(PEBBLE_CONN_SEARCHING, "retrying");
         if (res == SESSION_AUTH_FAILED && ++fails >= AUTH_FAIL_LIMIT) {
             ESP_LOGW(TAG, "%" PRIu32 " failed handshakes in a row: re-pair needed", fails);
             pebble_ui_connection(PEBBLE_CONN_AUTH_FAILED, "re-pair");

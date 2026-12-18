@@ -8,6 +8,7 @@
 
 #include "cJSON.h"
 #include "pebble_enroll.h"
+#include "pebble_roam.h"
 
 static int s_fail, s_checks;
 #define CHECK(c)                                                                                                 \
@@ -45,8 +46,31 @@ static pebble_enroll_res_t enroll(pebble_rec_t *cur, const char *json, const cha
     return r;
 }
 
+static bool wifi(pebble_rec_t *rec, const char *action, const char *ssid, const char *pass)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "action", action);
+    cJSON_AddStringToObject(o, "wifi_ssid", ssid);
+    if (pass) {
+        cJSON_AddStringToObject(o, "wifi_pass", pass);
+    }
+    const char *err;
+    pebble_rec_t next;
+    bool ok = pebble_rec_wifi(rec, o, &next, &err);
+    if (ok) {
+        *rec = next;
+        CHECK(pebble_rec_valid(rec));
+    }
+    cJSON_Delete(o);
+    return ok;
+}
+
 int main(void)
 {
+    CHECK(pebble_rec_bridge_ok("auto+bridge.example:443"));
+    CHECK(!pebble_rec_bridge_ok("auto+:443"));
+    CHECK(!pebble_rec_bridge_ok("auto+bridge.example:65536"));
+    CHECK(!pebble_rec_bridge_ok("auto+bridge.example/path:443"));
     pebble_rec_t rec;
     pebble_rec_init(&rec);
     CHECK(pebble_rec_valid(&rec));
@@ -98,6 +122,39 @@ int main(void)
     o = cJSON_Parse("{\"token\":\"00\"}");
     CHECK(!pebble_rec_provision(&rec, o, &out, &err) && strcmp(err, "use pebble.enroll") == 0);
     cJSON_Delete(o);
+
+    pebble_rec_t old = rec;
+    old.ver = 1;
+    old.size = 272;
+    memset(old.fallback_ssid, 1, sizeof(old.fallback_ssid));
+    CHECK(!pebble_rec_load(&old, 271));
+    CHECK(pebble_rec_load(&old, 272));
+    CHECK(!memcmp(&old, &rec, sizeof(rec)));
+    CHECK(wifi(&old, "add", "phone", "demo"));
+    CHECK(!wifi(&old, "add", "third", "demo"));
+    CHECK(!wifi(&old, "remove", "missing", NULL));
+    CHECK(!wifi(&old, "add", "phone", NULL));
+    CHECK(wifi(&old, "add", "phone", "new"));
+    CHECK(!strcmp(old.ssid, "lab") && !strcmp(old.fallback_pass, "new"));
+    o = cJSON_Parse("{\"wifi_ssid\":\"phone\"}");
+    CHECK(pebble_rec_provision(&old, o, &out, &err));
+    CHECK(!strcmp(out.pass, "new") && !strcmp(out.fallback_ssid, "lab") && !strcmp(out.fallback_pass, "pw"));
+    cJSON_Delete(o);
+    CHECK(wifi(&out, "remove", "lab", NULL) && !out.fallback_ssid[0]);
+    CHECK(wifi(&old, "remove", "lab", NULL) && !strcmp(old.ssid, "phone") && !strcmp(old.pass, "new"));
+    CHECK(wifi(&old, "remove", "phone", NULL) && !old.ssid[0] && !old.pass[0]);
+    CHECK(wifi(&old, "add", "lab", "pw"));
+    CHECK(!memcmp(&old, &rec, sizeof(rec)));
+
+    pebble_roam_t roam = {0};
+    CHECK(pebble_roam_failed(&roam, true) == 1 && roam.fallback);
+    CHECK(pebble_roam_failed(&roam, true) == 1 && !roam.fallback);
+    CHECK(pebble_roam_failed(&roam, true) == 1 && roam.fallback);
+    CHECK(pebble_roam_failed(&roam, true) == 2 && !roam.fallback);
+    for (int i = 0; i < 10; i++) {
+        pebble_roam_failed(&roam, false);
+    }
+    CHECK(roam.backoff_s == 30 && !roam.fallback);
 
     printf("enroll: %d checks, %d failed\n", s_checks, s_fail);
     return s_fail ? 1 : 0;

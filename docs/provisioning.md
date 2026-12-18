@@ -21,6 +21,30 @@ leave the device plugged in over USB.
 On a Core2 with USB-to-UART or a browser without Web Serial, use `pebble provision` over USB before enrolling,
 or supply the Wi-Fi options to `pebble enroll`. See the [bridge commands](../bridge/README.md#commands).
 
+## Home and hotspot
+
+An upgrade keeps the existing network as primary, along with enrollment and the bridge address.
+With the device plugged in, run these commands from `bridge/` using your own port and SSID.
+The first command adds the hotspot. Use the second only to remove it later.
+
+```sh
+bin/pebble wifi add --port <tty> --ssid <hotspot> --wifi-pass-file <path>
+bin/pebble wifi remove --port <tty> --ssid <hotspot>
+```
+
+- Add accepts a password file or `PEBBLE_WIFI_PASS`. An empty file explicitly selects an open network.
+  Adding the same SSID updates its password. Two distinct networks fit. Remove one before adding a third.
+  Removing the primary promotes the fallback. Removing both leaves enrollment intact.
+- Profile changes restart Wi-Fi. Boot and reconfiguration try the primary first. On loss or a failed join
+  (including 20 seconds without an IP), the device tries the other profile. It retries indefinitely,
+  waiting up to 30 seconds between rounds. It stays on a working hotspot until disconnected or restarted.
+- USB provision, enrollment with a specified SSID and BLE set the primary. Selecting the fallback swaps
+  the two. A different new SSID replaces the primary. Use `wifi add` to preserve the primary.
+- Keep the bridge host reachable on the same LAN. Enable 2.4 GHz or hotspot compatibility mode.
+  Client isolation can block the bridge even when Wi-Fi connects. Loss of the bridge alone does not
+  switch networks. Prefer `auto` discovery across networks that support multicast.
+- Older firmware cannot read a two-profile record. Remove the fallback before downgrading.
+
 ## USB console provisioning
 
 Plugging the device in over USB acts as the user's physical consent to pair it. The firmware listens for
@@ -37,6 +61,7 @@ every response line starts with a unique prefix that host tools match on.
 | `pebble.provision {"wifi_ssid":"…","wifi_pass":"…","bridge":"auto"}` | `PEBBLE_OK {}` | Stores Wi-Fi settings and the bridge address in NVS and restarts Wi-Fi. Omitted fields keep their current values. |
 | `pebble.enroll` with a [Transport v2 enrollment record](protocol.md#usb-enrollment-pebbleenroll-replaces-pebbleprovision-for-keys) | `PEBBLE_OK {"device_id":"…","gen":1}` | Installs device keys and confirms the running image. The bridge CLI manages the enrollment record. |
 | `pebble.confirm` | `PEBBLE_OK {}` | Confirms the running image over USB without enrolling again. |
+| `pebble.wifi` with a [profile command](protocol.md#usb-enrollment-pebbleenroll-replaces-pebbleprovision-for-keys) | `PEBBLE_OK {}` | Add, update or remove a saved network. |
 | `pebble.forget` | `PEBBLE_OK {}` | Erases the Wi-Fi settings and enrollment (a factory reset of the config). |
 | `pebble.reboot` | `PEBBLE_OK {}` | Restarts the device after flushing. |
 | `pebble.ble` | `PEBBLE_OK {"ble":"rebooting"}` (or `"active"`) | Starts BLE provisioning (see below). |

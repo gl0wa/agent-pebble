@@ -239,6 +239,15 @@ by a bridge started with `--legacy-v1`, which is off by default.
 - Admission limits (M2): at most 4 TLS handshakes in flight per source IP and 16 in total. The TLS handshake and the WS upgrade
   must finish within 10 s, and each device may hold one session at a time (a newer session replaces the older one).
 
+### Finding the enrolled bridge
+
+The v2 service advertises `bridge_id`, `v=2` and `path=/device`. Discovery is a routing hint.
+Ignore a different advertised identity and try distinct IPv4 addresses, prioritizing the station subnet.
+Always verify TLS-PSK and the enrolled hello even on a previously working address.
+USB `bridge` accepts `auto` (discovery), `host:port` (fixed) or `auto+host:port` (discovery with
+a routed fallback for the same bridge). The entire field is at most 63 bytes. A TCP forwarder must
+pass TLS through unchanged. No Wi-Fi credentials or orchestrator tokens are sent to a discovery service.
+
 ### USB enrollment (`pebble.enroll`, replaces `pebble.provision` for keys)
 ```
 pebble.enroll {"v":2,"gen":3,"bridge_id":"…","device_id":"…","k_link":"…","k_admin":"…",
@@ -249,7 +258,12 @@ pebble.enroll {"v":2,"gen":3,"bridge_id":"…","device_id":"…","k_link":"…",
 - Re-sending the same `gen` is idempotent. A lower `gen` is rejected.
 - The host promotes the pending registry generation only after it sees `PEBBLE_OK` with the matching `gen`.
 - `device_id` may be omitted on first enrollment, in which case the device generates one and returns it.
-- `pebble.provision` keeps working for Wi-Fi fields only. Its `token` field is rejected with `PEBBLE_ERR use pebble.enroll`.
+- `pebble.provision` updates Wi-Fi fields and/or `bridge` without changing enrollment. Its `token` field is rejected with `PEBBLE_ERR use pebble.enroll`.
+- USB `pebble.wifi {"action":"add","wifi_ssid":"…","wifi_pass":"…"}` upserts by exact SSID in the
+  same atomic record, filling the primary then fallback slot. A third distinct network is rejected.
+  `pebble.wifi {"action":"remove","wifi_ssid":"…"}` deletes a saved profile and promotes any remaining one.
+  Success returns `PEBBLE_OK {}`. Neither action changes enrollment or the bridge address.
+  Enrollment, provisioning and BLE still set the primary, swapping slots if given the fallback SSID.
 - BLE `pebble-token` is disabled (R3). BLE sets Wi-Fi only.
 
 ### HTTP management (port 80, review #6/#7 exact formats)
