@@ -1,0 +1,10 @@
+# On the bridge computer. Only the peer address goes through this tunnel.
+[Interface]
+Address = 10.77.0.2/32
+PrivateKey = <bridge-private-key>
+
+[Peer]
+PublicKey = <edge-public-key>
+Endpoint = edge.example:51820
+AllowedIPs = 10.77.0.1/32
+PersistentKeepalive = 25

@@ -97,3 +97,49 @@ it("drops plaintext before dialing and forwards a fragmented TLS header byte-for
     server.close();
   }
 });
+
+it("keeps local sessions available while the private address is unavailable and after retry", async () => {
+  const dir = await mkdtemp("/tmp/pebble-gw-");
+  const registry = new DeviceRegistry(dir);
+  const pairing = enrollFixture(registry);
+  const bridge = new DeviceServer(registry, new StateStore());
+  const port = await bridge.start({ host: "127.0.0.1", port: 0, advertise: false });
+  try {
+    await expect(bridge.startGateway("127.0.0.1", port)).rejects.toMatchObject({ code: "EADDRINUSE" });
+    const direct = deviceSocket(`wss://127.0.0.1:${port}/device`, pairing);
+    await once(direct, "open");
+    direct.send(JSON.stringify(deviceHello(pairing)));
+    await vi.waitFor(() => expect(bridge.devices()[0]?.connected).toBe(true));
+    await expect(bridge.startGateway("127.0.0.1", 0)).resolves.toBeGreaterThan(0);
+    expect(direct.readyState).toBe(direct.OPEN);
+    direct.terminate();
+  } finally {
+    await bridge.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("limits idle connections per address and reclaims the slots after close", async () => {
+  const echo = createServer(socket => socket.pipe(socket));
+  echo.listen(0, "127.0.0.1");
+  await once(echo, "listening");
+  const target = echo.address();
+  if (!target || typeof target === "string") throw new Error();
+  const gateway = await forwardDevices("127.0.0.1", 0, "127.0.0.1", target.port);
+  try {
+    const open = () => connect(gateway.port, "127.0.0.1");
+    const clients = Array.from({ length: 8 }, open);
+    await Promise.all(clients.map(client => once(client, "connect")));
+    const extra = open();
+    await once(extra, "close");
+    for (const client of clients) client.destroy();
+    const next = open();
+    const prefix = Buffer.from([22, 3, 1, 0, 1, 1]);
+    next.write(prefix);
+    expect((await once(next, "data"))[0]).toEqual(prefix);
+    next.destroy();
+  } finally {
+    await gateway.close();
+    echo.close();
+  }
+});

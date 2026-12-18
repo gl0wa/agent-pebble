@@ -1,0 +1,23 @@
+[Unit]
+Description=AgentPebble encrypted device gateway
+Wants=network-online.target
+After=network-online.target tailscaled.service
+
+[Service]
+Type=simple
+DynamicUser=yes
+EnvironmentFile=/etc/pebble-gateway.conf
+ExecStart=/usr/bin/node /opt/pebble/pebble-gateway.mjs $GATEWAY_ARGS
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,9 @@
+# On the gateway. Generate keys locally, keep the resulting config mode 0600.
+[Interface]
+Address = 10.77.0.1/32
+ListenPort = 51820
+PrivateKey = <edge-private-key>
+
+[Peer]
+PublicKey = <bridge-public-key>
+AllowedIPs = 10.77.0.2/32
