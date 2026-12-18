@@ -172,12 +172,17 @@ export async function streamSpeech(
   const length = Math.min(pcm.length - (pcm.length % 2), PLAYBACK_BYTES);
   const id = `a_${randomBytes(8).toString("hex")}`;
   if (!length || signal.aborted || !send({ t: "audio.start", id, rate: AUDIO_RATE })) return;
+  // The board starts after 200 ms and has a four-second ring. Send a short
+  // lead immediately, then follow elapsed audio time so timer jitter cannot accumulate.
+  const lead = 5 * AUDIO_FRAME_BYTES;
+  const start = performance.now();
   try {
     for (let offset = 0; offset < length; offset += AUDIO_FRAME_BYTES) {
       if (signal.aborted) return;
-      const chunk = pcm.subarray(offset, Math.min(offset + AUDIO_FRAME_BYTES, length));
-      if (!send(chunk)) return;
-      await wait(1000 * chunk.length / PCM_BYTES_PER_SECOND, signal);
+      const end = Math.min(offset + AUDIO_FRAME_BYTES, length);
+      const delay = 1000 * (end - lead) / PCM_BYTES_PER_SECOND - (performance.now() - start);
+      if (delay > 0) await wait(delay, signal);
+      if (signal.aborted || !send(pcm.subarray(offset, end))) return;
     }
   } finally {
     send({ t: "audio.end", id });
