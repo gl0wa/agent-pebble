@@ -1,3 +1,4 @@
+import { diagnoseVoice } from "../voice/diagnostic.js";
 import { parseArgs } from "node:util";
 import { CliError, prepareConfig } from "../config.js";
 import { readConfig } from "../core/config.js";
@@ -16,8 +17,15 @@ export async function voiceCommand(dir: string, [command, ...args]: string[], pr
     print({ model: voice.model, verified: true });
     return;
   }
+  if (command === "diagnose") {
+    parseArgs({ args });
+    const controller = new AbortController();
+    const remove = onSignals(controller);
+    try { print(await diagnoseVoice(dir, controller.signal)); } finally { remove(); }
+    return;
+  }
   requireWhisper();
-  if (command !== "test") throw new CliError("Use pebble voice setup or pebble voice test <wav>");
+  if (command !== "test") throw new CliError("Use pebble voice setup, pebble voice diagnose or pebble voice test <wav>");
 
   const { values, positionals: [path, ...extra] } = parseArgs({
     args, allowPositionals: true,

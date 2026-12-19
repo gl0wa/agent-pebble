@@ -440,3 +440,10 @@ Run `bin/pebble brief` for current counts and suggested next steps over the priv
 Use `bin/pebble brief on` to opt in on this host and `bin/pebble brief off` to stop. No service restart is needed on an updated bridge. This setting lives in a private file alongside bridge configuration. The production bridge samples every five minutes. It can send an informational reminder to connected devices after the same blocking request remains visible for 15 minutes. It skips snoozed, quiet, child, expired and offline work. It checks notification preferences and local quiet hours, and only reminds between 08:00 and 20:00 host time. Ordinary task notifications are independent.
 
 Each continuously observed request gets one reminder, with an overall one-hour cooldown. The observation history is in memory. Restarting the process, turning review off for a full tick, or a request disappearing can start a new observation period. No email, calendar, external model or hosted account is needed. A separate scheduled agent can use the command before preparing work. The [owner brief](../docs/product/owner-brief.md) explains the product direction.
+
+### Companion and selected-light preview
+
+The bridge-only [voice preview](../docs/voice-preview.md) adds bounded multi-environment T3 context,
+opt-in Home Assistant light state/control, and `pebble voice diagnose` for read-only integration checks.
+Home Assistant configuration is private and separate from provider settings; immediate spoken changes
+require a separate enable flag plus the device voice grant. This is not a native Mac installer.

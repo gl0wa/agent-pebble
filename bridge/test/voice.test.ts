@@ -363,15 +363,15 @@ it("prefills 640 ms, recovers from timer jitter and ends immediately after the f
   expect(frames.at(-1)).toEqual({ t: "audio.end", id: (frames[0] as { id: string }).id });
 });
 
-it("shows a clipped transcript without offering to dispatch it", async () => {
+it("rejects an oversized transcript before offering any route", async () => {
   vi.useFakeTimers();
   const demo = setup({ text: "🙂".repeat(150) });
   demo.start("reply");
   demo.audio();
   demo.end();
   await vi.advanceTimersByTimeAsync(0);
-  expect(demo.frames[0]).toMatchObject({ t: "voice.transcript", actions: [], offer: undefined });
-  expect(demo.frames[1]).toMatchObject({ t: "voice.result", ok: false, error: "transcript too long" });
+  expect(demo.frames).toHaveLength(1);
+  expect(demo.frames[0]).toMatchObject({ t: "voice.result", ok: false, error: "transcript too long" });
   expect(demo.dispatch).not.toHaveBeenCalled();
 });
 

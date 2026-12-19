@@ -1,3 +1,5 @@
+import { HomeAssistant, readHomeConfig } from "../voice/home.js";
+import { lookupContext } from "../voice/lookup.js";
 import { watch } from "node:fs";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -117,6 +119,7 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
       return allowed() ? target.adapter.dispatchVoice(action, text, allowed, signal)
         : Promise.resolve({ error: "disabled" });
     },
+    lookup: (query, signal) => lookupContext([...active.values()].map(({ adapter }) => adapter), query, signal),
     context: (id, signal) => taskEnvironment(id)?.adapter.voiceContext(id, signal) ?? Promise.resolve(undefined),
     respond: async (input, canSend) => {
       const target = taskEnvironment(input.task);
@@ -124,7 +127,7 @@ export async function run(dir: string, registry: DeviceRegistry, args: string[],
       const error = await target.adapter.respond(input, () => enabled("respond") && stillEnabled(target.config, "respond") && canSend());
       return error ? { error } : { text: "Sent" };
     },
-  }, new SelectedSpeech(() => config.voice.speaker), warn, notifyDeviceAction, companion);
+  }, new SelectedSpeech(() => config.voice.speaker), warn, notifyDeviceAction, companion, new HomeAssistant(() => readHomeConfig(dir)));
   // PoC: brief prefetch for attention cards.
   const briefTimer = setInterval(() => {
     if (!companion.enabled()) return;
