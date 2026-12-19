@@ -207,6 +207,15 @@ is available, the bridge sends the transcript with no actions and a failed `voic
 send a failed `voice.result` for recording or transcription errors.
 
 ### Intent resolution (bridge)
+
+The optional [bridge companion preview](voice-preview.md) adds auto-mode routing before these
+fallback rules. It can read bounded cross-environment context and handle configured Home Assistant
+lights. Home replies reuse `voice.transcript` with `intent:"status"`, empty `actions`, and
+`voice.reply`; this identifies the reply presentation, not a T3 action. Explicit spoken light
+mutations additionally require the separate host opt-in and live device voice grant at dispatch.
+No new wire fields or firmware behavior are required. T3 mutation offers remain hold-to-confirm.
+Oversized transcripts are rejected before any route or proposal.
+
 - `mode` other than `auto` → that intent.
 - `auto` with a focused task:
   - `answer` if the task has a pending free-text question;

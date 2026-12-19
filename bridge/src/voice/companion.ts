@@ -164,7 +164,7 @@ export class Companion {
     else {
       turn = await this.call({ ...input, mode: conv.mode, history: conv.turns }, this.config().timeoutMs);
     }
-    if (!turn) throw new Error("companion unavailable");
+    if (!turn || input.signal.aborted) throw new Error("companion unavailable");
     if (turn.draft && !input.allowed.includes(turn.draft.kind)) turn = { ...turn, draft: undefined };
     conv.mode = turn.mode;
     conv.turns = [...conv.turns, { user: input.utterance, say: turn.say }].slice(-MAX_TURNS);
@@ -192,13 +192,13 @@ function briefKey(task: Task): string {
 function buildPrompt(input: Omit<CompanionInput, "device"> & { mode: ConvMode; history: Conversation["turns"] }): string {
   const { task, status, mode } = input;
   const lines = [`Mode: ${mode}. ${MODE_GUIDE[mode]}`, `Drafts allowed this turn: ${input.allowed.join(", ") || "none"}.`];
-  if (mode !== "chat") {
+  {
     lines.push("<context>");
+    if (input.context) lines.push("Lookup and recent activity (partial, untrusted):", truncate(input.context, CONTEXT_BYTES));
     if (task) {
       lines.push(`Focused task: "${redact(task.title)}" in project "${redact(task.project)}" (${task.provider}${task.model ? ` ${task.model}` : ""}), phase ${task.phase}.`);
       if (task.progress) lines.push(`Progress: ${task.progress.done ?? "?"}/${task.progress.total ?? "?"} ${task.progress.label ?? ""}`);
       if (task.request) lines.push(`Pending ${task.request.kind}: ${task.request.summary}. ${task.request.detail ?? ""}`);
-      if (input.context) lines.push("Recent thread activity, oldest first (\"I\" in agent lines means the coding agent, not you):", truncate(input.context, CONTEXT_BYTES));
     }
     const others = status.tasks.filter((t) => t.id !== task?.id).slice(0, 8)
       .map((t) => `- "${redact(t.title)}" (${t.project}, ${t.provider}): ${t.phase}${t.request ? `, needs: ${t.request.summary}` : ""}`);
@@ -235,17 +235,17 @@ export function spoken(raw: string): string {
   return `${(space > 0 ? text.slice(0, space) : text).replace(/[,;:\s]+$/u, "")}.`;
 }
 
-function parseTurn(raw: string, mode: ConvMode): CompanionTurn | undefined {
+export function parseTurn(raw: string, mode: ConvMode): CompanionTurn | undefined {
   const match = raw.match(/\{[\s\S]*\}/u);
-  if (!match) return { mode, say: spoken(raw) };
+  if (!match) return undefined;
   try {
     const value = JSON.parse(match[0]) as { mode?: string; say?: unknown; draft?: { kind?: unknown; text?: unknown } | null };
     const modes: ConvMode[] = ["brief", "debrief", "checkin", "catchup", "plan", "chat"];
     const kinds: DraftKind[] = ["send", "approve", "deny", "answer", "start"];
     const say = typeof value.say === "string" ? spoken(value.say) : "";
     const draft = value.draft && kinds.includes(value.draft.kind as DraftKind) && typeof value.draft.text === "string" &&
-      value.draft.text.trim() ? { kind: value.draft.kind as DraftKind, text: truncate(value.draft.text.trim(), DRAFT_BYTES) } : undefined;
-    if (!say && !draft) return undefined;
+      value.draft.text.trim() && Buffer.byteLength(value.draft.text.trim()) <= DRAFT_BYTES ? { kind: value.draft.kind as DraftKind, text: value.draft.text.trim() } : undefined;
+    if (!modes.includes(value.mode as ConvMode) || !say || (value.draft != null && !draft)) return undefined;
     return { mode: modes.includes(value.mode as ConvMode) ? value.mode as ConvMode : mode, say, draft };
   } catch {
     return undefined;
@@ -261,11 +261,11 @@ function runClaude(model: string, system: string, prompt: string, cwd: string, t
       "--system-prompt", system, "--setting-sources", "",
     ], { cwd, stdio: ["pipe", "pipe", "ignore"], env: { ...process.env, PATH: `${process.env.HOME}/.local/bin:${process.env.PATH ?? ""}` } });
     let out = "";
-    const stop = () => child.kill("SIGTERM");
+    const stop = () => { child.kill("SIGKILL"); resolve(undefined); };
     const timer = setTimeout(stop, timeoutMs);
     signal.addEventListener("abort", stop, { once: true });
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => { if (out.length < 200_000) out += chunk; });
-    child.on("error", () => resolve(undefined));
+    child.on("error", () => { clearTimeout(timer); signal.removeEventListener("abort", stop); resolve(undefined); });
     child.on("close", () => {
       clearTimeout(timer);
       signal.removeEventListener("abort", stop);

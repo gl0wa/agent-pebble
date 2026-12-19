@@ -48,6 +48,7 @@ interface T3VoiceProject {
 export class T3Adapter implements OrchestratorAdapter {
   readonly id: string;
   private cursor?: number;
+  private contextOnline = false;
   private environmentId?: string;
   private readonly projects = new Map<string, string>();
   private readonly voiceProjectRows = new Map<string, T3VoiceProject>();
@@ -133,7 +134,7 @@ export class T3Adapter implements OrchestratorAdapter {
   /** PoC companion: watch the task's thread while the signal lives and return a digest of its recent items. */
   async voiceContext(task: string, signal: AbortSignal, waitMs = 2500): Promise<string | undefined> {
     const thread = this.targets.get(task);
-    if (!thread || signal.aborted) return;
+    if (!thread || signal.aborted || !this.contextOnline) return;
     if (!this.voiceFocus.has(signal)) {
       this.voiceFocus.set(signal, task);
       this.updateWatched();
@@ -147,7 +148,7 @@ export class T3Adapter implements OrchestratorAdapter {
     const ready = () => this.activity.get(thread.id)?.ready === true;
     if (!ready()) {
       await new Promise<void>((resolve) => {
-        const finish = () => { clearTimeout(timer); this.detailWaiters.delete(check); resolve(); };
+        const finish = () => { clearTimeout(timer); this.detailWaiters.delete(check); signal.removeEventListener("abort", finish); resolve(); };
         const check = () => { if (ready()) finish(); };
         const timer = setTimeout(finish, waitMs);
         this.detailWaiters.add(check);
@@ -156,7 +157,14 @@ export class T3Adapter implements OrchestratorAdapter {
     }
     const activity = this.activity.get(thread.id);
     if (activity && process.env.PEBBLE_COMPANION_SHAPES) this.options.warn?.(`companion shapes: ${[...activity.shapes].join(" | ")}`);
-    return activity?.digest() || undefined;
+    return signal.aborted || !this.contextOnline ? undefined : activity?.digest() || undefined;
+  }
+
+  contextCatalog(): import("../../voice/lookup.js").ContextEntry[] {
+    if (!this.contextOnline) return [];
+    return [...this.targets.entries()].sort((a, b) => b[1].updatedAt - a[1].updatedAt).slice(0, 256)
+      .map(([id, thread]) => ({ id, env: this.id, projectId: thread.projectId,
+        project: this.projects.get(thread.projectId) ?? "Project", title: thread.title }));
   }
 
   canVoiceAct(task: string): boolean {
@@ -372,10 +380,11 @@ export class T3Adapter implements OrchestratorAdapter {
 
   async run(emit: (event: AdapterEvent) => void, signal: AbortSignal): Promise<void> {
     this.emit = emit;
-    const env = (online: boolean) => emit({
-      kind: "snapshot",
-      envs: [{ id: this.id, name: this.options.name, kind: "t3", online }],
-    });
+    const env = (online: boolean) => {
+      this.contextOnline = online;
+      if (!online) this.activity.clear();
+      emit({ kind: "snapshot", envs: [{ id: this.id, name: this.options.name, kind: "t3", online }] });
+    };
     let backoff = 1000;
     let lastFailure: string | undefined;
     env(false);
@@ -505,6 +514,8 @@ export class T3Adapter implements OrchestratorAdapter {
         await delay(backoff + Math.floor(Math.random() * 250), undefined, { signal }).catch(() => {});
         backoff = Math.min(backoff * 2, 30_000);
       } finally {
+        this.contextOnline = false;
+        this.activity.clear();
         clearInterval(renewal);
         connection.abort();
         this.operate = undefined;

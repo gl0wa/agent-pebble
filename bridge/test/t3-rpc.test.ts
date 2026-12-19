@@ -86,7 +86,7 @@ it("resumes the shell and follows subagent details only while their thread is ac
       ]);
       else if (message.tag === "orchestration.subscribeThread") {
         send(message.id, [
-          { kind: "snapshot", projection: { subagents: [native], messages: [{ text: "Discarded message" }] } },
+          { kind: "snapshot", projection: { subagents: [native], turnItems: [{ id: "item-demo", type: "assistant", text: "Scoreboard tests passed." }], messages: [{ text: "Discarded message" }] } },
           { kind: "event", event: { type: "subagent.updated", payload: { ...native, progress: "Setting up" } } },
           { kind: "event", event: { type: "subagent.updated", payload: delegated } },
         ]);
@@ -124,6 +124,11 @@ it("resumes the shell and follows subagent details only while their thread is ac
       expect(state.current.quotas[0]?.windows[0]?.used).toBe(42);
       expect(acks).toEqual([[1, "1"], [1, "2"], [1, "3"]]);
     });
+    const entry = adapter.contextCatalog().find(entry => entry.title === thread.title);
+    expect(entry).toMatchObject({ env: "local", project: "Stadium" });
+    const contextSession = new AbortController();
+    expect(await adapter.voiceContext(entry!.id, contextSession.signal)).toContain("Scoreboard tests passed.");
+    contextSession.abort();
     settleThread?.();
     await vi.waitFor(() => {
       expect(interrupts).toEqual(["3"]);
@@ -137,6 +142,7 @@ it("resumes the shell and follows subagent details only while their thread is ac
     await vi.waitFor(() => {
       expect(state.current.envs[0]?.online).toBe(false);
       expect(state.current.quotas[0]?.status).toBe("stale");
+      expect(adapter.contextCatalog()).toEqual([]);
     });
     await vi.waitFor(() => {
       expect(state.current.tasks[0]).toMatchObject({ phase: "queued", project: "Arena" });

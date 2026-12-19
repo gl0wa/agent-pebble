@@ -1,3 +1,5 @@
+import type { HomeAssistant, HomeRoute } from "./home.js";
+import type { ContextQuery, ContextResult } from "./lookup.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { truncate } from "../core/limits.js";
 import { redact } from "../core/redact.js";
@@ -7,7 +9,7 @@ import type { Quota, Task, VoiceCapabilities, VoiceFrame, VoiceIntent, VoiceMode
 import { AUDIO_FRAME_BYTES, RECORDING_BYTES, RECORDING_MS, streamSpeech } from "./audio.js";
 import type { SpeechToText, TextToSpeech } from "./audio.js";
 import { resolveIntent, statusReply } from "./intent.js";
-import type { Companion, DraftKind } from "./companion.js";
+import { baseMode, type Companion, type DraftKind } from "./companion.js";
 
 const ID = /^[a-zA-Z0-9_-]{1,24}$/u;
 const IDLE_MS = 5000;
@@ -36,6 +38,7 @@ export interface VoiceBackend {
   projects(task?: string): VoiceProject[];
   status(): { tasks: readonly Task[]; quotas: readonly Quota[] };
   dispatch(action: VoiceAction, text: string, canSend: () => boolean, signal: AbortSignal): Promise<{ text: string } | { error: string }>;
+  lookup?(query: ContextQuery, signal: AbortSignal): Promise<ContextResult>;
   context?(task: string, signal: AbortSignal): Promise<string | undefined>;
   respond?(input: VoiceRespond, canSend: () => boolean): Promise<{ text: string } | { error: string }>;
 }
@@ -84,7 +87,8 @@ export class VoiceSessions {
     private readonly speech: TextToSpeech,
     private readonly audit: (message: string) => void,
     private readonly notify: (message: string) => void = () => {},
-    private readonly companion?: Companion,
+    private readonly companion?: Pick<Companion, "enabled" | "turn">,
+    private readonly home?: HomeAssistant,
   ) {}
 
   configure(engine?: SpeechToText): void {
@@ -225,7 +229,13 @@ export class VoiceSessions {
     }
     if (signal.aborted || !session.peer.authenticated()) return this.drop(session);
     if (!transcript) return this.fail(session, "no speech recognized");
-    const text = truncate(transcript, TEXT_BYTES).trim();
+    // Never let a clipped utterance lose a negation or condition before any proposal or mutation.
+    if (Buffer.byteLength(transcript) > TEXT_BYTES) return this.fail(session, "transcript too long");
+    const text = transcript;
+    if (session.mode === "auto") {
+      const home = this.home?.route(text);
+      if (home) return this.homeTurn(session, text, home);
+    }
 
     // A direct Home status request is already answerable from live bridge state.
     // Keep follow-ups, mixed requests and focused conversations with the companion.
@@ -372,13 +382,38 @@ export class VoiceSessions {
 
   // ---- PoC companion (docs/conversation-modes.md) -------------------------------------------------
 
+  private async homeTurn(session: Session, utterance: string, route: HomeRoute): Promise<void> {
+    clearTimeout(session.deadline);
+    const signal = session.controller.signal;
+    session.phase = "dispatching";
+    session.deadline = setTimeout(() => this.fail(session, "Light request timed out; outcome may be unknown. Check state before retrying."), 6000);
+    if (!session.peer.send({ t: "voice.transcript", id: session.id, text: utterance, intent: "status", actions: [] })) return this.drop(session);
+    const reply = "reply" in route ? route.reply : await this.home!.execute(route.proposal,
+      () => !signal.aborted && session.peer.authenticated() && session.peer.canMutate(), signal);
+    if ("proposal" in route) this.audit(JSON.stringify({ t: "voice.home.audit", at: nowSeconds(), action: route.proposal.action,
+      outcome: reply.includes("unknown") ? "unknown" : reply.includes("accepted") ? "accepted" : "read-or-denied" }));
+    if (signal.aborted || !session.peer.authenticated()) return this.drop(session);
+    clearTimeout(session.deadline);
+    session.phase = "playing";
+    session.deadline = setTimeout(() => this.drop(session), 25_000);
+    try {
+      if (session.peer.send({ t: "voice.reply", id: session.id, text: truncate(reply, TEXT_BYTES) }) && session.peer.canPlay() && this.speech.available()) {
+        const audio = await this.speech.synthesize(reply, signal);
+        if (session.peer.canPlay()) await streamSpeech(audio, session.peer.send, signal);
+      }
+    } catch { /* Written result remains available. */ }
+    finally { this.drop(session); }
+  }
+
   private async converse(session: Session, utterance: string): Promise<void> {
     const signal = session.controller.signal;
     const companion = this.companion!;
     clearTimeout(session.deadline);
     session.deadline = setTimeout(() => this.fail(session, "companion timed out"), DEVICE_REPLY_MS);
     const live = this.currentTarget(session);
-    const context = session.context ? await Promise.race([session.context, delay(1500)]) : undefined;
+    const focusedContext = session.context ? await Promise.race([session.context, delay(1500)]) : undefined;
+    const lookup = this.backend.lookup ? await this.backend.lookup({ text: utterance }, signal).catch(() => undefined) : undefined;
+    const context = [focusedContext && truncate(focusedContext, 1500), lookup && `Cross-environment lookup (${lookup.kind}): ${lookup.text}`].filter(Boolean).join("\n");
     if (signal.aborted || !session.peer.authenticated()) return this.drop(session);
     const question = live && this.backend.question(live.id);
     const allowed: DraftKind[] = [];
@@ -390,8 +425,9 @@ export class VoiceSessions {
     if (canMutate) allowed.push("start");
     let turn;
     try {
-      turn = await companion.turn({ device: session.peer.device, task: live, utterance, context: context ?? undefined,
-        status: this.backend.status(), allowed, signal });
+      turn = lookup?.kind === "ambiguous" ? { mode: baseMode(live), say: lookup.text }
+        : await companion.turn({ device: session.peer.device, task: live, utterance, context: context ?? undefined,
+          status: this.backend.status(), allowed, signal });
     } catch {
       return this.fail(session, "companion unavailable");
     }
