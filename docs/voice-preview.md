@@ -12,6 +12,9 @@ catalog, asks for an environment/thread when names collide, and reads up to thre
 existing `orchestration.subscribeThread` bounded snapshot. Temporary subscriptions are cancelled
 when the lookup finishes. Read-only credentials suffice; the focused task is never reassigned.
 An unrelated question or a Home Assistant reply therefore does not redirect the next T3 reply.
+Named project/thread lookups are read-only, even if a model proposes a draft. Open the intended
+task on the device before giving an unqualified instruction such as “tell it to rerun tests”.
+Environment qualifiers accept configured display names as well as environment IDs.
 
 Limits are explicit in the companion context: at most 256 recent catalog entries per environment,
 three thread digests, 1500 bytes each, with a two-second lookup budget. This is recent activity,

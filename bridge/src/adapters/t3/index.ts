@@ -163,7 +163,7 @@ export class T3Adapter implements OrchestratorAdapter {
   contextCatalog(): import("../../voice/lookup.js").ContextEntry[] {
     if (!this.contextOnline) return [];
     return [...this.targets.entries()].sort((a, b) => b[1].updatedAt - a[1].updatedAt).slice(0, 256)
-      .map(([id, thread]) => ({ id, env: this.id, projectId: thread.projectId,
+      .map(([id, thread]) => ({ id, env: this.id, environmentName: this.options.name, projectId: thread.projectId,
         project: this.projects.get(thread.projectId) ?? "Project", title: thread.title }));
   }
 

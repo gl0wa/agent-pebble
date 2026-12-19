@@ -143,3 +143,33 @@ it("routes home before focused T3 replies and rejects clipped utterances before 
   expect(companion.turn).toHaveBeenCalledWith(expect.objectContaining({ task: expect.objectContaining({ id: task.id }) }));
   voice.disconnect(peer);
 });
+
+
+it("resolves configured environment display names instead of requiring opaque IDs", async () => {
+  const local = source("source_a"), remote = source("source_b");
+  const catalog = remote.contextCatalog();
+  remote.contextCatalog = () => catalog.map(entry => ({ ...entry, environmentName: "Remote workshop" }));
+  const result = await lookupContext([local, remote], { text: "How is Workshop on Remote workshop?" }, signal());
+  expect(result.kind).toBe("context");
+  expect(local.voiceContext).not.toHaveBeenCalled();
+  expect(remote.voiceContext).toHaveBeenCalledTimes(1);
+});
+
+it("never offers a cross-project lookup draft against the focused task", async () => {
+  const frames: (VoiceFrame | Buffer)[] = [];
+  const task = { id: "t_focus", env: "local", project: "Focus", title: "Task", phase: "running" as const, provider: "codex", model: "demo" };
+  const backend: VoiceBackend = { task: () => task, question: () => undefined, canAct: () => true, projects: () => [],
+    lookup: async () => ({ kind: "context", text: "Other project information" }),
+    status: () => ({ tasks: [task], quotas: [] }), dispatch: vi.fn(async () => ({ text: "sent" })) };
+  const companion = { enabled: () => true, turn: vi.fn(async () => ({ mode: "chat" as const, say: "Open the intended task first.", draft: { kind: "send" as const, text: "Rerun the tests" } })) };
+  const voice = new VoiceSessions(backend, { available: () => false, synthesize: async () => Buffer.alloc(0) }, () => {}, undefined, companion);
+  voice.configure({ available: () => true, transcribe: async () => "Tell Workshop to rerun tests" });
+  const peer: VoicePeer = { device: "demo", authenticated: () => true, canMutate: () => true, canPlay: () => false, send: f => Boolean(frames.push(f)) };
+  voice.receive(peer, { t: "voice.start", id: "v_lookup", mode: "auto", task: task.id });
+  voice.audio(peer, Buffer.alloc(8)); voice.receive(peer, { t: "voice.end", id: "v_lookup" });
+  await vi.waitFor(() => expect(frames).toContainEqual(expect.objectContaining({ t: "voice.reply" })));
+  expect(companion.turn).toHaveBeenCalledWith(expect.objectContaining({ allowed: [] }));
+  expect(frames).toContainEqual(expect.objectContaining({ t: "voice.transcript", actions: [] }));
+  expect(backend.dispatch).not.toHaveBeenCalled();
+  voice.disconnect(peer);
+});

@@ -423,6 +423,8 @@ export class VoiceSessions {
     const options = live?.request?.options ?? [];
     if (live?.request && options.length && session.peer.canRespond?.()) allowed.push("approve", "deny");
     if (canMutate) allowed.push("start");
+    // Named lookups are read-only; never send a different project's instruction to the focused task.
+    if (lookup?.kind === "context") allowed.length = 0;
     let turn;
     try {
       turn = lookup?.kind === "ambiguous" ? { mode: baseMode(live), say: lookup.text }
@@ -433,7 +435,7 @@ export class VoiceSessions {
     }
     if (signal.aborted || !session.peer.authenticated()) return this.drop(session);
     clearTimeout(session.deadline);
-    const draft = turn.draft;
+    const draft = lookup?.kind === "context" ? undefined : turn.draft;
     const target = session.task && { task: session.task.id, title: redact(session.task.title) };
     if (draft) {
       let snapshot: VoiceOffer | undefined;
